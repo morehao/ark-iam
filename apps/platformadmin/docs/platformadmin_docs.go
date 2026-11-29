@@ -737,6 +737,7 @@ const docTemplateplatformadmin = `{
                             "tenant.switch",
                             "tenant.create",
                             "tenant.admin_password_reset",
+                            "tenant.offboard",
                             "application.create",
                             "application_client.create",
                             "application_client.create_secret",
@@ -756,6 +757,7 @@ const docTemplateplatformadmin = `{
                             "AuditActionLogout": "登出",
                             "AuditActionTenantAdminPasswordReset": "重置租户管理员密码",
                             "AuditActionTenantCreate": "创建租户",
+                            "AuditActionTenantOffboard": "租户 offboard 停用",
                             "AuditActionTenantSwitch": "切换租户"
                         },
                         "x-enum-descriptions": [
@@ -764,6 +766,7 @@ const docTemplateplatformadmin = `{
                             "切换租户",
                             "创建租户",
                             "重置租户管理员密码",
+                            "租户 offboard 停用",
                             "创建应用",
                             "创建 OAuth 客户端",
                             "创建 OAuth 客户端密钥",
@@ -777,6 +780,7 @@ const docTemplateplatformadmin = `{
                             "AuditActionTenantSwitch",
                             "AuditActionTenantCreate",
                             "AuditActionTenantAdminPasswordReset",
+                            "AuditActionTenantOffboard",
                             "AuditActionApplicationCreate",
                             "AuditActionApplicationClientCreate",
                             "AuditActionApplicationClientCreateSecret",
@@ -1275,14 +1279,35 @@ const docTemplateplatformadmin = `{
                 }
             }
         },
+        "/v1/platform/console-bindings": {
+            "get": {
+                "tags": [
+                    "控制台绑定"
+                ],
+                "summary": "查看 Host binding 列表",
+                "responses": {}
+            }
+        },
+        "/v1/platform/console-bindings/{bindingID}/disable": {
+            "post": {
+                "tags": [
+                    "控制台绑定"
+                ],
+                "summary": "停用 Host binding",
+                "responses": {}
+            }
+        },
+        "/v1/platform/console-bindings/{bindingID}/enable": {
+            "post": {
+                "tags": [
+                    "控制台绑定"
+                ],
+                "summary": "启用 Host binding",
+                "responses": {}
+            }
+        },
         "/v1/platform/domains": {
             "get": {
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
                 "tags": [
                     "域名管理"
                 ],
@@ -1290,8 +1315,56 @@ const docTemplateplatformadmin = `{
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "域名(模糊搜索)",
                         "name": "domain",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "primary",
+                            "alias",
+                            "branded"
+                        ],
+                        "type": "string",
+                        "x-enum-comments": {
+                            "DomainRoleAlias": "别名：302 到 primary，不签 token",
+                            "DomainRolePrimary": "主域：每 active D 租户恰一个 active primary；作为 issuer 来源"
+                        },
+                        "x-enum-descriptions": [
+                            "主域：每 active D 租户恰一个 active primary；作为 issuer 来源",
+                            "别名：302 到 primary，不签 token",
+                            ""
+                        ],
+                        "x-enum-varnames": [
+                            "DomainRolePrimary",
+                            "DomainRoleAlias",
+                            "DomainRoleBranded"
+                        ],
+                        "name": "domainRole",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "login",
+                            "email",
+                            "both"
+                        ],
+                        "type": "string",
+                        "x-enum-comments": {
+                            "DomainUsageBoth": "登录 + 邮箱",
+                            "DomainUsageEmail": "邮箱域发现（P0 只登记，不路由/不签发）",
+                            "DomainUsageLogin": "登录宿主（可作为 issuer / 302 target）"
+                        },
+                        "x-enum-descriptions": [
+                            "登录宿主（可作为 issuer / 302 target）",
+                            "邮箱域发现（P0 只登记，不路由/不签发）",
+                            "登录 + 邮箱"
+                        ],
+                        "x-enum-varnames": [
+                            "DomainUsageLogin",
+                            "DomainUsageEmail",
+                            "DomainUsageBoth"
+                        ],
+                        "name": "domainUsage",
                         "in": "query"
                     },
                     {
@@ -1305,6 +1378,52 @@ const docTemplateplatformadmin = `{
                         "type": "integer",
                         "description": "每页数据条数",
                         "name": "pageSize",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "draft",
+                            "verified",
+                            "tls_ready",
+                            "active",
+                            "disabled",
+                            "retired",
+                            "released"
+                        ],
+                        "type": "string",
+                        "x-enum-comments": {
+                            "DomainStatusActive": "唯一可用态；primary 可签发，login/both alias 可 302",
+                            "DomainStatusDisabled": "停止解析/签发，可回 active",
+                            "DomainStatusDraft": "已占 host，未验证；不建 TLS，不解析/不签发",
+                            "DomainStatusReleased": "隔离期满/审批后软删；host 可重新登记（终态）",
+                            "DomainStatusRetired": "墓碑；host 仍占用；协议请求 400/404",
+                            "DomainStatusTLSReady": "证书就绪（tls_ready_at）；不解析/不签发",
+                            "DomainStatusVerified": "域控证明通过（verified_at）；不解析/不签发"
+                        },
+                        "x-enum-descriptions": [
+                            "已占 host，未验证；不建 TLS，不解析/不签发",
+                            "域控证明通过（verified_at）；不解析/不签发",
+                            "证书就绪（tls_ready_at）；不解析/不签发",
+                            "唯一可用态；primary 可签发，login/both alias 可 302",
+                            "停止解析/签发，可回 active",
+                            "墓碑；host 仍占用；协议请求 400/404",
+                            "隔离期满/审批后软删；host 可重新登记（终态）"
+                        ],
+                        "x-enum-varnames": [
+                            "DomainStatusDraft",
+                            "DomainStatusVerified",
+                            "DomainStatusTLSReady",
+                            "DomainStatusActive",
+                            "DomainStatusDisabled",
+                            "DomainStatusRetired",
+                            "DomainStatusReleased"
+                        ],
+                        "name": "status",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "name": "tenantId",
                         "in": "query"
                     }
                 ],
@@ -1375,20 +1494,14 @@ const docTemplateplatformadmin = `{
         },
         "/v1/platform/domains/{domainID}": {
             "get": {
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
                 "tags": [
                     "域名管理"
                 ],
                 "summary": "域名详情",
                 "parameters": [
                     {
-                        "type": "integer",
-                        "description": "domainID",
+                        "type": "string",
+                        "description": "域名ID",
                         "name": "domainID",
                         "in": "path",
                         "required": true
@@ -1415,96 +1528,147 @@ const docTemplateplatformadmin = `{
                     }
                 }
             },
-            "put": {
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "域名管理"
-                ],
-                "summary": "修改域名",
-                "parameters": [
-                    {
-                        "type": "integer",
-                        "description": "domainID",
-                        "name": "domainID",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "description": "修改域名",
-                        "name": "req",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/dtodomain.DomainUpdateReq"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/gincontext.DtoRender"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "type": "string"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    }
-                }
-            },
             "delete": {
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
                 "tags": [
                     "域名管理"
                 ],
-                "summary": "删除域名",
+                "summary": "删除未上线域名",
                 "parameters": [
                     {
-                        "type": "integer",
-                        "description": "domainID",
+                        "type": "string",
+                        "description": "域名ID",
                         "name": "domainID",
                         "in": "path",
                         "required": true
                     }
                 ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/gincontext.DtoRender"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "type": "string"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
+                "responses": {}
+            }
+        },
+        "/v1/platform/domains/{domainID}/activate": {
+            "post": {
+                "tags": [
+                    "域名管理"
+                ],
+                "summary": "激活 tls_ready→active",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "域名ID",
+                        "name": "domainID",
+                        "in": "path",
+                        "required": true
                     }
-                }
+                ],
+                "responses": {}
+            }
+        },
+        "/v1/platform/domains/{domainID}/disable": {
+            "post": {
+                "tags": [
+                    "域名管理"
+                ],
+                "summary": "停用 alias active→disabled",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "域名ID",
+                        "name": "domainID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {}
+            }
+        },
+        "/v1/platform/domains/{domainID}/enable": {
+            "post": {
+                "tags": [
+                    "域名管理"
+                ],
+                "summary": "恢复 alias disabled→active",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "域名ID",
+                        "name": "domainID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {}
+            }
+        },
+        "/v1/platform/domains/{domainID}/release": {
+            "post": {
+                "tags": [
+                    "域名管理"
+                ],
+                "summary": "释放 retired→released（满90天+审批）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "域名ID",
+                        "name": "domainID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {}
+            }
+        },
+        "/v1/platform/domains/{domainID}/retire": {
+            "post": {
+                "tags": [
+                    "域名管理"
+                ],
+                "summary": "退役 →retired",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "域名ID",
+                        "name": "domainID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {}
+            }
+        },
+        "/v1/platform/domains/{domainID}/tls-ready": {
+            "post": {
+                "tags": [
+                    "域名管理"
+                ],
+                "summary": "证书就绪 verified→tls_ready",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "域名ID",
+                        "name": "domainID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {}
+            }
+        },
+        "/v1/platform/domains/{domainID}/verify": {
+            "post": {
+                "tags": [
+                    "域名管理"
+                ],
+                "summary": "域控证明 draft→verified",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "域名ID",
+                        "name": "domainID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {}
             }
         },
         "/v1/platform/menus": {
@@ -2397,19 +2561,23 @@ const docTemplateplatformadmin = `{
                     },
                     {
                         "enum": [
+                            "provisioning",
                             "active",
                             "suspended"
                         ],
                         "type": "string",
                         "x-enum-comments": {
-                            "TenantStatusActive": "正常",
-                            "TenantStatusSuspended": "已挂起"
+                            "TenantStatusActive": "正常，可签发",
+                            "TenantStatusProvisioning": "D 建租中，不可签发",
+                            "TenantStatusSuspended": "已挂起（offboard 后）"
                         },
                         "x-enum-descriptions": [
-                            "正常",
-                            "已挂起"
+                            "D 建租中，不可签发",
+                            "正常，可签发",
+                            "已挂起（offboard 后）"
                         ],
                         "x-enum-varnames": [
+                            "TenantStatusProvisioning",
                             "TenantStatusActive",
                             "TenantStatusSuspended"
                         ],
@@ -2659,6 +2827,24 @@ const docTemplateplatformadmin = `{
                         }
                     }
                 }
+            }
+        },
+        "/v1/platform/tenants/{tenantID}/offboard": {
+            "post": {
+                "tags": [
+                    "租户管理"
+                ],
+                "summary": "租户 offboard（P0 D 唯一停用入口）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "租户ID",
+                        "name": "tenantID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {}
             }
         }
     },
@@ -4042,18 +4228,38 @@ const docTemplateplatformadmin = `{
         "dtodomain.DomainCreateReq": {
             "type": "object",
             "required": [
-                "domain"
+                "domain",
+                "domainRole",
+                "domainUsage",
+                "tenantId"
             ],
             "properties": {
                 "domain": {
-                    "description": "域名",
+                    "description": "归一化 host",
                     "type": "string"
                 },
+                "domainRole": {
+                    "$ref": "#/definitions/model.DomainRole"
+                },
+                "domainUsage": {
+                    "$ref": "#/definitions/model.DomainUsage"
+                },
                 "operator": {
-                    "description": "Operator 由 controller 从鉴权结果填入（json:\"-\"，客户端不可伪造）。",
+                    "$ref": "#/definitions/objidentity.Operator"
+                },
+                "targetDomain": {
+                    "description": "alias/email 目标 primary 的 host（服务端解析）",
+                    "type": "string"
+                },
+                "tenantId": {
+                    "description": "目标租户ID",
+                    "type": "string"
+                },
+                "verificationMethod": {
+                    "description": "manual/dns_txt（默认 manual）",
                     "allOf": [
                         {
-                            "$ref": "#/definitions/objidentity.Operator"
+                            "$ref": "#/definitions/model.DomainVerificationMethod"
                         }
                     ]
                 }
@@ -4063,7 +4269,6 @@ const docTemplateplatformadmin = `{
             "type": "object",
             "properties": {
                 "id": {
-                    "description": "域名ID",
                     "type": "string"
                 }
             }
@@ -4072,28 +4277,53 @@ const docTemplateplatformadmin = `{
             "type": "object",
             "properties": {
                 "createdAt": {
-                    "description": "创建时间(unix 秒)",
                     "type": "integer"
                 },
                 "domain": {
-                    "description": "域名",
                     "type": "string"
+                },
+                "domainRole": {
+                    "$ref": "#/definitions/model.DomainRole"
+                },
+                "domainUsage": {
+                    "$ref": "#/definitions/model.DomainUsage"
                 },
                 "id": {
-                    "description": "域名ID",
                     "type": "string"
                 },
-                "updatedAt": {
-                    "description": "更新时间(unix 秒)",
+                "releaseApproval": {
+                    "type": "string"
+                },
+                "releasedAt": {
                     "type": "integer"
                 },
-                "verificationStatus": {
-                    "description": "验证状态: unverified-未验证, verified-已验证",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.DomainVerificationStatus"
-                        }
-                    ]
+                "retireReason": {
+                    "type": "string"
+                },
+                "retiredAt": {
+                    "type": "integer"
+                },
+                "status": {
+                    "$ref": "#/definitions/model.DomainStatus"
+                },
+                "targetDomainId": {
+                    "type": "string"
+                },
+                "tenantId": {
+                    "type": "string"
+                },
+                "tlsReadyAt": {
+                    "type": "integer"
+                },
+                "updatedAt": {
+                    "type": "integer"
+                },
+                "verificationMethod": {
+                    "$ref": "#/definitions/model.DomainVerificationMethod"
+                },
+                "verifiedAt": {
+                    "description": "unix 秒，空为 null",
+                    "type": "integer"
                 }
             }
         },
@@ -4101,28 +4331,28 @@ const docTemplateplatformadmin = `{
             "type": "object",
             "properties": {
                 "createdAt": {
-                    "description": "创建时间(unix 秒)",
                     "type": "integer"
                 },
                 "domain": {
-                    "description": "域名",
                     "type": "string"
                 },
+                "domainRole": {
+                    "$ref": "#/definitions/model.DomainRole"
+                },
+                "domainUsage": {
+                    "$ref": "#/definitions/model.DomainUsage"
+                },
                 "id": {
-                    "description": "域名ID",
+                    "type": "string"
+                },
+                "status": {
+                    "$ref": "#/definitions/model.DomainStatus"
+                },
+                "tenantId": {
                     "type": "string"
                 },
                 "updatedAt": {
-                    "description": "更新时间(unix 秒)",
                     "type": "integer"
-                },
-                "verificationStatus": {
-                    "description": "验证状态: unverified-未验证, verified-已验证",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.DomainVerificationStatus"
-                        }
-                    ]
                 }
             }
         },
@@ -4137,31 +4367,6 @@ const docTemplateplatformadmin = `{
                 },
                 "total": {
                     "type": "integer"
-                }
-            }
-        },
-        "dtodomain.DomainUpdateReq": {
-            "type": "object",
-            "properties": {
-                "domain": {
-                    "description": "域名",
-                    "type": "string"
-                },
-                "operator": {
-                    "description": "Operator 由 controller 从鉴权结果填入（json:\"-\"，客户端不可伪造）。",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/objidentity.Operator"
-                        }
-                    ]
-                },
-                "verificationStatus": {
-                    "description": "VerificationStatus 验证状态: unverified-未验证, verified-已验证；留空表示不修改。",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.DomainVerificationStatus"
-                        }
-                    ]
                 }
             }
         },
@@ -4834,6 +5039,18 @@ const docTemplateplatformadmin = `{
                     "description": "数据库用户",
                     "type": "string"
                 },
+                "isolationMode": {
+                    "description": "IsolationMode 隔离模式：dedicated-专属(自定义域+独立issuer) / shared-共享(中央issuer)。\ncreate-only；P0 通用控制台不允许 PUT 改。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.TenantIsolationMode"
+                        }
+                    ]
+                },
+                "issuer": {
+                    "description": "Issuer D 租户派生缓存 issuer（active 时 = active primary host 派生）；S/平台为空。只读回显。",
+                    "type": "string"
+                },
                 "name": {
                     "description": "租户名称",
                     "type": "string"
@@ -4846,8 +5063,12 @@ const docTemplateplatformadmin = `{
                         }
                     ]
                 },
+                "primaryDomain": {
+                    "description": "PrimaryDomain 仅 dedicated 新建时使用：同事务创建该 primary（draft 域名）。\n普通(shared)建租户忽略。见 p0-tenant-lifecycle-contract.md §2。",
+                    "type": "string"
+                },
                 "status": {
-                    "description": "Status 租户状态：active-正常 / suspended-已挂起（见 model.TenantStatus）。\n仅 active 允许该租户成员登录与签发令牌。",
+                    "description": "Status 租户状态：provisioning-建租中 / active-正常 / suspended-已挂起（见 model.TenantStatus）。\n仅 active 允许该租户成员登录与签发令牌。D 编辑不提交 status（走 offboard/activate 动作）。",
                     "allOf": [
                         {
                             "$ref": "#/definitions/model.TenantStatus"
@@ -4908,12 +5129,24 @@ const docTemplateplatformadmin = `{
                     "description": "数据库用户",
                     "type": "string"
                 },
+                "isolationMode": {
+                    "description": "IsolationMode 隔离模式：dedicated-专属(自定义域+独立issuer) / shared-共享(中央issuer)。\ncreate-only；P0 通用控制台不允许 PUT 改。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.TenantIsolationMode"
+                        }
+                    ]
+                },
+                "issuer": {
+                    "description": "Issuer D 租户派生缓存 issuer（active 时 = active primary host 派生）；S/平台为空。只读回显。",
+                    "type": "string"
+                },
                 "name": {
                     "description": "租户名称",
                     "type": "string"
                 },
                 "status": {
-                    "description": "Status 租户状态：active-正常 / suspended-已挂起（见 model.TenantStatus）。\n仅 active 允许该租户成员登录与签发令牌。",
+                    "description": "Status 租户状态：provisioning-建租中 / active-正常 / suspended-已挂起（见 model.TenantStatus）。\n仅 active 允许该租户成员登录与签发令牌。D 编辑不提交 status（走 offboard/activate 动作）。",
                     "allOf": [
                         {
                             "$ref": "#/definitions/model.TenantStatus"
@@ -4965,12 +5198,24 @@ const docTemplateplatformadmin = `{
                     "description": "数据库用户",
                     "type": "string"
                 },
+                "isolationMode": {
+                    "description": "IsolationMode 隔离模式：dedicated-专属(自定义域+独立issuer) / shared-共享(中央issuer)。\ncreate-only；P0 通用控制台不允许 PUT 改。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.TenantIsolationMode"
+                        }
+                    ]
+                },
+                "issuer": {
+                    "description": "Issuer D 租户派生缓存 issuer（active 时 = active primary host 派生）；S/平台为空。只读回显。",
+                    "type": "string"
+                },
                 "name": {
                     "description": "租户名称",
                     "type": "string"
                 },
                 "status": {
-                    "description": "Status 租户状态：active-正常 / suspended-已挂起（见 model.TenantStatus）。\n仅 active 允许该租户成员登录与签发令牌。",
+                    "description": "Status 租户状态：provisioning-建租中 / active-正常 / suspended-已挂起（见 model.TenantStatus）。\n仅 active 允许该租户成员登录与签发令牌。D 编辑不提交 status（走 offboard/activate 动作）。",
                     "allOf": [
                         {
                             "$ref": "#/definitions/model.TenantStatus"
@@ -5030,6 +5275,18 @@ const docTemplateplatformadmin = `{
                     "description": "数据库用户",
                     "type": "string"
                 },
+                "isolationMode": {
+                    "description": "IsolationMode 隔离模式：dedicated-专属(自定义域+独立issuer) / shared-共享(中央issuer)。\ncreate-only；P0 通用控制台不允许 PUT 改。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.TenantIsolationMode"
+                        }
+                    ]
+                },
+                "issuer": {
+                    "description": "Issuer D 租户派生缓存 issuer（active 时 = active primary host 派生）；S/平台为空。只读回显。",
+                    "type": "string"
+                },
                 "name": {
                     "description": "租户名称",
                     "type": "string"
@@ -5043,7 +5300,7 @@ const docTemplateplatformadmin = `{
                     ]
                 },
                 "status": {
-                    "description": "Status 租户状态：active-正常 / suspended-已挂起（见 model.TenantStatus）。\n仅 active 允许该租户成员登录与签发令牌。",
+                    "description": "Status 租户状态：provisioning-建租中 / active-正常 / suspended-已挂起（见 model.TenantStatus）。\n仅 active 允许该租户成员登录与签发令牌。D 编辑不提交 status（走 offboard/activate 动作）。",
                     "allOf": [
                         {
                             "$ref": "#/definitions/model.TenantStatus"
@@ -5445,6 +5702,7 @@ const docTemplateplatformadmin = `{
                 "tenant.switch",
                 "tenant.create",
                 "tenant.admin_password_reset",
+                "tenant.offboard",
                 "application.create",
                 "application_client.create",
                 "application_client.create_secret",
@@ -5463,6 +5721,7 @@ const docTemplateplatformadmin = `{
                 "AuditActionLogout": "登出",
                 "AuditActionTenantAdminPasswordReset": "重置租户管理员密码",
                 "AuditActionTenantCreate": "创建租户",
+                "AuditActionTenantOffboard": "租户 offboard 停用",
                 "AuditActionTenantSwitch": "切换租户"
             },
             "x-enum-descriptions": [
@@ -5471,6 +5730,7 @@ const docTemplateplatformadmin = `{
                 "切换租户",
                 "创建租户",
                 "重置租户管理员密码",
+                "租户 offboard 停用",
                 "创建应用",
                 "创建 OAuth 客户端",
                 "创建 OAuth 客户端密钥",
@@ -5484,6 +5744,7 @@ const docTemplateplatformadmin = `{
                 "AuditActionTenantSwitch",
                 "AuditActionTenantCreate",
                 "AuditActionTenantAdminPasswordReset",
+                "AuditActionTenantOffboard",
                 "AuditActionApplicationCreate",
                 "AuditActionApplicationClientCreate",
                 "AuditActionApplicationClientCreateSecret",
@@ -5779,15 +6040,107 @@ const docTemplateplatformadmin = `{
                 "ConnectorTokenStorageFlagDisable"
             ]
         },
-        "model.DomainVerificationStatus": {
+        "model.DomainRole": {
             "type": "string",
             "enum": [
-                "unverified",
-                "verified"
+                "primary",
+                "alias",
+                "branded"
+            ],
+            "x-enum-comments": {
+                "DomainRoleAlias": "别名：302 到 primary，不签 token",
+                "DomainRolePrimary": "主域：每 active D 租户恰一个 active primary；作为 issuer 来源"
+            },
+            "x-enum-descriptions": [
+                "主域：每 active D 租户恰一个 active primary；作为 issuer 来源",
+                "别名：302 到 primary，不签 token",
+                ""
             ],
             "x-enum-varnames": [
-                "DomainVerificationUnverified",
-                "DomainVerificationVerified"
+                "DomainRolePrimary",
+                "DomainRoleAlias",
+                "DomainRoleBranded"
+            ]
+        },
+        "model.DomainStatus": {
+            "type": "string",
+            "enum": [
+                "draft",
+                "verified",
+                "tls_ready",
+                "active",
+                "disabled",
+                "retired",
+                "released"
+            ],
+            "x-enum-comments": {
+                "DomainStatusActive": "唯一可用态；primary 可签发，login/both alias 可 302",
+                "DomainStatusDisabled": "停止解析/签发，可回 active",
+                "DomainStatusDraft": "已占 host，未验证；不建 TLS，不解析/不签发",
+                "DomainStatusReleased": "隔离期满/审批后软删；host 可重新登记（终态）",
+                "DomainStatusRetired": "墓碑；host 仍占用；协议请求 400/404",
+                "DomainStatusTLSReady": "证书就绪（tls_ready_at）；不解析/不签发",
+                "DomainStatusVerified": "域控证明通过（verified_at）；不解析/不签发"
+            },
+            "x-enum-descriptions": [
+                "已占 host，未验证；不建 TLS，不解析/不签发",
+                "域控证明通过（verified_at）；不解析/不签发",
+                "证书就绪（tls_ready_at）；不解析/不签发",
+                "唯一可用态；primary 可签发，login/both alias 可 302",
+                "停止解析/签发，可回 active",
+                "墓碑；host 仍占用；协议请求 400/404",
+                "隔离期满/审批后软删；host 可重新登记（终态）"
+            ],
+            "x-enum-varnames": [
+                "DomainStatusDraft",
+                "DomainStatusVerified",
+                "DomainStatusTLSReady",
+                "DomainStatusActive",
+                "DomainStatusDisabled",
+                "DomainStatusRetired",
+                "DomainStatusReleased"
+            ]
+        },
+        "model.DomainUsage": {
+            "type": "string",
+            "enum": [
+                "login",
+                "email",
+                "both"
+            ],
+            "x-enum-comments": {
+                "DomainUsageBoth": "登录 + 邮箱",
+                "DomainUsageEmail": "邮箱域发现（P0 只登记，不路由/不签发）",
+                "DomainUsageLogin": "登录宿主（可作为 issuer / 302 target）"
+            },
+            "x-enum-descriptions": [
+                "登录宿主（可作为 issuer / 302 target）",
+                "邮箱域发现（P0 只登记，不路由/不签发）",
+                "登录 + 邮箱"
+            ],
+            "x-enum-varnames": [
+                "DomainUsageLogin",
+                "DomainUsageEmail",
+                "DomainUsageBoth"
+            ]
+        },
+        "model.DomainVerificationMethod": {
+            "type": "string",
+            "enum": [
+                "manual",
+                "dns_txt"
+            ],
+            "x-enum-comments": {
+                "DomainVerificationDNSTXT": "DNS TXT 挑战",
+                "DomainVerificationManual": "人工留证"
+            },
+            "x-enum-descriptions": [
+                "人工留证",
+                "DNS TXT 挑战"
+            ],
+            "x-enum-varnames": [
+                "DomainVerificationManual",
+                "DomainVerificationDNSTXT"
             ]
         },
         "model.GrantType": {
@@ -5950,21 +6303,44 @@ const docTemplateplatformadmin = `{
                 "TenantApplicationStatusDisable"
             ]
         },
+        "model.TenantIsolationMode": {
+            "type": "string",
+            "enum": [
+                "dedicated",
+                "shared"
+            ],
+            "x-enum-comments": {
+                "TenantIsolationDedicated": "专属：自定义域 + 独立 issuer",
+                "TenantIsolationShared": "共享：中央 issuer"
+            },
+            "x-enum-descriptions": [
+                "专属：自定义域 + 独立 issuer",
+                "共享：中央 issuer"
+            ],
+            "x-enum-varnames": [
+                "TenantIsolationDedicated",
+                "TenantIsolationShared"
+            ]
+        },
         "model.TenantStatus": {
             "type": "string",
             "enum": [
+                "provisioning",
                 "active",
                 "suspended"
             ],
             "x-enum-comments": {
-                "TenantStatusActive": "正常",
-                "TenantStatusSuspended": "已挂起"
+                "TenantStatusActive": "正常，可签发",
+                "TenantStatusProvisioning": "D 建租中，不可签发",
+                "TenantStatusSuspended": "已挂起（offboard 后）"
             },
             "x-enum-descriptions": [
-                "正常",
-                "已挂起"
+                "D 建租中，不可签发",
+                "正常，可签发",
+                "已挂起（offboard 后）"
             ],
             "x-enum-varnames": [
+                "TenantStatusProvisioning",
                 "TenantStatusActive",
                 "TenantStatusSuspended"
             ]
