@@ -282,22 +282,16 @@ func (svc *domainSvc) Detail(ctx context.Context, req *dtodomain.DomainDetailReq
 
 func ptr(v int64) *int64 { return &v }
 
-// load 加载域名行：优先按请求租户作用域；平台管理员在 AllScope 下按 ID 反查（跨租户）。
+// load 加载域名行：始终以 domainID（path 唯一 ID 源）跨租户反查，再用该行自身 tenant_id 重建
+// 目标租户作用域，供后续动作写入。
+//
+// 为什么不能按请求作用域直接查：域名动作端点仅由平台管理员经 platformadmin 触发（tenantadmin
+// 不暴露域名端点），而平台 admin 的 access token 携带的是「平台租户」作用域（见
+// pkg/middleware/oidc_auth.go setOIDCContext）。若按 TenantIDFromContext 作用域 GetByID，就会
+// 在「平台租户」里找客户租户的域名 → 永远查不到（运行态复现：101203 域名不存在；单测因夹具用
+// AllScope 未覆盖真实作用域故为绿）。域名的归属租户只能由 domainID 这一全局主键反查得出，
+// 与 svcapplicationclient.resolveWriteTenantScope 由 app_id 反查 owner_tenant 同源。
 func (svc *domainSvc) load(ctx context.Context, domainID string) (context.Context, *model.DomainEntity, error) {
-	tenantID := dbclient.TenantIDFromContext(ctx)
-	if tenantID != "" {
-		scopeCtx := dbclient.ExplicitTenantContext(ctx, tenantID)
-		entity, err := dao.NewDomainDao(dao.WithDBGetter(svc.db)).GetByID(scopeCtx, domainID)
-		if err != nil {
-			glog.Errorf(ctx, "[svcdomain.load] GetByID fail, err:%v", err)
-			return nil, nil, code.GetError(code.DomainDetailError)
-		}
-		if entity == nil {
-			return nil, nil, code.GetError(code.DomainNotExistError)
-		}
-		return scopeCtx, entity, nil
-	}
-	// 平台 AllScope：CrossTenant 反查，取到后以其 tenant_id 重建作用域。
 	crossCtx := dbclient.CrossTenantContext(ctx)
 	entity, err := dao.NewDomainDao(dao.WithDBGetter(svc.db)).GetByID(crossCtx, domainID)
 	if err != nil {

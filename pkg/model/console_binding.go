@@ -41,6 +41,10 @@ type ConsoleBindingEntity struct {
 	RedirectURI string               `gorm:"column:redirect_uri;type:varchar(512);not null;default:'';comment:控制台回调"`
 	Kind        ConsoleBindingKind   `gorm:"column:kind;type:varchar(16);not null;default:'tenant';comment:类型: platform/tenant/central"`
 	Status      ConsoleBindingStatus `gorm:"column:status;type:varchar(16);not null;default:'draft';comment:状态: draft/enable/disable"`
+	// CreatedBy/UpdatedBy 操作人审计列（与其他租户表一致）。UpdateStatus 写 updated_by，
+	// 早期模型漏声明这两列导致 Disable 报 “column updated_by does not exist”。
+	CreatedBy string `gorm:"column:created_by;type:varchar(36);not null;default:'';comment:创建人id"`
+	UpdatedBy string `gorm:"column:updated_by;type:varchar(36);not null;default:'';comment:更新人id"`
 }
 
 func (ConsoleBindingEntity) TableName() string {

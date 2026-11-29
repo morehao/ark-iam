@@ -172,4 +172,48 @@ func TestDeleteRejectedWhenReferencedByAlias(t *testing.T) {
 	}
 }
 
+// TestDomainActionsUnderPlatformAdminScope 覆盖运行态真实作用域：平台管理员的 access token 携带
+// 「平台租户」作用域（见 pkg/middleware/oidc_auth.go），但域名动作端点是平台代客户租户操作，
+// 目标域名属于另一租户（t1）。回归点：load() 必须以 domainID 跨租户反查，而不能按调用方
+// （平台租户 t0）作用域查——否则会因「平台租户里没有该域名」而报域名不存在（历史运行态 bug）。
+func TestDomainActionsUnderPlatformAdminScope(t *testing.T) {
+	db := newTestDB(t)
+	seedTenant(t, db, "t0", model.TenantStatusActive)               // 平台租户（调用方作用域）
+	seedTenant(t, db, "t1", model.TenantStatusProvisioning)         // 客户租户（域名归属）
+	adminCtx := newGinCtx("t0", "admin")                            // 平台 admin：作用域=平台租户 t0
+	reqCtx := requestCtx(adminCtx)
+	svc := NewDomainSvc(nil)
+
+	// 以平台 admin 作用域为 t1 建 primary 域名（Create 已按 req.TenantID 显式落 t1 作用域）。
+	cr, err := svc.Create(reqCtx, &dtodomain.DomainCreateReq{
+		TenantID: "t1", Domain: "d.acme.com",
+		DomainRole: model.DomainRolePrimary, DomainUsage: model.DomainUsageLogin, Operator: operatorOf(adminCtx),
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	// 关键回归：Detail / Verify / TLSReady / Activate 在 t0 作用域下必须能操作 t1 的域名。
+	if _, err := svc.Detail(reqCtx, &dtodomain.DomainDetailReq{DomainID: cr.ID}); err != nil {
+		t.Fatalf("Detail under platform-admin scope should succeed, got: %v", err)
+	}
+	if _, err := svc.Verify(reqCtx, &dtodomain.DomainVerifyReq{DomainID: cr.ID, Operator: operatorOf(adminCtx)}); err != nil {
+		t.Fatalf("Verify under platform-admin scope: %v", err)
+	}
+	if _, err := svc.TLSReady(reqCtx, &dtodomain.DomainTLSReadyReq{DomainID: cr.ID, Operator: operatorOf(adminCtx)}); err != nil {
+		t.Fatalf("TLSReady under platform-admin scope: %v", err)
+	}
+	if _, err := svc.Activate(reqCtx, &dtodomain.DomainActivateReq{DomainID: cr.ID, Operator: operatorOf(adminCtx)}); err != nil {
+		t.Fatalf("Activate under platform-admin scope: %v", err)
+	}
+	if got := getDomain(t, db, "t1", cr.ID).Status; got != model.DomainStatusActive {
+		t.Fatalf("expected active, got %s", got)
+	}
+	var tn model.TenantEntity
+	db.WithContext(dbclient.CrossTenantContext(context.Background())).Where("id=?", "t1").First(&tn)
+	if tn.Status != model.TenantStatusActive || tn.Issuer != "https://d.acme.com/oidc" {
+		t.Fatalf("tenant1 status=%s issuer=%q", tn.Status, tn.Issuer)
+	}
+}
+
 var _ = dao.NewDomainDao
