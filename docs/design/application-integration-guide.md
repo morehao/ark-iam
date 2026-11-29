@@ -73,6 +73,29 @@ flowchart TB
 | 需要服务端到服务端调用吗？ | 需要 → 额外申请 API Key 或 client_credentials |
 | 需要展示成员姓名/部门/角色吗？ | 需要 → M2M 机器令牌 + `/v1/rp/directory/*`（§7），**不**复用用户令牌 |
 
+### 1.2 每租户自定义域即 issuer 时的接入事实
+
+> 前提：以下事实对应**已开启 Host 绑定**（`oidc.enableHostBinding: true`，仅 `gateway` 组合根生效）的部署——此时每租户自定义域才作为独立 issuer 出现。该开关默认 `false`，关闭时全系统只有一个中央 issuer，下述第 2–6 条都不适用。
+
+平台 issuer 与每个 D（专属）租户的 issuer 是**两套 issuer、同一个 OP**：平台 issuer 取配置项 `oidc.issuer`；D 租户 issuer 固定为 `https://<归一化域名>/oidc`（无端口、无路径），由该租户的 primary 域名派生。租户域名为 alias 时，请求先 302 到 primary 域名，最终落在 primary issuer 上。RP 侧按下面六条事实接入：
+
+1. **issuer / clientId 从 `/config.json` 读，不要硬编码单一 issuer。** 该端点**每次请求按 Host 计算**：命中已启用的控制台绑定时下发绑定的 issuer/clientId，否则下发配置的 issuer 与按来源 Origin/Referer 判定的控制台 clientId（字段与优先级见 §12.3）。多租户场景下，RP 在每个租户域上都应以该域 `/config.json` 的 `issuer` 为准。
+2. **同一个 RP 在不同租户域上会看到不同的 `iss`，验签必须按 `iss` 取对应 JWKS。** 每个 issuer 都有各自的 `{issuer}/.well-known/openid-configuration` 与 `{issuer}/keys`，返回的却是**同一组公钥**（同一个 OP、同一套签名密钥）。做法是按 issuer 各建一套 Keys/Verifier（或按 `iss` 索引），`iss` 精确匹配——绝不用 A issuer 的公钥集去验 B issuer 的令牌。
+3. **回调地址必须落在对应 client 的 `redirect_uris` 白名单里。** client 的唯一键是 `(issuer, code)`：同一 `code` 在不同 issuer 下各有一行、各有自己的白名单。因此在某个租户域上发起登录并回调，要求该 issuer 下存在该 client 行，且 `redirect_uri` 精确命中该行白名单；平台 issuer 下的白名单不适用于 D issuer。
+4. **跨 D 域不共享登录态。** `iam_sso_session` 在不配置 `oidc.cookieDomain` 时是 **host-only** cookie，平台域与各租户域各自保存自己的会话：用户在每个租户域分别登录一次；同一租户域内的多个应用之间仍然免密 SSO。
+5. **平台控制台与 D 控制台是两个不同的 client。** 平台控制台用内置 client `platform_admin_web`（平台 issuer）；每个 D 租户自带 client `tenant_console`（该租户 issuer、public + PKCE、回调 `https://<域名>/admin/callback`），由该租户 primary 域名 activate 时自动创建。`/config.json` 按请求来源分别下发对应的 clientId。
+6. **平台专属路径只在平台/中央 Host 可达。** `/v1/platform/*`、`/v1/rp/*`、`/install/*` 在 D 租户域上一律 404；只读目录 API（`/v1/rp/directory/*`，§7）属于平台侧的 M2M 能力，请在中央 issuer 的地址上调用。
+
+```mermaid
+flowchart TB
+    U["用户浏览器"] -->|"访问 a.tenant-a.com 上的业务应用"| RPA["业务应用（RP）"]
+    RPA -->|"GET /config.json（Host=a.tenant-a.com）"| CFG["IAM：issuer=https://a.tenant-a.com/oidc<br/>clientId=该 Host 绑定的 client"]
+    RPA -->|"引导登录"| OP["同一 OP 的 /oidc/*<br/>按请求 Host 解析出该租户 issuer"]
+    OP -->|"iss=https://a.tenant-a.com/oidc"| RPA
+    RPA -->|"按 iss 校验：取该 issuer 的 /keys<br/>（同一组公钥）"| JWT["令牌验签通过"]
+    RPA -->|"业务 API 请求"| API["业务后端"]
+```
+
 ---
 
 ## 2. 前置准备
@@ -140,6 +163,8 @@ curl -X POST http://localhost:8082/v1/platform/application-clients \
 > （内置客户端为 `platform_admin_web` / `tenant_admin_web`）。
 > 由于 `client_id` 同时是令牌 audience，内置客户端编码必须与网关 aud 白名单、前端默认值保持一致
 > （前两者已统一引用 `pkg/model` 的 `SeedBuiltinClient*` 常量）。
+
+> **客户端按 `(issuer, code)` 唯一**：`application_client` 有 `issuer` 列，唯一键是 `(issuer, code)`——同一 `code` 可在不同 issuer 下各有一行，各自持有 `redirect_uris` 白名单、PKCE 策略与 aud。`issuer` 由服务端取创建请求所在 issuer 写入（不接受 body 传入），创建后不可变。平台控制台创建的客户端绑定平台 issuer；D 租户控制台的 `tenant_console` 由该租户 primary 域名 activate 时自动创建、绑该租户 issuer。多租户域接入的后果见 §1.2。
 
 | 参数 | 建议值 | 说明 |
 |---|---|---|
@@ -356,6 +381,33 @@ func OIDCAuth(verifier *rp.Verifier) gin.HandlerFunc {
 
 > **本仓内置应用**的参考实现是 `pkg/middleware/oidc_auth.go`（公钥来源用 `oidckit.NewKeySourceFromConfig` 装配 + `middleware.OIDCAuth`）：除本地验签外，它还做 SSO 会话活性校验、`x-api-key` 直连通道，并把 `Identity` 投影到 gin context（`gcontext.KeyPersonID` / `KeyUserID` / `KeyTenantID` / `KeyAuthToken`）供既有处理器读取，完整身份用 `pkg/identity.OIDCIdentityFromContext` 取回（`client_id` 用 `pkg/identity.ClientIDFromContext`）。新代码请用 `middleware.WithOIDCKeySource` / `oidckit.NewKeySourceFromConfig`，或直接按上面的 SDK 写法。
 
+> **多 issuer（每租户自定义域）时的验签**：一个 issuer 一套 `rp.Keys` + `rp.Verifier`。所有 issuer 共用同一组签名公钥，但 `iss` 与 `aud` 的期望值各不相同，**不能**用一个 `WithIssuer` 覆盖全部租户——按令牌的 `iss` 选到对应那套再完整校验，`iss` 不匹配即拒。
+>
+> ```go
+> // 每个 issuer 一套 Keys + Verifier（issuer 来自各租户域 /config.json，见 §1.2）
+> type opKeys struct {
+>     keys     *rp.Keys
+>     verifier *rp.Verifier
+> }
+>
+> func buildOps(issuers []string) (map[string]*opKeys, error) {
+>     ops := make(map[string]*opKeys, len(issuers))
+>     for _, iss := range issuers {
+>         keys, err := rp.NewKeys(context.Background(), iss) // discovery 的 jwks_uri；同一 OP 同一组公钥
+>         if err != nil {
+>             return nil, fmt.Errorf("init OIDC keys for %s: %w", iss, err)
+>         }
+>         ops[iss] = &opKeys{
+>             keys:     keys,
+>             verifier: rp.NewVerifier(keys, rp.WithIssuer(iss), rp.WithAudiences("<该 issuer 下本应用 client_id>")),
+>         }
+>     }
+>     return ops, nil
+> }
+> ```
+>
+> 中间件按令牌 payload 里的 `iss` 选 `ops[iss]`，再用对应 `verifier.Verify` 全量校验；未知 `iss` 直接 401。
+
 **`rp.Identity` 字段**（`verifier.Verify` 的返回值）：
 
 | 字段 | 含义 |
@@ -467,13 +519,13 @@ curl -u "$API_KEY:$API_KEY" -X POST http://localhost:8081/oidc/oauth/token \
 
 ## 7. 只读目录 API 接入（M2M）
 
-需要展示成员姓名/头像/部门/角色等**实体信息**时，走只读目录 API。它由 `pkg/appassembly` 的 `DomainDirectory` 域提供（原 `rpapi` 应用并入，`gateway` 单体部署时经网关 :8100 访问；不再有独立 :8084 进程），与业务 API 的鉴权模型不同：只接受 **M2M 机器令牌**，租户作用域**只来自令牌的 `tenant_id`**，不接受任何请求参数指定租户。
+需要展示成员姓名/头像/部门/角色等**实体信息**时，走只读目录 API。它由 `pkg/appassembly` 的 `DomainDirectory` 域提供，随 `gateway` 单体部署暴露 `/v1/rp/directory/*`（:8100），与业务 API 的鉴权模型不同：只接受 **M2M 机器令牌**，租户作用域**只来自令牌的 `tenant_id`**，不接受任何请求参数指定租户。
 
 > ⚠️ **`/v1/auth/*` 不是 RP 契约**：它是 OP 自身的业务 API（服务登录前端），不是给 RP 的正式接口。实体类查询请一律用 `/v1/rp/directory/*`。
 
 ### 7.1 取令牌与建客户端
 
-前提：令牌 `aud` 命中**目录应用自身的 client_id**（`gateway` 配置里 `oidc.audiences` 沿用 `rpapi` 取值），且携带 `directory.read`。取令牌用 API Key 换 token（§6.2），再交给目录客户端自动续期：
+前提：令牌 `aud` 命中**目录应用自身的 client_id**（`gateway` 配置的 `oidc.audiences`，当前取值 `rpapi`），且携带 `directory.read`。取令牌用 API Key 换 token（§6.2），再交给目录客户端自动续期：
 
 ```go
 tc, err := rp.NewTokenClient(rp.ClientCredentialsConfig{
@@ -488,7 +540,7 @@ if err != nil {
 }
 
 client, err := directory.New(directory.Config{
-    BaseURL:      "http://localhost:8100/v1/rp",  // gateway 单体部署（原 rpapi :8084 已并入目录域）
+    BaseURL:      "http://localhost:8100/v1/rp",  // gateway 单体部署
     Tokens:       tc,              // 距 exp 60s 自动换新
     StaleOnError: 5 * time.Minute, // 仅连接失败/超时/5xx 时降级；建议上限 5 分钟
 })
@@ -636,17 +688,18 @@ flowchart LR
 | 6 | 机器凭证 | 服务间调用带 `x-api-key` 成功；吊销后立即 401 |
 | 7 | 审计 | 平台管理台可见本应用相关登录/操作审计 |
 | 8 | 生产安全 | issuer 为正式域名、HTTPS、`cookieSecure: true`、密钥非默认 |
-| 9 | 目录 API 鉴权 | 用 `aud`=目录应用 client_id（gateway `oidc.audiences` 沿用 `rpapi`）+ `directory.read` 的机器令牌调 `GET /v1/rp/directory/members/{userID}` → 200 |
+| 9 | 目录 API 鉴权 | 用 `aud`=目录应用 client_id（gateway 配置 `oidc.audiences`，当前值 `rpapi`）+ `directory.read` 的机器令牌调 `GET /v1/rp/directory/members/{userID}` → 200 |
 | 10 | 目录 scope/租户缺失 | 去掉 `directory.read`、或用无 `tenant_id` 的令牌 → **403**（不是 500） |
 | 11 | 目录防枚举 | 查其它租户用户与查不存在用户都返回 404，响应不可区分 |
 | 12 | 目录批量与缓存 | >100 个 id → 400；重复请求命中 TTL/ETag → SDK 不再发请求或收到 304 |
+| 13 | 多租户域 issuer | 在租户自定义域打开应用：`/config.json` 下发的 `issuer` 为该域 issuer、令牌 `iss` 与之匹配；把令牌拿到另一个租户域校验应被拒（`iss` 不同），且跨域需要各自登录（§1.2） |
 
 ---
 
 ## 10. 常见问题（FAQ）
 
 **Q1：登录成功后一直 401？**
-依次排查：issuer 是否与签发一致（`iss` 必须精确匹配）；`aud` 是否包含本应用 client_id；公钥是否与 auth 签名密钥一致（`/oidc/keys` 与配置的 `SigningPrivateKeyPath`）；SSO 会话校验是否误开启（未共享 Redis 时应关闭 `EnableSSOSessionValidation`）。
+依次排查：issuer 是否与签发一致（`iss` 必须精确匹配；租户自定义域下 `iss` 是该租户域的 issuer，不能拿平台 issuer 的期望值去比，见 §1.2）；`aud` 是否包含本应用 client_id；公钥是否与 auth 签名密钥一致（`/oidc/keys` 与配置的 `SigningPrivateKeyPath`）；SSO 会话校验是否误开启（未共享 Redis 时应关闭 `EnableSSOSessionValidation`）。
 
 **Q2：回调被拒绝（invalid redirect_uri）？**
 `redirectURIs` 白名单必须与请求**逐字符一致**（含协议、端口、路径）。检查 trailing slash、大小写、`http/https`。
@@ -677,13 +730,13 @@ flowchart LR
 不能。目录客户端**只在连接失败/超时/5xx** 且缓存未超过 `StaleOnError`（建议 ≤5 分钟）时返回过期副本；**401/403/404 一律透传、绝不降级**。`Member.Status` 也**不得**用于放行/拒绝——成员是否可登录由令牌侧决定。鉴权路径请只用本地验签的 `rp.Identity`，目录结果只服务展示。
 
 **Q10：OP 轮换签名密钥后，RP 需要重启或重新下发 JWKS 吗？**
-不需要。客户端按令牌头的 `kid` 定位公钥（`kid` 必填；`jwk`/`jku`/`x5u` 头一律拒绝），未知 `kid` 会限速触发一次 JWKS 刷新。例行轮换「追加 → 切 `active` → 等 ≥2×JWKS TTL → 摘除」零中断；紧急轮换删除旧 key 后立即生效。（「启动时钉死一把公钥」的过渡 API 已删除，内置应用一律走 JWKS 或 gateway 注入的进程内 key set。）
+不需要。客户端按令牌头的 `kid` 定位公钥（`kid` 必填；`jwk`/`jku`/`x5u` 头一律拒绝），未知 `kid` 会限速触发一次 JWKS 刷新。例行轮换「追加 → 切 `active` → 等 ≥2×JWKS TTL → 摘除」零中断；紧急轮换删除旧 key 后立即生效。（内置应用一律走 JWKS 或 gateway 注入的进程内 key set。）
 
 ---
 
 ## 11. 形态 2：把 IAM 装配进单个进程
 
-> ⚠️ **本形态仅限 ark-iam 自身**（`apps/gateway` 等 4 个 app 的内部多 app 装配）。原 `sdk/server` 门面已内部化为 `pkg/appassembly`，**不再对外发布、外部业务应用无法 `go get` 内嵌**。外部应用接入请一律走形态 1（`sdk/rp` 本地验签 + 自写中间件，见 `examples/rp-gin`）。
+> ⚠️ **本形态仅限 ark-iam 自身**（`apps/gateway` 等 app 的内部多 app 装配）。装配层 `pkg/appassembly` **不对外发布**，外部业务应用无法 `go get` 内嵌。外部应用接入请一律走形态 1（`sdk/rp` 本地验签 + 自写中间件，见 `examples/rp-gin`）。
 
 > 适用场景（ark-iam 内部）：单个进程一并提供登录、会话、人员、部门、角色、菜单能力，无需分体起多个 IAM 进程。前端（登录页 / 管理台）复用 npm 包 `@morehao/ark-iam-react`，Go 侧不托管静态。
 > 该形态由内部包 `pkg/appassembly`（`package appassembly`）提供，它把 `apps/{auth,platformadmin,tenantadmin}` 各域库与 `pkg/appassembly/directory` 目录域编排装配起来；本节只讲装配要点。
@@ -715,12 +768,31 @@ func main() {
 
     engine := gin.New()
     if err := app.Mount(engine.Group("")); err != nil { panic(err) }     // /v1/* + /oidc + /install
-    if err := app.MountConfig(engine, "/"); err != nil { panic(err) }    // 可选：/config.json 运行期配置端点
+    if err := app.MountConfig(engine, ""); err != nil { panic(err) }     // 可选：/config.json 运行期配置端点
     engine.Run(":8080")
 }
 ```
 
-启动后：访问 `/install` 完成一次性初始化（建平台管理员）→ 前端（`@morehao/ark-iam-react`）登录。**空库不能直接登录**，必须先走 `/install`（`BootstrapGuard` 会把业务端点拦成 409 并引导到该页）。Go 侧**不再内嵌 / 托管静态前端**（原 `MountFrontend` 已删除）；若需向 npm 前端下发运行期配置（`/config.json`），用 `app.MountConfig(engine, basePath)`。
+启动后：访问 `/install` 完成一次性初始化（建平台管理员）→ 前端（`@morehao/ark-iam-react`）登录。**空库不能直接登录**，必须先走 `/install`（`BootstrapGuard` 会把业务端点拦成 409 并引导到该页）。Go 侧**不内嵌、不托管任何静态前端**；若需向 npm 前端下发运行期配置（`/config.json`），用 `app.MountConfig(engine, basePath)`。
+
+**挂载顺序**：`MountHostResolver`（仅在启用 Host 绑定时）→ `Mount` → `MountConfig` → `MountDirectory`。
+
+- `MountHostResolver(engine)` 挂的是「按请求 Host 解析 issuer/audience/client」的入口中间件，**必须先于 `Mount`**：它每个请求解析一次并写入 `pkg/oidcctx`，之后 `/config.json`、`/v1/platform|tenant` 的鉴权 aud、`/oidc/*` 协议栈的 issuer 才按请求 Host 生效。晚于 `Mount` 注册会让业务路由先命中、请求级 issuer 不生效。
+- 是否调用它由宿主组合根按配置 `oidc.enableHostBinding` 决定：**默认 `false`**（不做 Host 解析，全系统恒为配置的静态 issuer）。ark-iam 里只有 `apps/gateway` 的组合根这么做，其余分体 app 不启用。
+- `MountConfig` 的 `/config.json` 读取的正是 Host 解析结果（命中已启用的控制台绑定时，绑定里的 `issuer`/`client_id` 覆盖配置值），因此两者要成对使用。
+
+```go
+// 组合根（ark-iam 的 gateway 即如此）：读配置决定是否启用 Host 解析，顺序如上
+if gwconfig.Conf.OIDC.EnableHostBinding {
+    application.MountHostResolver(engine) // 必须早于 Mount
+}
+if err := application.Mount(engine.Group("")); err != nil {
+    return err
+}
+if err := application.MountConfig(engine, ""); err != nil {
+    return err
+}
+```
 
 ### 11.2 对外契约
 
@@ -730,6 +802,8 @@ func main() {
 | `App.RunMigrations(ctx)` | 建表（AutoMigrate 只增不删；`SameDatabase=true` 时含撞名检测） |
 | `App.Mount(rg *gin.RouterGroup)` | 按 `Domains` 挂 `/v1/{platform,tenant,auth}` + `/oidc` + `/install`，并套鉴权中间件 |
 | `App.MountConfig(engine, basePath)` | 挂 `/config.json` 运行期配置端点（仅出配置，不托管静态前端） |
+| `App.MountHostResolver(engine)` | 挂按请求 Host 解析 issuer/audience/client 的入口中间件（结果写入 `pkg/oidcctx`）；**必须先于 `Mount`**，仅由组合根按 `oidc.enableHostBinding` 决定是否调用 |
+| `App.MountDirectory(engine)` | 挂只读目录 API `/v1/rp/directory/*`（在 `Mount` 之后调用，复用其解析出的 KeySource） |
 | `App.DBGetter()` / `App.KeySource()` / `App.Redis()` | 供宿主复用连接 / OP 公钥 / Redis 客户端 |
 | `App.Close()` | 释放 DB / Redis |
 | `Config{Domains, Env, DB, Redis, SameDatabase, AllowExistingTables, Raw, JWKSURL, Issuer, KeySource}` | 装配参数；`JWKSURL` / `Issuer` 供分体部署远程拉 JWKS 验签 |
@@ -758,8 +832,8 @@ func main() {
 ### 11.5 与形态 1 的关系
 
 - 令牌契约完全一致（同一 `contract` 独立 module），业务侧验签代码两种形态通用。
-- 同一应用可从形态 2 演进到形态 1：内嵌库的 IAM 表结构由同一份 `pkg/model` 定义，SQL 级导出导入即可迁移到独立 IAM 库；不承诺自动双向同步。
-- 若将来需要「多个项目共享一套账号」，应回到形态 1（集中部署），因为形态 2 的私钥与 DDL 由各业务进程各自持有。
+- 两种形态的 IAM 表结构由同一份 `pkg/model` 定义，SQL 级导出导入即可在两种部署之间搬家；不承诺自动双向同步。
+- 「多个项目共享一套账号」只能用形态 1（集中部署）：形态 2 的私钥与 DDL 由各业务进程各自持有。
 
 ---
 
@@ -859,12 +933,23 @@ const AuthProvider = createAuthProvider({
   "issuer": "https://iam.example.com/oidc",
   "apiBase": "/v1",
   "oidcBase": "/oidc",
+  "installBase": "/install",
+  "loginPath": "/login",
   "callbackPath": "/auth/callback",
-  "clientId": "platform_admin_web"
+  "clientId": "platform_admin_web",
+  "enabledDomains": ["core-auth", "install", "person", "user", "department", "role", "menu", "application"]
 }
 ```
 
-> 服务端行为：`issuer` 缺省时按请求 Host 派生为 `{scheme}://{host}/oidc`；`clientId` 为平台管理台内置 `client_id`；该端点带 CORS 头，供**独立 origin 的业务应用跨源读取**。因此**多数外部接入方无需设置任何 `VITE_*`**，只要提供 `clientID`，或让后端 `/config.json` 下发即可。
+> **服务端行为（按请求计算，不是固定常量）**：
+>
+> - `issuer` 优先级：配置项 `oidc.issuer` → 装配参数的 `Issuer` → 兜底按请求派生 `{scheme}://{host}{basePath}/oidc`（scheme 认 `X-Forwarded-Proto`，host 取请求 `Host`、**含端口**）；若命中已启用的控制台绑定（仅 `gateway` 开启 `oidc.enableHostBinding` 时），绑定里的 `issuer`/`client_id` **覆盖**上述结果。
+> - `clientId`（两个内置控制台是不同应用、各有独立 client 与回调白名单）：按请求来源的 `Origin`（缺省用 `Referer`）解析出 `scheme://host`，命中租户控制台回调白名单 → `tenant_admin_web`，命中平台控制台 → `platform_admin_web`（同一 host 两者都命中时优先租户），都不命中回退 `platform_admin_web`。
+> - `apiBase` / `oidcBase` / `installBase` / `loginPath` 会带上挂载前缀；`callbackPath` 固定为 `/auth/callback`（不随前缀变化）。
+> - `enabledDomains` 是本实例实际挂载的业务域清单（见 §12.10 的域裁剪）。
+> - 响应回显请求 `Origin` 并带 `Vary: Origin`，因此**独立 origin 的业务应用可以跨源读取**；端点只含公开配置，不含任何密钥。
+>
+> 因此**多数外部接入方无需设置任何 `VITE_*`**，只要提供 `clientID`，或让后端 `/config.json` 下发即可。多租户部署时同一 RP 在不同租户域上会读到不同的 `issuer`/`clientId`——这正是按域发现 issuer 的入口（见 §1.2），不要把它当固定值缓存到构建期。
 >
 > **`VITE_*` 仅作仓内默认**：`VITE_OIDC_ISSUER` / `VITE_OIDC_CLIENT_ID` 是构建期常量，仅为本仓自托管构建提供便捷覆盖；外部项目不应依赖它们（既不方便也不安全），优先用 props 或运行时 `/config.json`。
 
@@ -1023,7 +1108,7 @@ export default function App() {
 | `react-router-dom` | `^7.15.0` | `AuthProvider` 内部用 `BrowserRouter`；宿主若已有路由需同版本 |
 | `oidc-client-ts` / `react-oidc-context` | 由 `@morehao/ark-iam-react` 依赖带入 | 一般不必由宿主重复声明 |
 
-> 口径原则：**UI 框架层（react / react-dom / antd / @ant-design/icons / react-router-dom）走 peer**，由宿主统一版本；**纯逻辑/工具依赖（axios 等）由包自身 dependencies 带入**。这样宿主升级 antd 时不会与本仓包冲突，也避免重复打包。门面包 `@morehao/ark-iam-react` 已完成发布门面改造（2026-11-06）：`main`/`module`/`types`/`exports`（含 `./types ./api ./auth ./ui` 子路径）指向 `dist`、`files: ["dist"]`、`publishConfig.access=public`；UI 框架层依赖在 `@morehao/ark-iam-react` 上声明为 **peerDependencies**（其中 antd/@ant-design/icons/react-router-dom 标 `peerDependenciesMeta.optional`，只引 `/types` 的消费者不强制安装它们）。内部四包作为 `@morehao/ark-iam-react` 的 **devDependencies（`workspace:*`）** 参与构建、**不对外发布**。
+> 口径原则：**UI 框架层（react / react-dom / antd / @ant-design/icons / react-router-dom）走 peer**，由宿主统一版本；**纯逻辑/工具依赖（axios 等）由包自身 dependencies 带入**。这样宿主升级 antd 时不会与本仓包冲突，也避免重复打包。门面包 `@morehao/ark-iam-react` 的对外形态：`main`/`module`/`types`/`exports`（含 `./types ./api ./auth ./ui` 子路径）指向 `dist`、`files: ["dist"]`、`publishConfig.access=public`；UI 框架层依赖在 `@morehao/ark-iam-react` 上声明为 **peerDependencies**（其中 antd/@ant-design/icons/react-router-dom 标 `peerDependenciesMeta.optional`，只引 `/types` 的消费者不强制安装它们）。内部四包作为 `@morehao/ark-iam-react` 的 **devDependencies（`workspace:*`）** 参与构建、**不对外发布**。
 
 ### 12.8 包构建、仓内 dev 与发布通道
 
@@ -1135,11 +1220,11 @@ createRoot(el).render(<IamConsoleApp config={{ variant: 'tenant' }} />)
 | `clientId` | `string` | `/config.json.clientId` | OIDC client_id（= 控制台应用的 `application_client.code`） |
 | `issuer` | `string` | `/config.json.issuer` → `VITE_OIDC_ISSUER` → `/oidc` | OP 地址 |
 | `apiBase` | `string` | `/config.json.apiBase` → `/v1` | 业务 API 基址 |
-| `enabledDomains` | `string[]` | `/config.json.enabledDomains`（缺省视为全量） | 域白名单（G4）：过滤 COMPONENT_MAP，未挂载域的入口（侧栏 + 路由）不渲染 |
+| `enabledDomains` | `string[]` | `/config.json.enabledDomains`（缺省视为全量） | 域白名单：过滤 COMPONENT_MAP，未挂载域的入口（侧栏 + 路由）不渲染 |
 | `basePath` | `string` | `/` | 挂载基路径（子路径部署传 `/iam`） |
 | `variant` | `'platform' \| 'tenant'` | `'platform'` | 控制台形态：决定 `COMPONENT_MAP`、侧栏标题、登录页副标题 |
 
-**G4 域裁剪（`enabledDomains`）**：后端 `/config.json` 按实例实际挂载的域下发 `enabledDomains`（如仅挂载 `core-auth/install/user/role/department/menu` 的形态 2 实例不会下发 `application/oauth-client/tenant/...`）。`IamRoutes` 用该白名单过滤 `COMPONENT_MAP`：未在名单内、且声明了 `domain` 的页面，其侧栏入口与路由都不渲染（直接访问其 path 落空态）。宿主也可用 `config.enabledDomains` 显式覆盖。**props 覆盖 runtime**：`config.enabledDomains` 一旦给出（含空数组）即视为宿主拍板，不再回退 `/config.json`。
+**域裁剪（`enabledDomains`）**：后端 `/config.json` 按实例实际挂载的域下发 `enabledDomains`（如仅挂载 `core-auth/install/person/user/department/role/menu/application` 的形态 2 实例不会下发 `oauth-client/tenant/domain/...`）。`IamRoutes` 用该白名单过滤 `COMPONENT_MAP`：未在名单内、且声明了 `domain` 的页面，其侧栏入口与路由都不渲染（直接访问其 path 落空态）。宿主也可用 `config.enabledDomains` 显式覆盖。**props 覆盖 runtime**：`config.enabledDomains` 一旦给出（含空数组）即视为宿主拍板，不再回退 `/config.json`。
 
 **可选 `routes` 覆盖 / 收窄页面集**：`IamRoutes` 还接受可选的 `routes: ConsoleRouteDef[]`，用于替换默认 `COMPONENT_MAP`（`ConsoleRouteDef = { path: string; Component: React.ComponentType; domain?: string }`）。默认全量（按 `variant` 决定），传 `routes` 即以此为准，再叠加 `enabledDomains` 裁剪。
 

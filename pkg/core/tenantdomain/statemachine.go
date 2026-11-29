@@ -8,7 +8,7 @@ import (
 
 // 本文件实现域名状态机的**纯判定**（给定 domain 行 + 动作 → 校验前置，不改库）。
 // 实际写库在 tx_ops.go 的 Tx 方法里，先调这里校验、再 CompareAndSetStatusWithTx 落库。
-// 状态机见 p0-tenant-lifecycle-contract.md §4 / redesign §3.2。
+// 状态机见 docs/design/system-design.md §5.10。
 
 // assertPrimaryActivate 校验 primary activate 前置：
 //   - from 必须是 tls_ready（email-only 例外见 Activate，仍走 tls_ready 之外的分支）；

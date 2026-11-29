@@ -1351,12 +1351,12 @@ const docTemplateplatformadmin = `{
                         "type": "string",
                         "x-enum-comments": {
                             "DomainUsageBoth": "登录 + 邮箱",
-                            "DomainUsageEmail": "邮箱域发现（P0 只登记，不路由/不签发）",
+                            "DomainUsageEmail": "邮箱域发现：登记域名行，不参与 issuer 派生；作为 alias 命中时仍按 alias 路由",
                             "DomainUsageLogin": "登录宿主（可作为 issuer / 302 target）"
                         },
                         "x-enum-descriptions": [
                             "登录宿主（可作为 issuer / 302 target）",
-                            "邮箱域发现（P0 只登记，不路由/不签发）",
+                            "邮箱域发现：登记域名行，不参与 issuer 派生；作为 alias 命中时仍按 alias 路由",
                             "登录 + 邮箱"
                         ],
                         "x-enum-varnames": [
@@ -5064,7 +5064,7 @@ const docTemplateplatformadmin = `{
                     ]
                 },
                 "primaryDomain": {
-                    "description": "PrimaryDomain 仅 dedicated 新建时使用：同事务创建该 primary（draft 域名）。\n普通(shared)建租户忽略。见 p0-tenant-lifecycle-contract.md §2。",
+                    "description": "PrimaryDomain 仅 dedicated 新建时使用：同事务创建该 primary（draft 域名）。\n普通(shared)建租户忽略。见 docs/design/system-design.md §5.9。",
                     "type": "string"
                 },
                 "status": {
@@ -6110,12 +6110,12 @@ const docTemplateplatformadmin = `{
             ],
             "x-enum-comments": {
                 "DomainUsageBoth": "登录 + 邮箱",
-                "DomainUsageEmail": "邮箱域发现（P0 只登记，不路由/不签发）",
+                "DomainUsageEmail": "邮箱域发现：登记域名行，不参与 issuer 派生；作为 alias 命中时仍按 alias 路由",
                 "DomainUsageLogin": "登录宿主（可作为 issuer / 302 target）"
             },
             "x-enum-descriptions": [
                 "登录宿主（可作为 issuer / 302 target）",
-                "邮箱域发现（P0 只登记，不路由/不签发）",
+                "邮箱域发现：登记域名行，不参与 issuer 派生；作为 alias 命中时仍按 alias 路由",
                 "登录 + 邮箱"
             ],
             "x-enum-varnames": [

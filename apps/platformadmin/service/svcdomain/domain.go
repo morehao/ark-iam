@@ -38,7 +38,7 @@ type DomainSvc interface {
 
 type domainSvc struct {
 	db       gormdao.DBGetter
-	basePath string // 部署挂载前缀（空或 /iam），派生 issuer 用；从部署配置注入（P0 占位空）
+	basePath string // 部署挂载前缀（空或 /iam），派生 issuer 用；保留字段，当前恒为空串（D issuer 无路径前缀）
 }
 
 var _ DomainSvc = (*domainSvc)(nil)
@@ -120,7 +120,7 @@ func isDomainSentinel(err error) bool {
 	return false
 }
 
-// invalidateHosts 提交后删除 host 路由缓存（W2 提供实现；P0 占位：无缓存则跳过）。
+// invalidateHosts 提交后使 host 路由缓存失效；运行时无 host 缓存（每请求直查 DB），因此当前为空实现。
 func invalidateHosts(ctx context.Context, hosts []string) {
 	// W2 host 缓存落地后在此注入 dbclient.RedisCli.Del("domain_route:"+host)。
 	// 现在缓存未接入，无需操作；保留钩子避免后续遗漏（停签门禁读 DB，不依赖缓存）。
@@ -385,7 +385,7 @@ func (svc *domainSvc) Activate(ctx context.Context, req *dtodomain.DomainActivat
 			return nil, e
 		}
 		// primary 激活成功即命中 D 租户上线：同事务创建 D console client 并回填 binding
-		// （p0-host-binding-contract §5 / p0-tenant-lifecycle-contract §5）。仅 primary 需此收尾。
+		// （见 docs/design/system-design.md §5.9）。仅 primary 需此收尾。
 		if entity.DomainRole == model.DomainRolePrimary {
 			if e := svc.activateDedicatedConsole(ctx, tx, tx.TenantID, entity.Domain, req.Operator.UserID); e != nil {
 				return nil, e
@@ -402,7 +402,7 @@ func (svc *domainSvc) Activate(ctx context.Context, req *dtodomain.DomainActivat
 // activateDedicatedConsole 在 primary activate 同事务内完成 D 控制台收尾：
 //   - 创建 D console client（code=tenant_console，app=tenant_admin 内置应用，issuer=D issuer，
 //     tenant_id=D 租户；写作用域显式 ExplicitTenantContext(targetTenantID)——这是对
-//     “client.tenant_id==app.owner_tenant_id” 的显式例外，见 p0-host-binding-contract §5）；
+//     “client.tenant_id==app.owner_tenant_id” 的显式例外，见 docs/design/system-design.md §5.9）；
 //   - 回填该租户 tenant-kind binding 的 client_id/issuer/audience/redirect_uri。
 //
 // 之后 binding 才满足 enable 前置（issuer/client 齐全），由独立动作 POST /console-bindings/{id}/enable 启用。

@@ -78,7 +78,7 @@ func (t *Tx) TLSReady(ctx context.Context, domainID string, now time.Time) ([]st
 //   - primary：tls_ready → active；校验 usage=login/both、无其他 active primary；
 //     激活同事务把 tenant 置 active、写 issuer=派生自本域、epoch+1。
 //   - alias(login/both)：tls_ready → active；target 必须同租户且 active。
-//   - alias(email)：verified → active；target 必须同租户且 active（P0 不消费登录）。
+//   - alias(email)：verified → active；target 必须同租户且 active（email 用途只登记，不参与 issuer 派生）。
 //
 // 返回需清除的 host 列表。
 func (t *Tx) Activate(ctx context.Context, domainID string) ([]string, error) {
@@ -342,14 +342,14 @@ func DeriveIssuer(host, basePath string) string {
 	return "https://" + host + basePath + "/oidc"
 }
 
-// Offboard 是 P0 primary 的**唯一**停用入口（租户 offboard）：在调用方事务内
+// Offboard 是 primary 的**唯一**停用入口（租户 offboard）：在调用方事务内
 //   - tenant → suspended，清空 issuer，domain_epoch + 1；
 //   - active primary → disabled；
 //   - 指向 primary 的 active/disabled alias → disabled（不变量级联）；
 //   - 所有未上线域名（draft/verified/tls_ready）→ released（取消，不填 release_approval）。
 //
 // 返回需要清缓存的 host 列表。session/refresh 撤销由应用层在本事务提交后异步执行（可重试）。
-// 依据 p0-tenant-lifecycle-contract §3「offboard」。
+// 依据 docs/design/system-design.md §5.9「offboard」。
 func (t *Tx) Offboard(ctx context.Context, now time.Time) ([]string, error) {
 	tenant, err := t.lockTenantRow(ctx)
 	if err != nil {

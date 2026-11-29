@@ -1,13 +1,12 @@
-// Package tenantdomain 承载 P0 自定义域名/多 issuer 的域名状态机、不变量与事务骨架。
+// Package tenantdomain 承载自定义域名/多 issuer 的域名状态机、不变量与事务骨架。
 //
 // 边界（DG-CORE-1）：本包只被应用层 service（svcdomain/svctenant）调用编排；
 // **不得**反向被 pkg/core/tenant import，也不 import gin / pkg/identity（DG-CORE-3），
 // 只接收 context.Context + *gorm.DB 事务。领域哨兵错误由应用层映射为功能级错误码
-// （101207–101213，见 docs/design/tenant-custom-domain-redesign.md §5.3），本包不依赖 pkg/code。
+// （101207–101213，见 docs/design/system-design.md §5.10），本包不依赖 pkg/code。
 //
-// 设计依据：
-//   - docs/design/p0-tenant-lifecycle-contract.md §3/§4（生命周期、状态机、不变量）
-//   - docs/design/tenant-custom-domain-redesign.md §3.2/§4.3/§4.5（状态机、不变量、事务与作用域）
+// 设计依据：docs/design/system-design.md §4.3（表与索引）、§5.9（D 租户 onboarding/offboard）、
+// §5.10（域名生命周期与不变量）。
 package tenantdomain
 
 import (

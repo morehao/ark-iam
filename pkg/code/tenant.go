@@ -44,7 +44,7 @@ const (
 	DomainAlreadyExistError = 101204
 	DomainUpdateError       = 101205
 	DomainDetailError       = 101206
-	// P0 自定义域名/多 issuer 动作端点错误（见 tenant-custom-domain-redesign.md §5.3）。
+	// 自定义域名/多 issuer 动作端点错误（见 docs/design/system-design.md §5.10）。
 	DomainFormatInvalidError    = 101207 // 域名格式非法
 	DomainTenantSuspendedError  = 101208 // 租户不存在/挂起
 	DomainReservedError         = 101209 // 域名保留/不可用

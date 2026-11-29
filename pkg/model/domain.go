@@ -8,9 +8,8 @@ import (
 
 const TableNameDomain = "iam_domain"
 
-// DomainStatus 域名生命周期状态（单一状态机，替代原 verification_status）。
-// 状态流转见 docs/design/p0-tenant-lifecycle-contract.md §4 与
-// tenant-custom-domain-redesign.md §3.2：
+// DomainStatus 域名生命周期状态（单一状态机）。
+// 状态流转见 docs/design/system-design.md §5.10：
 //
 //	draft → verified → tls_ready → active → disabled → retired → released
 //	                                         active/disabled → retired → released
@@ -35,7 +34,7 @@ type DomainRole string
 const (
 	DomainRolePrimary DomainRole = "primary" // 主域：每 active D 租户恰一个 active primary；作为 issuer 来源
 	DomainRoleAlias   DomainRole = "alias"   // 别名：302 到 primary，不签 token
-	// DomainRoleBranded 仅 P1/P2 预留，P0 不消费。
+	// DomainRoleBranded 预留角色（品牌域），当前无写入路径。
 	DomainRoleBranded DomainRole = "branded"
 )
 
@@ -44,7 +43,7 @@ type DomainUsage string
 
 const (
 	DomainUsageLogin DomainUsage = "login" // 登录宿主（可作为 issuer / 302 target）
-	DomainUsageEmail DomainUsage = "email" // 邮箱域发现（P0 只登记，不路由/不签发）
+	DomainUsageEmail DomainUsage = "email" // 邮箱域发现：登记域名行，不参与 issuer 派生；作为 alias 命中时仍按 alias 路由
 	DomainUsageBoth  DomainUsage = "both"  // 登录 + 邮箱
 )
 
@@ -59,8 +58,7 @@ const (
 // DomainEntity 域名行。iam_domain 的 primary 行是 host 与 issuer 的事实源；
 // iam_tenant.issuer 是其同事务派生缓存。
 //
-// 设计依据：docs/design/tenant-custom-domain-redesign.md §4.2、§4.4（索引）、
-// p0-tenant-lifecycle-contract.md §4（状态机与不变量）。
+// 设计依据：docs/design/system-design.md §4.2/§4.3（表与索引）与 §5.10（状态机与不变量）。
 type DomainEntity struct {
 	gormdao.BaseEntity
 	TenantID string `gorm:"column:tenant_id;type:varchar(36);not null;default:'';comment:租户id"`
@@ -74,7 +72,7 @@ type DomainEntity struct {
 	// Status 单一状态机（替代原 verification_status）。
 	Status             DomainStatus             `gorm:"column:status;type:varchar(16);not null;default:'draft';comment:域名状态: draft/verified/tls_ready/active/disabled/retired/released"`
 	VerificationMethod DomainVerificationMethod `gorm:"column:verification_method;type:varchar(16);not null;default:'manual';comment:域控证明方式: manual/dns_txt"`
-	VerificationToken  string                   `gorm:"column:verification_token;type:varchar(64);not null;default:'';comment:DNS TXT挑战值(P0可空)"`
+	VerificationToken  string                   `gorm:"column:verification_token;type:varchar(64);not null;default:'';comment:DNS TXT挑战值(可空)"`
 	VerifiedAt         *time.Time               `gorm:"column:verified_at;comment:域控证明时间"`
 	TLSReadyAt         *time.Time               `gorm:"column:tls_ready_at;comment:证书就绪时间"`
 	RetiredAt          *time.Time               `gorm:"column:retired_at;comment:退役时间"`

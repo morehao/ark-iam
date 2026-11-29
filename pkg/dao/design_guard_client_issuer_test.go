@@ -2,7 +2,7 @@ package dao
 
 // 本文件是 P0 多 issuer 的可执行 design-guard（DG-CLIENT-4）：
 // application_client.code 的全局唯一已删除，改为 (issuer, code) 唯一。所有「按 code 查客户端」
-// 的生产代码必须同时带 Issuer，否则会跨 issuer 命中错误客户端（AC-6 / p0-issuer-context §2.1）。
+// 的生产代码必须同时带 Issuer，否则会跨 issuer 命中错误客户端（见 docs/design/system-design.md §2.4、§7.2）。
 //
 // 扫描规则：遍历 pkg/ 与 apps/ 下全部非 _test.go 的 .go 文件，找到 `ApplicationClientCond{`
 // 的字面量块（到配对的 `}` 为止），若块内出现 `Code:` 但**没有** `Issuer:`，即视为违规。

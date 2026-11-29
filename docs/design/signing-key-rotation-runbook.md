@@ -1,7 +1,7 @@
 # 签名密钥轮换运行手册（Signing Key Rotation Runbook）
 
 适用范围：OP（`apps/auth`）的 ID token / access token / logout token 签名密钥。
-相关实现：`apps/auth/internal/service/svcoidc/provider.go`、`pkg/config/config.go` 的 `OIDC.Keys`、`sdk/rp/keys.go`（RP 侧 key set 消费）。
+相关实现：`apps/auth/service/svcoidc/provider.go`、`pkg/config/config.go` 的 `OIDC.Keys`、`sdk/rp/keys.go`（RP 侧 key set 消费）。
 
 ## 0. 结论速览
 
@@ -38,7 +38,7 @@ oidc:
 - **恰好一个 `active: true`**：0 个或多个都是配置错误。
 - **`kid` 必须唯一**：重复直接拒绝。
 - **`kid` 可省略**：省略时按公钥派生 `base64url(sha256(publicKey.N)[:16])`，可复现。
-- **单 key 三元组仍可用**（零破坏迁移）：`signingKeyID` / `signingPrivateKeyPath` / `signingPrivateKeyPEM`
+- **单 key 三元组仍可用**（无需改配置）：`signingKeyID` / `signingPrivateKeyPath` / `signingPrivateKeyPEM`
   等价于列表里只有一项且 `active: true`。**不要与 `keys` 同时配置**。
 - **非 dev 环境没有可用密钥即启动失败**（fail-closed）；dev 允许生成临时密钥。
 
@@ -138,11 +138,11 @@ oidc:
 
 ## 7. 相关测试（回归锚点）
 
-- `apps/auth/internal/service/svcoidc/provider_keys_test.go`
+- `apps/auth/service/svcoidc/provider_keys_test.go`
   `TestLoadSigningKeysMultiKey`：active 唯一性、kid 派生稳定性、重复/缺失/多个 active 均报错。
-- `pkg/middleware/oidc_auth_test.go`
+- `pkg/appassembly/oidc_auth_mw_test.go`
   `TestOIDCMultiKeyRotation`：多 key 并存时存量 token 可用；**摘除旧 key 后立即失效**。
-- `pkg/oidckit/keys_test.go`（公钥来源装配，本轮由 `pkg/middleware` 迁入）
+- `pkg/oidckit/keys_test.go`（公钥来源装配）
   `TestDeriveKeyID_Golden`：`kid` 派生算法的固定黄金值；`TestLocalPublicKeys_KidPrecedence`：
   显式 `kid` > 签名 key id > 派生值；`TestNewKeySourceFromConfig_UnreachableJWKSDoesNotFallBack`：
   **JWKS 端点配了但不可用时必须报错，绝不静默回落到本地快照**（静默降级会把"轮换后全 401"

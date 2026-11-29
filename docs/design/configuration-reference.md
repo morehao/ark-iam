@@ -1,6 +1,6 @@
 # 配置参考（Configuration Reference）
 
-> 本文说明 Ark IAM 各应用 `config.yaml` 的配置项。四个应用（auth / platformadmin / tenantadmin / gateway）共享同一套 `pkg/config.Config` 结构，差异主要在 `server.name/port`、OIDC 相关项，以及**仅 auth 生效**的登录限流（`security.login.ratePerMinute` / `burst`）与 `server.trustedProxies`、**仅 platformadmin / tenantadmin 生效**的 `oidc.backChannelLogoutPath`、**仅 auth / gateway 配置**的 `oidc.consoles`。RP 侧（含外部应用）的 OIDC/目录能力另由 `sdk` 提供，旋钮见 §11；「装配进单个进程」的形态改用内部 `pkg/appassembly` 的 `appassembly.Config`（精简字段 + 可选透传完整 `pkgconfig.Config`，仅限 ark-iam 自身 app），见 §12。
+> 本文说明 Ark IAM 各应用 `config.yaml` 的配置项。四个应用（auth / platformadmin / tenantadmin / gateway）共享同一套 `pkg/config.Config` 结构，差异主要在 `server.name/port`、OIDC 相关项，以及**仅 auth 生效**的登录限流（`security.login.ratePerMinute` / `burst`）与 `server.trustedProxies`、**仅 platformadmin / tenantadmin 各自声明**的 `oidc.backChannelLogoutPath`、**仅 auth / gateway 声明**的 `oidc.consoles`、**仅 gateway 声明且仅 gateway 组合根读取**的 `oidc.enableHostBinding`（四个应用 `oidc` 段的实际声明差异见 §1.3）。RP 侧（含外部应用）的 OIDC/目录能力另由 `sdk` 提供，旋钮见 §11；「装配进单个进程」的形态改用内部 `pkg/appassembly` 的 `appassembly.Config`（精简字段 + 可选透传完整 `pkgconfig.Config`，仅限 ark-iam 自身 app），见 §12。
 >
 > 配置加载顺序：环境变量 `APP_CONFIG_PATH` 指定路径 → 相对**当前工作目录**的 `../config/config.yaml` → **可执行文件所在目录的上一级** `config/config.yaml`；三者皆无时仍按相对路径加载并启动失败（panic）。引导令牌有两个来源——环境变量 `BOOTSTRAP_TOKEN`（高优先级）与 YAML 的 `install.bootstrapToken`（回落），见 §1.1 / §1.2。
 
@@ -45,7 +45,7 @@ trace:
 db:
   auto_migrate: true   # 启动时基于 GORM AutoMigrate 自动建表/增量同步（幂等，只增不删）
                        # 启动期不写任何数据；内置数据由安装页 POST /install/initialize 一次性引导
-                       # （历史配置项 db.seed 已删除，见 §5.1）
+                       # 没有“启动时播种”开关，见 §5.1
 
 db_configs:
   - url: "postgres://postgres:123456@127.0.0.1:5432/iam?sslmode=disable&TimeZone=Asia/Shanghai"
@@ -74,9 +74,9 @@ oidc:
   # jwksURL 是 RP 侧取公钥的**显式端点**；留空时按 issuer 解析（标准 discovery 的
   # jwks_uri 优先，本仓 OP 即 {issuer}/keys）
   jwksURL: ""
-  # audiences 是本应用接受的 aud 白名单；留空＝不校验 aud
-  # 注意 aud 是 per-app 的：gateway 聚合了某个应用，就要在 gateway 配置里为它
-  # 声明同样的白名单（目录域 aud）：gateway 配置里声明 ["rpapi"]
+  # audiences 是 per-app 的 aud 白名单；留空＝该域不校验 aud。
+  # 当前只有目录域（/v1/rp/directory/*）消费它：gateway 配置里为目录域声明 ["rpapi"]；
+  # platform / tenant 控制台组的 aud 在代码里固定为内置 client 常量，不读该键（详见 §8.3）
   audiences: []
   # 多签名密钥（配置后优先于下方 legacy 单 key 三元组）
   keys:
@@ -99,9 +99,15 @@ oidc:
   cookieSecure: false
   cookieSameSite: lax
   enableSSOSessionValidation: false
+  # 按 Host 读 iam_console_binding 解析 issuer/clientId/audience（多 issuer 运行时）。
+  # 默认 false = 静态 issuer、无 Host 拦截。**只有 gateway 组合根读取**（auth /
+  # platformadmin / tenantadmin 三个独立进程既不读也不声明），语义与开关前置见 §8.5。
+  enableHostBinding: false
+  # platformadmin 声明 /bc-logout/platform、tenantadmin 声明 /bc-logout/tenant；
+  # auth / gateway 未声明（gateway 由 pkg/appassembly 按内置常量挂两条接收端）
   backChannelLogoutPath: "/bc-logout/platform"
-  # 两个内置控制台的 OIDC 回调地址：**只在首次引导创建内置 OAuth 客户端时使用**
-  # （留空则用内置默认值 :4001 / :4002；详见 §8.4）
+  # 两个内置控制台的 OIDC 回调地址：① 首次引导创建内置 OAuth 客户端；② /config.json
+  # 运行时据此判定该返回哪个控制台的 client_id（留空则用内置默认值 :4001/:4002，详见 §8.4）
   consoles:
     platformAdminWeb:
       redirectURIs: ["http://localhost:4001/auth/callback"]
@@ -117,7 +123,7 @@ oidc:
 | 变量 | 说明 |
 |---|---|
 | `APP_CONFIG_PATH` | 指定 `config.yaml` 路径，优先级最高（见文首加载顺序） |
-| `BOOTSTRAP_TOKEN` | **首次初始化引导的一次性令牌**（仅 auth / gateway 消费）：`POST /install/initialize` 必须携带匹配的请求头 `X-Bootstrap-Token`；两个来源都为空时该端点整体不可用——`GET /install/status` 回 `tokenRequired=false`，提交返回 HTTP 503（`107002`），这是 fail-closed。**优先级高于 `install.bootstrapToken`**，因此置空此变量会自动回落到配置文件；只在全新库引导阶段需要，完成初始化后应从运行环境移除（引导流程见 `run-and-deploy.md` §2.4） |
+| `BOOTSTRAP_TOKEN` | **首次初始化引导的一次性令牌**（仅 auth / gateway 消费）：`POST /install/initialize` 必须携带匹配的请求头 `X-Bootstrap-Token`；两个来源都为空时该端点整体不可用——`GET /install/status` 回 `tokenRequired=false`，提交返回 HTTP 503（`107002`），这是 fail-closed。**优先级高于 `install.bootstrapToken`**，因此置空此变量会自动回落到配置文件；只在全新库引导期间需要，完成初始化后应从运行环境移除（引导流程见 `run-and-deploy.md` §2.4） |
 
 ### 1.2 install（首次初始化引导）
 
@@ -133,6 +139,26 @@ install:
 ```
 
 令牌等价于"创建平台管理员"的权限，因此**环境变量优先**：生产用环境变量或密钥管理覆盖，不必先改文件——而 `config.yaml` 在本仓库是入库的（含库口令与 dev 私钥），把长期有效的令牌留在里面等于把它连同代码一起分发。无论来自哪个来源，初始化完成后都应移除。
+
+### 1.3 四个应用 `oidc` 段的实际声明差异
+
+四个应用共用同一个 `OIDC` 结构体，但 `config.yaml` 里**实际声明的键**不同；未声明的键取 Go 零值，不会报错。以下按仓库内四份 `config.yaml` 逐一核对：
+
+| 配置项 | auth | platformadmin | tenantadmin | gateway | 说明 |
+|---|---|---|---|---|---|
+| `issuer` | `http://localhost:8081/oidc` | `http://localhost:8081/oidc`（指向 auth 的 OP） | 同 platformadmin | `http://localhost:8100/oidc` | 每个进程都要能解析到同一个 OP issuer |
+| `frontendLoginURL` | ✓ | ✓ | ✓ | ✓ | 登录门户地址 |
+| `consoles` | ✓ | — | — | ✓ | 未声明的进程里 `/config.json` 的 `clientId` 恒回退 `platform_admin_web`（§8.4） |
+| `signingKeyID` / `signingPrivateKeyPath` / `signingPrivateKeyPEM` | ✓（单 key） | ✓ | ✓ | ✓ | 四份都用 legacy 单 key 三元组；`oidc.keys` 列表均未使用 |
+| `encryptionKey` / `encryptionKeyID` | ✓ | ✓ | ✓ | ✓ | 授权码加密密钥 |
+| `allowInsecure` | ✓ | ✓ | ✓ | ✓ | dev 配置均为 `true` |
+| `authRequestTTL` / `authCodeTTL` / `spentCodeTTL` / `sessionTTL` | ✓ | ✓ | ✓ | ✓ | 协议态 TTL |
+| `cookieSecure` / `cookieSameSite` | ✓ | — | — | ✓ | 只有承载 OP 的进程（auth / gateway）写 SSO Cookie |
+| `enableSSOSessionValidation` | — | ✓ `true` | ✓ `true` | ✓ `true` | 读取点是 `pkg/appassembly` 的 platform / tenant 路由组；auth 的 `/v1/auth/*` 在代码里恒做 SSO 会话活性校验，不读该开关 |
+| `backChannelLogoutPath` | — | ✓ `/bc-logout/platform` | ✓ `/bc-logout/tenant` | — | gateway 聚合时由 `pkg/appassembly` 按内置常量挂两条接收端，不读该键 |
+| `audiences` | — | — | — | ✓ `["rpapi"]` | 只有目录域（`/v1/rp/directory/*`）消费该白名单（§8.3） |
+| `enableHostBinding` | — | — | — | ✓ `false` | **仅 gateway 组合根读取**；语义、前置与回滚见 §8.5 |
+| `jwksURL` / `corsAllowOrigins` / `cookieDomain` / `enforceAppAccess` | — | — | — | — | 四份 `config.yaml` 均未声明，取代码默认（空 / 空=回显请求 Origin / 空=host-only Cookie / `false`） |
 
 ---
 
@@ -195,7 +221,7 @@ install:
 |---|---|
 | `auto_migrate` | 启动时基于 GORM AutoMigrate 自动创建/增量同步全部数据表（幂等）。**只新增缺失的表/列/索引，不删列、不改名**；但 GORM 会同步既有列的类型/默认值/非空约束。列 / 表下线一律删代码 + 删库重建（见 `system-design.md` §4.1） |
 
-> **没有"启动时播种"开关**：历史配置项 `db.seed` 已从 `DBConfig` 结构体删除（各应用 `config.yaml` 里的 `seed: true` 也一并移除）。启动期只做 `auto_migrate`、**不写任何数据**；内置数据（平台租户、根部门、两个内置应用 `platform_admin`/`tenant_admin`、内置角色与菜单、租户应用开通、内置管理员、两个内置 OAuth 客户端）由安装页 `POST /install/initialize` 在**单事务**内一次性写入，成功后端点永久自锁。因此不存在"打开开关补种子 / 关掉开关跳过种子"的配置，内置数据清单与首次引导流程见 `run-and-deploy.md` §2.4 与 `system-design.md` §4.5。
+> **没有"启动时播种"开关**：配置结构体里不存在 `db.seed`（各应用 `config.yaml` 也没有 `seed` 键）。启动期只做 `auto_migrate`、**不写任何数据**；内置数据（平台租户、根部门、两个内置应用 `platform_admin`/`tenant_admin`、内置角色与菜单、租户应用开通、内置管理员、两个内置 OAuth 客户端）由安装页 `POST /install/initialize` 在**单事务**内一次性写入，成功后端点永久自锁。因此不存在"打开开关补种子 / 关掉开关跳过种子"的配置，内置数据清单与首次引导流程见 `run-and-deploy.md` §2.4 与 `system-design.md` §4.5。
 
 > 多租户预留：`tenant.db_user` 字段支持按租户路由数据库用户（当前未启用分库）。
 
@@ -241,7 +267,7 @@ install:
 | `signingPrivateKeyPEM` | 签名私钥 PEM 内联（**legacy 单 key**，与 path 二选一，PEM 优先） | - |
 | `keys` | **签名密钥列表（多 key）**：每项 `kid`（可省）/`privateKeyPath`/`privateKeyPEM`/`active`；配置后**优先于**上面三个单 key 字段 | 空（回退单 key 三元组） |
 | `jwksURL` | RP 侧（含内置应用）获取 OP 公钥的**显式端点**（末段为 `keys`/`jwks` 或以 `.json` 结尾）；留空时按 `issuer` 解析：标准 discovery 的 `jwks_uri` → `{issuer}/keys` → `{issuer}/.well-known/jwks.json`（**本仓 OP 发布在 `{issuer}/keys`**）；gateway 单体部署下注入进程内 key set，完全无网络调用 | 空 |
-| `audiences` | 本应用接受的 `aud` 白名单；留空＝**不校验 aud**（auth 的 `/v1/auth/*` 即是）；目录域声明 `["rpapi"]`（aud 值沿用原 rpapi）。**per-app**：gateway 聚合部署时须在 gateway 配置里同样声明 | 空 |
+| `audiences` | `aud` 白名单，**只有目录域（`/v1/rp/directory/*`）消费**：目录中间件用它构造 verifier 的 aud 集合并做 aud 收紧。platform / tenant 两个控制台路由组的 aud 在代码里固定为内置 client 常量（`platform_admin_web` / `tenant_admin_web`），不读该键；auth 的 `/v1/auth/*` 只校验 issuer、不校验 aud。留空＝目录域不校验 aud；gateway 为目录域声明 `["rpapi"]`（该值是目录应用的 client_id） | 空 |
 | `encryptionKey` | 授权码加密密钥（非 dev 必须显式配置，fail-closed） | - |
 | `encryptionKeyID` | 加密密钥 kid | enc-key-1 |
 | `allowInsecure` | 允许非 HTTPS（dev 才应开启） | false |
@@ -252,10 +278,11 @@ install:
 | `cookieSecure` | SSO Cookie `Secure` 标志，生产（HTTPS）必须 true | false |
 | `cookieSameSite` | SSO Cookie SameSite：`lax`/`strict`/`none`（跨站 SSO 需 none + Secure） | lax |
 | `cookieDomain` | SSO Cookie Domain（跨子域共享时设置） | 空 |
-| `enableSSOSessionValidation` | 是否开启请求粒度 SSO 会话活性校验（需共享 Redis） | false |
-| `enforceAppAccess` | 是否开启**应用准入门禁**（`user_application`）：登录期（`CompleteLogin`/`SelectTenant`/静默登录）与令牌签发兜底（`personPrivateClaims`）按判定式 `application.Usable` 校验，失败 fail-closed（登录期报 `110016`；授权码流 `access_denied`、刷新流 `invalid_grant`；静默登录渲染无权限页）。**关闭时准入数据照常写入但读取点不生效**，行为等价于升级前。分三步灰度上线（铺数据 → 观察 → 开门禁），回滚只需改回 `false`；长期保留属技术债，见 [run-and-deploy.md](run-and-deploy.md) §2.5 | false |
+| `enableSSOSessionValidation` | 是否开启请求粒度 SSO 会话活性校验（需共享 Redis）。读取点是 `pkg/appassembly` 的 platform / tenant 路由组 | false |
+| `enableHostBinding` | 是否按请求 Host 读 `iam_console_binding` 解析 issuer / clientId / audience（多 issuer 运行时）。**只有 gateway 组合根读取**，且须在业务路由 Mount 之前挂载；关闭=静态 issuer、无 Host 拦截，开启=按 Host 解析并拒绝未知 Host（404）。默认 false（Go 零值），前置条件、影响面与上线/回滚见 §8.5 | false |
+| `enforceAppAccess` | 是否开启**应用准入门禁**（`iam_user_application`）：登录期（`CompleteLogin`/`SelectTenant`/静默登录）与令牌签发兜底（`personPrivateClaims`）按判定式 `application.Usable` 校验，失败 fail-closed（登录期报 `110016`；授权码流 `access_denied`、刷新流 `invalid_grant`；静默登录渲染无权限页）。**关闭时准入数据照常写入但读取点不生效**。按「铺数据 → 观察 → 开门禁」三步上线，回滚只需改回 `false`；长期保留属技术债，见 [run-and-deploy.md](run-and-deploy.md) §2.5 | false |
 | `backChannelLogoutPath` | 本应用 back-channel logout 接收端基础路径（挂载在 `/oidc` 组下） | platformadmin 兜底 `/bc-logout/platform`、tenantadmin 兜底 `/bc-logout/tenant`；`pkg/oidckit` 通用兜底 `/oidc/bc-logout`；auth / gateway 未配置 |
-| `consoles` | **两个内置控制台的 OIDC 回调地址**（`platformAdminWeb`/`tenantAdminWeb`，各含 `redirectURIs`/`postLogoutRedirectURIs`/`backChannelLogoutURI`）；**只在首次引导创建内置 OAuth 客户端时使用**，之后改配置不回写。留空＝内置默认值（见 §8.4） | 空（回落 `:4001`/`:4002` 本地默认） |
+| `consoles` | **两个内置控制台的 OIDC 回调地址**（`platformAdminWeb`/`tenantAdminWeb`，各含 `redirectURIs`/`postLogoutRedirectURIs`/`backChannelLogoutURI`）；两处消费：首次引导写内置 OAuth 客户端、`/config.json` 运行时判定返回哪个控制台的 `client_id`（留空＝内置默认值，见 §8.4） | 空（回落 `:4001`/`:4002` 本地默认） |
 
 ### 8.1 签名密钥（多 key、轮换与启动校验）
 
@@ -284,7 +311,7 @@ oidc:
 
 紧急轮换（疑似私钥泄露）= 追加新 key + 切 `active` + **立即删除旧 key 条目**（旧令牌当场失效）。`/oidc/keys` 发布**全部**配置的公钥（含 `active: false` 的过渡 key），SDK 按 `kid` 取键，因此轮换不需要重启 RP。
 
-**零破坏迁移**：三个单 key 字段仍然可用，等价于"`keys` 只有一项且 `active: true`"（`signingKeyID` 给 kid，`signingPrivateKeyPath` / `signingPrivateKeyPEM` 二选一给私钥）：
+**单 key 等价写法**：三个单 key 字段仍然可用，等价于"`keys` 只有一项且 `active: true`"（`signingKeyID` 给 kid，`signingPrivateKeyPath` / `signingPrivateKeyPEM` 二选一给私钥）：
 
 ```yaml
 oidc:                                  # 与上面的 keys 列表等价
@@ -304,7 +331,7 @@ oidc:                                  # 与上面的 keys 列表等价
 | 非 dev 不自动生成 | 显式配了路径但文件缺失时，非 dev 同样拒绝启动（dev 才自动生成）——避免重启换 kid 使全部令牌失效、各 RP 公钥失同步 |
 | 加密密钥 | `encryptionKey` 非 dev 必须显式配置（缺省测试密钥是公开常量）；`encryptionKeyID` 缺省 `enc-key-1` |
 
-RP 侧取公钥的正路是 `oidckit.ResolveKeySource(injected, conf)` / `oidckit.NewKeySourceFromConfig(conf)`（装配在 `pkg/oidckit/keys.go`）：gateway 单体部署下由 auth 注入**进程内 key set**（`OIDCStorage.PublishedKeys()` → `rp.NewKeysFromSet`，零网络调用、跟随多 key 轮换）；独立部署则优先 `oidc.jwksURL`（显式端点，原样使用），其次 `issuer`（SDK 解析端点并**同步预取**：标准 discovery 的 `jwks_uri` → `{issuer}/keys` → `{issuer}/.well-known/jwks.json`；**本仓 OP（zitadel/oidc）发布在 `{issuer}/keys`**，它不提供 `{issuer}/.well-known/jwks.json`），最后回退到本地配置签名密钥导出的快照（会告警：OP 轮换后需重启才生效，生产应配 `jwksURL`）；三者皆无则启动失败（fail-closed）。客户端**必须**在 JWT 头带 `kid`，并拒绝 `jwk`/`jku`/`x5u` 头。（历史上曾有「启动时钉死一把公钥」的兼容入口，已随本轮收敛删除；本地签名密钥快照只作无 JWKS 端点时的兜底。）
+RP 侧取公钥的正路是 `oidckit.ResolveKeySource(injected, conf)` / `oidckit.NewKeySourceFromConfig(conf)`（装配在 `pkg/oidckit/keys.go`）：gateway 单体部署下由 auth 注入**进程内 key set**（`OIDCStorage.PublishedKeys()` → `rp.NewKeysFromSet`，零网络调用、跟随多 key 轮换）；独立部署则优先 `oidc.jwksURL`（显式端点，原样使用），其次 `issuer`（SDK 解析端点并**同步预取**：标准 discovery 的 `jwks_uri` → `{issuer}/keys` → `{issuer}/.well-known/jwks.json`；**本仓 OP（zitadel/oidc）发布在 `{issuer}/keys`**，它不提供 `{issuer}/.well-known/jwks.json`），最后回退到本地配置签名密钥导出的快照（会告警：OP 轮换后需重启才生效，生产应配 `jwksURL`）；三者皆无则启动失败（fail-closed）。客户端**必须**在 JWT 头带 `kid`，并拒绝 `jwk`/`jku`/`x5u` 头。（本地签名密钥快照只作无 JWKS 端点时的兜底。）
 
 ### 8.2 SSO Cookie 拓扑选择
 
@@ -319,26 +346,37 @@ flowchart TB
 
 ### 8.3 aud 白名单与 JWKS 地址（以目录域为例）
 
-`oidc.audiences` 是 **per-app** 的 `aud` 白名单（按应用声明，不硬编码 client_id）：留空表示**不校验 aud**（`auth` 的 `/v1/auth/*` 就是这种情形——它服务多个内置控制台客户端）；一旦声明，access token 的 `aud` 必须命中其中之一，否则按无效令牌拒绝。
+`oidc.audiences` 是 **per-app** 的 `aud` 白名单：留空表示该域不校验 aud；一旦声明，被覆盖的域里 access token 的 `aud` 必须命中其中之一，否则按无效令牌拒绝。多 issuer 部署下它仍然是 per-app 白名单，不会变成「按 Host 动态集合」。各路由组的 aud 判定来源：
 
-`gateway` 上挂载的目录域（`DomainDirectory`，校验 M2M 令牌时**本地验签、不查库**）的 `oidc` 配置即范例：
+| 路由组 | aud 判定来源 |
+|---|---|
+| `/v1/rp/directory/*`（目录域） | `oidc.audiences`（gateway 声明 `["rpapi"]`）；留空则不做 aud 收紧 |
+| `/v1/platform/*` | 代码固定为内置 client `platform_admin_web`；命中 Host binding 且 `iam_console_binding.audience` 非空时改用该值 |
+| `/v1/tenant/*` | 代码固定为内置 client `tenant_admin_web`；命中 Host binding 且 binding 的 `audience` 非空时改用该值（D 租户 binding 的取值是 `tenant_console`） |
+| `/v1/auth/*` | 只校验 issuer（OP 自身），不校验 aud |
+
+`gateway` 聚合部署的 `oidc` 段即范例（与仓库内 `apps/gateway/config/config.yaml` 一致）：
 
 ```yaml
 oidc:
-  issuer: "http://localhost:8081/oidc"          # 指向 OP（auth）
-  jwksURL: "http://localhost:8081/oidc/keys"    # 显式端点可省一次 discovery；留空则由 SDK 解析
+  issuer: "http://localhost:8100/oidc"          # gateway 自己的 OP issuer
   audiences:
-    - "rpapi"                                   # 只接受 aud 命中目录应用 client_id 的 M2M 令牌（aud 值沿用原 rpapi）
+    - "rpapi"                                   # 只对目录域生效；该值是目录应用的 client_id
   enableSSOSessionValidation: true
-  backChannelLogoutPath: ""
+  enableHostBinding: false                      # 按 Host 解析开关，见 §8.5
+  # 不需要配 jwksURL：目录域与 platform/tenant 组同进程，由 auth 注入进程内 key set
 ```
 
-> gateway 单体部署时由 auth 注入**进程内 key set**，不产生网络调用；此时 `jwksURL` 不生效也不需要配置。
-> **但 `audiences` 仍要配**：它是 per-app 的，gateway 配置里为目录域声明 `["rpapi"]`，否则 `/v1/rp/directory/*` 在 gateway 下会跳过 aud 收紧。目录域挂在 gateway 内部时由 auth 注入进程内 key set，不需要 `jwksURL`。
+> 目录域（`/v1/rp/directory/*`）的 verifier 与 aud 收紧都只读 `oidc.audiences`；它不参与 Host binding 的 issuer/audience 覆盖，且 D Host 访问 `/v1/rp/*` 会被 Host 白名单直接 404（目录调用只从平台 Host 进入）。
+> gateway 单体部署时由 auth 注入**进程内 key set**，不产生网络调用；`jwksURL` 不生效也不需要配置。
+> **`audiences` 仍要配**：不配则 `/v1/rp/directory/*` 在 gateway 下会跳过 aud 收紧。
 
 ### 8.4 consoles（内置控制台回调地址）
 
-`oidc.consoles` 声明两个内置控制台（`platform_admin_web` / `tenant_admin_web`）的 OIDC 回调地址，当前只有 `auth` 与 `gateway` 的 `config.yaml` 有这一节：
+`oidc.consoles` 声明两个内置控制台（`platform_admin_web` / `tenant_admin_web`）的 OIDC 回调地址，当前只有 `auth` 与 `gateway` 的 `config.yaml` 有这一节。它有两处消费：
+
+1. **首次引导**：`POST /install/initialize` 把 `redirectURIs` / `postLogoutRedirectURIs` / `backChannelLogoutURI` 写进内置 OAuth 客户端的对应列；
+2. **运行时 `/config.json`**：`resolveConsoleClientID` 用它判定当前请求该返回哪个控制台的 `client_id`（单进程聚合时 `/config.json` 只有一个端点，但两个控制台是两个 SPA、各有独立 `client_id`）。
 
 ```yaml
 oidc:
@@ -353,10 +391,33 @@ oidc:
 ```
 
 - **地址一律写完整 URL**，不做 origin 派生——配置写什么就写什么；
-- **留空回落内置默认值**（本地开发端口 4001/4002 的那组），与改造前的硬编码值逐字节一致，因此本地开发无需配置；
+- **留空回落内置默认值**（本地开发端口 4001/4002 的那组），与内置缺省值一致，因此本地开发无需配置；
 - 三个字段的判定分三种：字段缺失（`nil`）→ 回落默认；显式配置（含空数组）→ 原样保留；元素为空串 → 回落默认（避免写入无效回调地址）；
-- **只在首次引导创建内置 OAuth 客户端时使用**：`POST /install/initialize` 把它写进 `application_client.redirect_uris` 等列，之后改配置**不会回写**（这些列归运维，可在 OAuth 客户端页面改）。若部署形态变化（换域名/端口），要么在引导前配好，要么引导后在控制台改；
+- **`redirectURIs` 不回写已落库的客户端**：`POST /install/initialize` 只在创建内置客户端时写入一次，之后改配置**不会回写**（这些列归运维，可在 OAuth 客户端页面改）。若部署形态变化（换域名/端口），要么在引导前配好，要么引导后在控制台改；
+- **`/config.json` 的 clientId 判定链**（每次请求实时读取，改配置立即生效）：
+  1. 取请求来源 origin：`Origin` 优先，缺省用 `Referer`，解析出 `scheme://host`（非法 URL / 缺 scheme-host 视为无来源）；
+  2. 先与 `tenantAdminWeb.redirectURIs` 比对，命中 → 返回 `tenant_admin_web`；
+  3. 再与 `platformAdminWeb.redirectURIs` 比对，命中 → 返回 `platform_admin_web`；
+  4. 只比 `scheme://host`，**忽略 path**（页面路径与回调路径不同也能命中）；两个控制台**同 host** 时租户优先（先比对租户）；
+  5. 都不命中 / 无来源 / 配置为空 / 进程未声明该节 → 回退 `platform_admin_web`（例如分体部署的 platformadmin / tenantadmin 进程，其 `config.yaml` 没有 `consoles` 节，`/config.json` 恒返回平台 client）。判定矩阵的回归用例见 `pkg/appassembly/config_endpoint_resolve_test.go`；
 - **分体部署要显式配 `backChannelLogoutURI`**：auth 与 platformadmin/tenantadmin 不同主机时，单靠 `issuer` 派生不出正确的接收端地址。
+
+### 8.5 enableHostBinding（按 Host 解析 issuer / clientId / audience）
+
+| 项 | 内容 |
+|---|---|
+| 类型 / 默认 | `bool`。默认 `false`：Go 零值，代码里没有任何默认填充，未声明的进程/配置文件就是关闭态 |
+| 声明处 | 只有 `apps/gateway/config/config.yaml` 声明（当前 `false`）。auth / platformadmin / tenantadmin 的 `config.yaml` **不含该键**，`app.go` 也不读它 |
+| 生效位置 | gateway 组合根 `apps/gateway/app/app.go`：`EnableHostBinding=true` 时调用 `application.MountHostResolver(engine)`，且必须在 `application.Mount` **之前**注册——解析中间件要先于全部业务路由执行，把请求 issuer 写进 `pkg/oidcctx` |
+| 关闭时（默认） | 没有任何 Host 解析：issuer 恒为 `oidc.issuer`（静态单 issuer）、不做 Host 拦截（未知 Host 也照常进入路由）、鉴权按静态 issuer 与 per-app aud 白名单 |
+| 开启后 | 每个请求执行一次 `HostResolveMiddleware`（`pkg/appassembly/hostresolve.go`）。Host 先归一化（小写、去端口、去末尾点），然后按顺序：① 查 `iam_console_binding`（跨租户、未删除）取 **status=enable** 的行 → issuer / client_id / audience 取该行；② 未命中 binding 再查 `iam_domain`：`alias + active` → 302 到 `https://<target.domain><原 path+query>`（仅 GET/HEAD，其它方法 405）；`primary + active` 但无 enable binding → 404；其它状态 → 404；③ 完全未知 Host → 404，**不回退中央 issuer**；④ 命中后 D Host（kind=tenant）访问 `/v1/platform/*`、`/v1/rp/*`、`/install/*` → 404，平台 / 中央 Host 放行 |
+| 影响面 | ① `/config.json`：issuer / clientId 被 binding 覆盖（见下）；② `/oidc/*` 协议栈：OP 的 `IssuerFromRequest` 优先取 `pkg/oidcctx` 的值，access/id token 的 `iss`、client 查询 `(issuer, code)`、授权码 Redis 命名空间、SSO 会话与 refresh token 的 issuer 都按请求 Host 生效（back-channel logout 通知的 `logout_token.iss` 仍用静态 issuer）；③ 鉴权：platform / tenant 路由组的期望 issuer 取 binding 的 issuer，aud 取 binding 的 `audience`（非空时覆盖该组固定的内置 client）；④ 目录域不受影响（仍按 `oidc.audiences`，且 D Host 到不了 `/v1/rp/*`） |
+| `/config.json` 的 issuer | 优先级：`oidc.issuer` → `appassembly.Config.Issuer` → 按请求派生 `{scheme}://{Host}{basePath}/oidc`（**保留端口**，`scheme` 认 `TLS` 与 `X-Forwarded-Proto`）→ 命中 binding 时被 binding 的 issuer 覆盖。`/config.json` 没有专属配置项，只读 `oidc.issuer`、`oidc.consoles.*.redirectURIs` 与装配层的 `Domains`（`enabledDomains`） |
+| 开启前置 | 缺一不可：① `POST /install/initialize` 已完成——它播种平台 console binding（`host = url(oidc.issuer).Host`，**含端口**，`kind=platform`，`status=enable`）与两个内置 client（issuer=平台 issuer）；② 目标 D 租户的 tenant binding 已 enable（建 D 租户时落 `draft`，primary activate 同事务创建 D console client 并回填 issuer/client_id，再由 `POST /console-bindings/{bindingID}/enable` 启用；启用校验 tenant `active`、`binding.issuer == tenant.issuer`、`client_id` 非空）；③ binding 的 host 与请求 Host 的归一化结果一致 |
+| 首次上线顺序 | **先以 `false` 启动并完成 `/install/initialize`，再改 `true` 重启**。空库没有任何 binding，开启该开关会让所有 Host（含 `/install/*`）返回 404，无法自举 |
+| 上线 / 回滚 | 只改这一个开关 + 重启进程。回滚改回 `false` 即恢复静态 issuer；binding 行保留不删，下次要开时可直接复用 |
+| 失败表现 | 未知 Host 一律 404（含 `/config.json`、`/oidc/healthz`、`/install/status`）——探针与监控必须使用平台 Host（与 platform binding 的 host 一致），或在关闭该开关时使用任意地址 |
+| 开启前须确认 | binding 的 `host` 与请求 Host 都按「小写、去端口、去末尾点」归一化后比对。平台 binding 由 install 按 `url(oidc.issuer).Host` 播种；生产 issuer 是无端口域名，两边天然一致。若 `oidc.issuer` 带端口（仅 dev，如 `http://localhost:8100/oidc`），播种值（`localhost:8100`）与请求侧归一化后的 `localhost` 不一致，该 Host 解析不到 binding。开启前须确认平台 binding 的 `host` 是去端口 host，不一致时先校正：`UPDATE iam_console_binding SET host = '<去端口host>' WHERE kind = 'platform' AND deleted_at IS NULL;`（`e2e/dualhost/run.sh` 即按此校正） |
 
 ---
 
@@ -371,7 +432,7 @@ oidc:
 
 ### 9.1 notify（临时凭据投递通道）
 
-> **配置来源（2026-11 起）**：notify 已迁至「运行时配置中心」——由平台管理台「系统设置」页面维护，落库 `core_setting`（分组 `notify`），**保存即生效、无需重启**。下方 `notify.*` 现为 **yaml 首启播种的初始值**：数据库分组为空时由安装接口在引导事务内写入一次，之后**运行时只读数据库、不再读 yaml**（见 §9.3）。
+> **配置来源**：notify 位于「运行时配置中心」——由平台管理台「系统设置」页面维护，落库 `core_setting`（分组 `notify`），**保存即生效、无需重启**。下方 `notify.*` 现为 **yaml 首启播种的初始值**：数据库分组为空时由安装接口在引导事务内写入一次，之后**运行时只读数据库、不再读 yaml**（见 §9.3）。
 
 一次性临时口令（建租户 / 建成员 / 重置密码）可通过邮件 / 短信直接投递给账号本人，管理员不再经手明文（见 [system-design.md §5.8](system-design.md) 与 `pkg/notify`）。三层开关：
 
@@ -384,7 +445,7 @@ oidc:
 | `notify.mail.username` / `password` | — | SMTP 认证。**`password` 生产用环境变量 `NOTIFY_MAIL_PASSWORD`**，配置仅作回落。 |
 | `notify.mail.tls` | `true` | 是否用 SMTPS/STARTTLS。 |
 | `notify.sms.enabled` | `false` | 短信渠道开关。 |
-| `notify.sms.provider` | `""` | 供应商标识（本期实现 `tencent`；空=不启用）。适配器可插拔，见 `pkg/notify/sms.go` 的 `smsFactories`，新增供应商只需实现 `Sender` 并注册工厂。 |
+| `notify.sms.provider` | `""` | 供应商标识（当前实现 `tencent`；空=不启用）。适配器可插拔，见 `pkg/notify/sms.go` 的 `smsFactories`，新增供应商只需实现 `Sender` 并注册工厂。 |
 | `notify.sms.accessKeyID` / `accessKeySecret` | — | 供应商凭证（腾讯云 SecretID / SecretKey）。**`accessKeySecret` 生产用环境变量 `NOTIFY_SMS_ACCESS_KEY_SECRET`**。 |
 | `notify.sms.signName` / `sdkAppId` / `templateCode` / `region` | — | 短信签名 / 应用 SDKAppID（官方 SDK 必填，形如 `1400000000`）/ 模板 ID / 地域（腾讯云默认 `ap-guangzhou`）。 |
 
@@ -396,7 +457,7 @@ oidc:
 
 ## 9.2 环境变化与临时口令交付
 
-`notify.enabled=true` 后，业务响应中的 `initialPassword` / `adminInitialPassword` 在投递成功时为空，新增 `delivered` 布尔表达投递结果；前端据此展示「已发送至账号邮箱/短信」或「自动发送失败，请线下转交」。回滚只需把 `notify.enabled` 置回 `false`（无需改代码）。
+`notify.enabled=true` 后，业务响应中的 `initialPassword` / `adminInitialPassword` 在投递成功时为空，响应中带 `delivered` 布尔表达投递结果；前端据此展示「已发送至账号邮箱/短信」或「自动发送失败，请线下转交」。回滚只需把 `notify.enabled` 置回 `false`（无需改代码）。
 
 ---
 
@@ -419,7 +480,7 @@ oidc:
 
 **准入判据**（哪些配置适合上页面）：运行时可读、改完即生效、不涉及连接重建、非密钥。连接/启动期配置（`db`/`redis_config`/`es_configs`/`server`/`log`/`trace`）与密钥（`masterKey`/`oidc` 签名密钥/`bootstrapToken`/`GOLIB_AES_KEY`）**留在配置文件/密钥管理**，不上页面。
 
-**扩展方式**：新增一类运行时配置 → 在对应 `pkg/<域>` 提供 `LoadXxxConfig/SaveXxxConfig` + 在 `svcsetting.AllowedGroups` 登记分组名 + 前端加一个分组表单。通用层（存储/加密/路由/掩码）零改动。
+**扩展方式**：扩展一类运行时配置 → 在对应 `pkg/<域>` 提供 `LoadXxxConfig/SaveXxxConfig` + 在 `svcsetting.AllowedGroups` 登记分组名 + 前端加一个分组表单。通用层（存储/加密/路由/掩码）零改动。
 
 ---
 
@@ -432,7 +493,8 @@ oidc:
 | `allowInsecure` | 可 true | false |
 | `cookieSecure` | false | **true** |
 | `cookieSameSite` | lax | 同站 lax / 跨站 none |
-| `oidc.audiences` | 可留空（不校验 aud） | 建议按应用声明白名单 |
+| `oidc.audiences` | 可留空（目录域不校验 aud） | 建议为目录域声明白名单（`["rpapi"]`） |
+| `oidc.enableHostBinding` | 保持 `false`（单 issuer）；要本地验证多 Host 时先完成初始化再开启（§8.5「开启前须确认」：issuer 带端口时先校正平台 binding 的 host） | 按是否启用租户自定义域名决定：启用即 `true`（开启前置见 §8.5），否则 `false` |
 | Swagger 文档 | 开启（`/auth/redocs` 等） | 关闭 |
 | Gin 模式 | debug | release（`env: prod`） |
 | 引导令牌（`BOOTSTRAP_TOKEN` 环境变量 / `install.bootstrapToken`） | 引导全新库时设置（随机长串即可，也可直接用 dev 配置里的 `dev-bootstrap-token`，无需 export） | **仅首次初始化期间设置**，完成引导后立即移除；两个来源都为空时 `/install/initialize` 不可用（`107002`）。生产建议**只**用环境变量/Secret，配置文件留空 |
@@ -518,3 +580,5 @@ app, err := appassembly.New(appassembly.Config{
 | `KeySource` | 否 | 可选：自定义 OP 公钥来源 |
 
 > 配置加载顺序的差异：`pkg/appassembly` 由**调用方代码**构造配置，不读 `APP_CONFIG_PATH` / `config.yaml`；若需要沿用 `config.yaml`，请自行读取后填入 `Config.Raw`（`apps/gateway` 即如此：直接把 `config.Conf` 作为 `Raw` 传入）。
+
+> **Host 解析与 `/config.json` 不属于 `appassembly.Config`**：`Config` 里没有 Host 解析开关；是否挂 `App.MountHostResolver(engine)` 由组合根自行决定（`apps/gateway` 读 `oidc.enableHostBinding`，且必须挂在 `App.Mount` 之前，见 §8.5）。`App.MountConfig` 注册的 `/config.json` 按 §8.4 的规则下发 `clientId`、按 §8.5 的优先级决定 `issuer`，同样不读任何专属配置项。

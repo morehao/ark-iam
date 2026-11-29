@@ -20,7 +20,7 @@ const (
 //   - active：可服务、可签发；active D 恰一个 active primary；
 //   - suspended：offboard 后；primary disabled，issuer 已清空，不可签发。
 //
-// 依据 docs/design/p0-tenant-lifecycle-contract.md §1 / tenant-custom-domain-redesign.md §3.2。
+// 依据 docs/design/system-design.md §4.3（租户域）与 §5.9。
 type TenantStatus string
 
 const (
@@ -55,7 +55,7 @@ func NormalizeTenantStatus(status TenantStatus) TenantStatus {
 //   - 非空且合法 → (值, false, nil)；
 //   - 非空非法 → ("", false, 错误)：映射 101212，**不得回退 active**。
 //
-// 依据 p0-tenant-lifecycle-contract.md §1「状态解析」。
+// 依据 docs/design/system-design.md §5.9「通用 PUT / DELETE 的守卫」。
 func ParseTenantStatus(raw string) (TenantStatus, bool, error) {
 	if raw == "" {
 		return "", true, nil
@@ -68,7 +68,7 @@ func ParseTenantStatus(raw string) (TenantStatus, bool, error) {
 	}
 }
 
-// TenantIsolationMode 租户隔离模式（D/S 分级）。P0 只写 dedicated 新租户，shared 保留既有行为。
+// TenantIsolationMode 租户隔离模式（shared/dedicated）。dedicated 由 D onboarding 写入，shared 为默认值；create-only。
 type TenantIsolationMode string
 
 const (
@@ -91,7 +91,7 @@ type TenantEntity struct {
 	DeletedBy string       `gorm:"column:deleted_by;type:varchar(36);not null;default:'';comment:删除人id"`
 	Status    TenantStatus `gorm:"column:status;type:varchar(32);not null;default:'active';comment:租户状态: provisioning-建租中, active-正常, suspended-已挂起"`
 	// IsolationMode 隔离模式：dedicated（专属，自定义域 + 独立 issuer）/ shared（共享，中央 issuer）。
-	// P0 只写 dedicated 新租户；create-only，通用控制台不允许 PUT 改（见 p0-tenant-lifecycle-contract §1）。
+	// dedicated 由 D onboarding 写入且 create-only：通用控制台不允许 PUT 改（见 docs/design/system-design.md §5.9）。
 	IsolationMode TenantIsolationMode `gorm:"column:isolation_mode;type:varchar(16);not null;default:'shared';comment:隔离模式: dedicated-专属, shared-共享"`
 	// Issuer D 租户的派生缓存 issuer（https://<primary-host><basePath>/oidc）；事实源是 iam_domain 的
 	// active primary 行，本列是同事务派生缓存，S/平台为空（用平台 issuer）。

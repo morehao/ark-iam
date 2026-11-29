@@ -29,7 +29,7 @@ const (
 //
 // 作用域（关键）：保留 tenant_id 但**不登记** tenantScopeSkipTables；
 // 读取用 CrossTenantContext，写入用 ExplicitTenantContext(binding.tenant_id)。
-// 见 docs/design/p0-host-binding-contract.md §4 与 tenant-custom-domain-redesign.md §4.6。
+// 见 docs/design/system-design.md §2.4（Host 解析）与 §4.3（表说明）。
 type ConsoleBindingEntity struct {
 	gormdao.BaseEntity
 	Host string `gorm:"column:host;type:varchar(256);not null;default:'';comment:归一化Host"`

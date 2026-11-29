@@ -307,7 +307,7 @@ func (svc *tenantSvc) Delete(ctx context.Context, req *dtotenant.TenantDeleteReq
 		glog.Errorf(ctx, "[svctenant.TenantDelete] refuse to delete platform tenant, tenantID:%s, req:%s", req.TenantID, gutil.ToJsonString(req))
 		return code.GetError(code.TenantBuiltInDeleteForbiddenError)
 	}
-	// D（dedicated）租户 P0 一律 403：停用只能走 offboard，不提供直接删租户（DG-TENANT-GUARD-1）。
+	// D（dedicated）租户一律禁止直接删除（业务码 100212）：停用只能走 offboard（见 system-design §5.9）。
 	if tenantEntity.IsolationMode == model.TenantIsolationDedicated {
 		glog.Errorf(ctx, "[svctenant.TenantDelete] refuse to delete dedicated tenant (use offboard), tenantID:%s", req.TenantID)
 		return code.GetError(code.TenantBuiltInDeleteForbiddenError)
@@ -500,7 +500,7 @@ func createDedicatedPrimaryAndBinding(tx *gorm.DB, db gormdao.DBGetter, tenantID
 	return nil
 }
 
-// Offboard 是 P0 D 租户的**唯一**停用入口（DG-OFFBOARD-1）。
+// Offboard 是 D 租户的**唯一**停用入口（见 docs/design/system-design.md §5.9）。
 // 同事务：tenant→suspended、active primary→disabled、清 issuer、domain_epoch+1、
 // 未上线域名→released、alias 级联 disabled、binding disable+软删；提交后异步撤 session/refresh（可重试）。
 func (svc *tenantSvc) Offboard(ctx context.Context, req *dtotenant.TenantOffboardReq) error {
@@ -537,7 +537,7 @@ func (svc *tenantSvc) Offboard(ctx context.Context, req *dtotenant.TenantOffboar
 				return e
 			}
 		}
-		// D console client 收尾：disable + 软删（p0-host-binding-contract §5：offboard/release 同事务）。
+		// D console client 收尾：disable + 软删（offboard 同事务，见 docs/design/system-design.md §5.9）。
 		// 按 (tenant, code=tenant_console) 定位，不删历史行——软删保留审计。
 		dClientCtx := dbclient.ExplicitTenantContext(ctx, req.TenantID)
 		clientDao := dao.NewApplicationClientDao(dao.WithDBGetter(svc.db))

@@ -1,6 +1,6 @@
 // Package oidcctx 承载「本次请求的 issuer」在 context 中的读写契约。
 //
-// 边界（p0-issuer-context-contract §2 / DG-ISSUER-1）：
+// 边界（见 docs/design/system-design.md §2.4）：
 //   - 只做上下文传递，**不做鉴权**；鉴权在入口中间件（解析 Host binding 后写入）。
 //   - 纯 context，不依赖 gin / identity / gorm。
 //   - **单一真源**：入口中间件解析一次写入本 ctx；Gin controller 把该 ctx 交给 service；

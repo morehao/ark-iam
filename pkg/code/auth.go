@@ -14,7 +14,7 @@ const (
 	// 登录期由登录链路把拒绝提前，请求期由 pkg/middleware.RequireAppAccess 对控制台整组拦截，
 	// 令牌签发期再兜底——三处同源，故文案与码值统一（码值 110016 已对接前端，不得变更）。
 	AuthAppAccessDeniedError = 110016
-	// AuthLogoutAllDisabledError D 租户 Host 不支持 /logoutAll（P0 不做 D 跨 issuer 全局登出，返回 410）。
+	// AuthLogoutAllDisabledError D 租户 Host 不支持 /logoutAll（不做 D 跨 issuer 全局登出，返回业务码 110017）。
 	AuthLogoutAllDisabledError = 110017
 	InviteGetDetailError       = 110030
 	InviteInvalidError         = 110031
