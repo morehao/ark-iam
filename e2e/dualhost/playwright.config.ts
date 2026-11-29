@@ -1,0 +1,20 @@
+import { defineConfig } from '@playwright/test';
+
+// 隔离的双 Host 浏览器验证专用 config：**无** globalSetup/globalTeardown（栈由外部脚本起），
+// 只跑 dualhost/ 下的用例。域名由 spec 内的 launchOptions --host-resolver-rules 映射到 loopback。
+export default defineConfig({
+  testDir: '.',
+  testMatch: '*.spec.ts',
+  timeout: 60000,
+  expect: { timeout: 10000 },
+  fullyParallel: false,
+  workers: 1,
+  retries: 0,
+  reporter: 'list',
+  use: {
+    headless: true,
+    browserName: 'chromium',
+    ignoreHTTPSErrors: true,
+    viewport: { width: 1280, height: 720 },
+  },
+});
