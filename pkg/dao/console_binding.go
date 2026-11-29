@@ -117,6 +117,22 @@ func (d *ConsoleBindingDao) UpdateStatus(ctx context.Context, tx *gorm.DB, id, t
 		Updates(map[string]any{"status": status, "updated_by": updatedBy}).Error
 }
 
+// BindClient 回填 D console client 路由字段（primary activate 同事务用；写入目标租户作用域）。
+// 只填 client_id/issuer/audience/redirect_uri，不改 status（enable 由独立动作触发，§5）。
+func (d *ConsoleBindingDao) BindClient(ctx context.Context, tx *gorm.DB, id, tenantID, clientID, issuer, audience, redirectURI, updatedBy string) (bool, error) {
+	ctx = dbclient.ExplicitTenantContext(ctx, tenantID)
+	res := d.WithTx(tx).DB(ctx).Model(&model.ConsoleBindingEntity{}).
+		Where("id = ? AND deleted_at IS NULL", id).
+		Updates(map[string]any{
+			"client_id":    clientID,
+			"issuer":       issuer,
+			"audience":     audience,
+			"redirect_uri": redirectURI,
+			"updated_by":   updatedBy,
+		})
+	return res.RowsAffected > 0, res.Error
+}
+
 // SoftDelete 软删 binding（offboard/release 用；在调用方事务内；写入目标租户作用域）。
 func (d *ConsoleBindingDao) SoftDelete(ctx context.Context, tx *gorm.DB, id, tenantID, _ string) (bool, error) {
 	ctx = dbclient.ExplicitTenantContext(ctx, tenantID)

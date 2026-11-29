@@ -19,7 +19,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// newTestDB 内存 SQLite 注册 iam 库，迁移租户/域名表。
+// newTestDB 内存 SQLite 注册 iam 库，迁移租户/域名/应用/客户端/绑定表（activate 收尾需应用/客户端/绑定表）。
 func newTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	dsn := fmt.Sprintf("file:svcdomain_%d?mode=memory&cache=shared", time.Now().UnixNano())
@@ -27,7 +27,8 @@ func newTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := db.AutoMigrate(&model.TenantEntity{}, &model.DomainEntity{}); err != nil {
+	if err := db.AutoMigrate(&model.TenantEntity{}, &model.DomainEntity{},
+		&model.ApplicationEntity{}, &model.ApplicationClientEntity{}, &model.ConsoleBindingEntity{}); err != nil {
 		t.Fatalf("auto migrate: %v", err)
 	}
 	dbclient.RegisterDBForTest(dbclient.ServiceNameIam, db)
@@ -37,6 +38,11 @@ func newTestDB(t *testing.T) *gorm.DB {
 			_ = sqlDB.Close()
 		}
 	})
+	// 播种内置 tenant_admin 应用：primary activate 收尾（D console client 创建）据此定位应用。
+	app := &model.ApplicationEntity{Code: "tenant_admin", SeedKey: "tenant_admin", Source: model.AppSourceBuiltin}
+	if err := db.WithContext(dbclient.CrossTenantContext(context.Background())).Create(app).Error; err != nil {
+		t.Fatalf("seed tenant_admin app: %v", err)
+	}
 	return db
 }
 
@@ -217,3 +223,61 @@ func TestDomainActionsUnderPlatformAdminScope(t *testing.T) {
 }
 
 var _ = dao.NewDomainDao
+
+// TestActivateCreatesDedicatedConsoleClientAndBackfillsBinding 覆盖 §5：primary activate 同事务创建
+// D console client(tenant_console) 并回填 tenant-kind binding 的 client_id/issuer/audience/redirect_uri。
+func TestActivateCreatesDedicatedConsoleClientAndBackfillsBinding(t *testing.T) {
+	db := newTestDB(t) // 已迁移应用/客户端/绑定表并播种 tenant_admin 应用
+	seedTenant(t, db, "t1", model.TenantStatusProvisioning)
+
+	var app model.ApplicationEntity
+	if err := db.WithContext(dbclient.CrossTenantContext(context.Background())).Where("seed_key=?", "tenant_admin").First(&app).Error; err != nil {
+		t.Fatalf("load tenant_admin app: %v", err)
+	}
+	// onboarding 骨架：primary(draft) + tenant binding(draft)。
+	primary := &model.DomainEntity{TenantID: "t1", Domain: "d.acme.com", DomainRole: model.DomainRolePrimary,
+		DomainUsage: model.DomainUsageLogin, Status: model.DomainStatusDraft, VerificationMethod: model.DomainVerificationManual}
+	if err := db.WithContext(dbclient.ExplicitTenantContext(context.Background(), "t1")).Create(primary).Error; err != nil {
+		t.Fatalf("seed primary: %v", err)
+	}
+	binding := &model.ConsoleBindingEntity{Host: "d.acme.com", TenantID: "t1", Kind: model.ConsoleBindingKindTenant, Status: model.ConsoleBindingStatusDraft}
+	if err := dao.NewConsoleBindingDao().Create(context.Background(), nil, binding); err != nil {
+		t.Fatalf("seed binding: %v", err)
+	}
+
+	ctx := newGinCtx("t1", "u1")
+	reqCtx := requestCtx(ctx)
+	svc := NewDomainSvc(nil)
+	for _, step := range []func() error{
+		func() error { _, e := svc.Verify(reqCtx, &dtodomain.DomainVerifyReq{DomainID: primary.ID, Operator: operatorOf(ctx)}); return e },
+		func() error { _, e := svc.TLSReady(reqCtx, &dtodomain.DomainTLSReadyReq{DomainID: primary.ID, Operator: operatorOf(ctx)}); return e },
+		func() error { _, e := svc.Activate(reqCtx, &dtodomain.DomainActivateReq{DomainID: primary.ID, Operator: operatorOf(ctx)}); return e },
+	} {
+		if err := step(); err != nil {
+			t.Fatalf("lifecycle step: %v", err)
+		}
+	}
+
+	// D console client 已创建且字段正确。
+	var client model.ApplicationClientEntity
+	if err := db.WithContext(dbclient.ExplicitTenantContext(context.Background(), "t1")).
+		Where("tenant_id=? AND code=?", "t1", model.SeedDedicatedConsoleClientCode).First(&client).Error; err != nil {
+		t.Fatalf("D console client should exist: %v", err)
+	}
+	if client.Issuer != "https://d.acme.com/oidc" {
+		t.Fatalf("client issuer = %q", client.Issuer)
+	}
+	if client.AppID != app.ID {
+		t.Fatalf("client app_id = %q, want %q", client.AppID, app.ID)
+	}
+
+	// binding 已回填。
+	var got model.ConsoleBindingEntity
+	if err := db.WithContext(dbclient.ExplicitTenantContext(context.Background(), "t1")).Where("id=?", binding.ID).First(&got).Error; err != nil {
+		t.Fatalf("reload binding: %v", err)
+	}
+	if got.ClientID != model.SeedDedicatedConsoleClientCode || got.Issuer != "https://d.acme.com/oidc" ||
+		got.Audience != model.SeedDedicatedConsoleClientCode || got.RedirectURI != "https://d.acme.com/admin/callback" {
+		t.Fatalf("binding not backfilled: %+v", got)
+	}
+}

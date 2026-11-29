@@ -7,6 +7,7 @@ import (
 
 	"github.com/morehao/ark-iam/apps/platformadmin/dto/dtodomain"
 	"github.com/morehao/ark-iam/pkg/code"
+	tenantcore "github.com/morehao/ark-iam/pkg/core/tenant"
 	"github.com/morehao/ark-iam/pkg/core/tenantdomain"
 	"github.com/morehao/ark-iam/pkg/dao"
 	"github.com/morehao/ark-iam/pkg/dbclient"
@@ -379,12 +380,103 @@ func (svc *domainSvc) Activate(ctx context.Context, req *dtodomain.DomainActivat
 		return nil, err
 	}
 	err = svc.runActionOnLoaded(ctx, scopeCtx, entity, req.Operator.UserID, func(tx *tenantdomain.Tx) ([]string, error) {
-		return tx.Activate(ctx, entity.ID)
+		hosts, e := tx.Activate(ctx, entity.ID)
+		if e != nil {
+			return nil, e
+		}
+		// primary 激活成功即命中 D 租户上线：同事务创建 D console client 并回填 binding
+		// （p0-host-binding-contract §5 / p0-tenant-lifecycle-contract §5）。仅 primary 需此收尾。
+		if entity.DomainRole == model.DomainRolePrimary {
+			if e := svc.activateDedicatedConsole(ctx, tx, tx.TenantID, entity.Domain, req.Operator.UserID); e != nil {
+				return nil, e
+			}
+		}
+		return hosts, nil
 	}, code.DomainUpdateError)
 	if err != nil {
 		return nil, err
 	}
 	return actionResp(entity.ID)
+}
+
+// activateDedicatedConsole 在 primary activate 同事务内完成 D 控制台收尾：
+//   - 创建 D console client（code=tenant_console，app=tenant_admin 内置应用，issuer=D issuer，
+//     tenant_id=D 租户；写作用域显式 ExplicitTenantContext(targetTenantID)——这是对
+//     “client.tenant_id==app.owner_tenant_id” 的显式例外，见 p0-host-binding-contract §5）；
+//   - 回填该租户 tenant-kind binding 的 client_id/issuer/audience/redirect_uri。
+//
+// 之后 binding 才满足 enable 前置（issuer/client 齐全），由独立动作 POST /console-bindings/{id}/enable 启用。
+// audience 取 D client_id(tenant_console)：D 控制台令牌默认 aud=client_id（无 RFC 8707 resource），
+// 与 tenant 组中间件按 binding.audience 校验保持一致。
+func (svc *domainSvc) activateDedicatedConsole(ctx context.Context, tx *tenantdomain.Tx, tenantID, primaryHost, operator string) error {
+	clientCode := model.SeedDedicatedConsoleClientCode // tenant_console
+	issuer := tenantdomain.DeriveIssuer(primaryHost, tx.BasePath)
+
+	// 1) 定位内置 tenant_admin 应用（应用表是 skip 表，跨租户按 seed_key 读）。
+	app, aerr := dao.NewApplicationDao(dao.WithDBGetter(svc.db)).GetByCond(
+		dbclient.CrossTenantContext(ctx), &dao.ApplicationCond{SeedKey: tenantcore.ProvisionAppSeedKey})
+	if aerr != nil {
+		glog.Errorf(ctx, "[svcdomain.activateDedicatedConsole] load tenant_admin app fail, err:%v, tenantID:%s", aerr, tenantID)
+		return code.GetError(code.DomainUpdateError)
+	}
+	if app == nil || app.ID == "" {
+		glog.Errorf(ctx, "[svcdomain.activateDedicatedConsole] tenant_admin app not found, tenantID:%s", tenantID)
+		return code.GetError(code.DomainUpdateError)
+	}
+
+	// 2) 幂等创建 D console client（同 Host 重登记/重复调用不重复建）。
+	tenantCtx := dbclient.ExplicitTenantContext(ctx, tenantID)
+	clientDao := dao.NewApplicationClientDao(dao.WithDBGetter(svc.db))
+	existing, cerr := clientDao.GetByCond(tenantCtx, &dao.ApplicationClientCond{TenantID: tenantID, Code: clientCode, Issuer: issuer})
+	if cerr != nil {
+		glog.Errorf(ctx, "[svcdomain.activateDedicatedConsole] query client fail, err:%v, tenantID:%s", cerr, tenantID)
+		return code.GetError(code.DomainUpdateError)
+	}
+	if existing == nil || existing.ID == "" {
+		redirectURI := "https://" + primaryHost + "/admin/callback"
+		clientEntity := &model.ApplicationClientEntity{
+			TenantID:                tenantID,
+			AppID:                   app.ID,
+			Code:                    clientCode,
+			Issuer:                  issuer,
+			Name:                    "租户管理控制台",
+			RedirectURIs:            model.RedirectURIList{redirectURI},
+			PostLogoutRedirectURIs:  model.PostLogoutRedirectURIList{},
+			GrantTypes:              model.GrantTypeList{model.GrantTypeAuthorizationCode},
+			ResponseTypes:           model.ResponseTypeList{model.ResponseTypeCode},
+			TokenEndpointAuthMethod: model.TokenEndpointAuthMethodNone,
+			RequirePKCE:             model.ClientPKCEPolicyEnable,
+			DefaultScopes:           model.DefaultScopeList{model.ScopeOpenID, model.ScopeProfile, model.ScopeEmail},
+			Source:                  model.ApplicationClientSourceBuiltin,
+			Status:                  model.ApplicationClientStatusEnable,
+			CreatedBy:               operator,
+			UpdatedBy:               operator,
+		}
+		if ierr := clientDao.WithTx(tx.DB).Insert(tenantCtx, clientEntity); ierr != nil {
+			glog.Errorf(ctx, "[svcdomain.activateDedicatedConsole] insert client fail, err:%v, tenantID:%s", ierr, tenantID)
+			return code.GetError(code.DomainUpdateError)
+		}
+	}
+
+	// 3) 回填该租户 tenant-kind binding（Host=primary）。
+	bindings, berr := dao.NewConsoleBindingDao(dao.WithDBGetter(svc.db)).ListByTenant(ctx, tenantID)
+	if berr != nil {
+		glog.Errorf(ctx, "[svcdomain.activateDedicatedConsole] list bindings fail, err:%v, tenantID:%s", berr, tenantID)
+		return code.GetError(code.DomainUpdateError)
+	}
+	redirectURI := "https://" + primaryHost + "/admin/callback"
+	for i := range bindings {
+		b := bindings[i]
+		if b.Kind != model.ConsoleBindingKindTenant {
+			continue
+		}
+		if _, uerr := dao.NewConsoleBindingDao(dao.WithDBGetter(svc.db)).BindClient(
+			ctx, tx.DB, b.ID, tenantID, clientCode, issuer, clientCode, redirectURI, operator); uerr != nil {
+			glog.Errorf(ctx, "[svcdomain.activateDedicatedConsole] bind client fail, err:%v, bindingID:%s", uerr, b.ID)
+			return code.GetError(code.DomainUpdateError)
+		}
+	}
+	return nil
 }
 
 func (svc *domainSvc) Disable(ctx context.Context, req *dtodomain.DomainDisableReq) (*dtodomain.DomainActionResp, error) {

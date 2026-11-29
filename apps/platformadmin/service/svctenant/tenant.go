@@ -537,6 +537,25 @@ func (svc *tenantSvc) Offboard(ctx context.Context, req *dtotenant.TenantOffboar
 				return e
 			}
 		}
+		// D console client 收尾：disable + 软删（p0-host-binding-contract §5：offboard/release 同事务）。
+		// 按 (tenant, code=tenant_console) 定位，不删历史行——软删保留审计。
+		dClientCtx := dbclient.ExplicitTenantContext(ctx, req.TenantID)
+		clientDao := dao.NewApplicationClientDao(dao.WithDBGetter(svc.db))
+		dClient, ce := clientDao.GetByCond(dClientCtx, &dao.ApplicationClientCond{TenantID: req.TenantID, Code: model.SeedDedicatedConsoleClientCode, Issuer: oldIssuer})
+		if ce != nil {
+			return ce
+		}
+		if dClient != nil && dClient.ID != "" {
+			if ue := clientDao.WithTx(tx).UpdateMap(dClientCtx, dClient.ID, map[string]any{
+				"status":     model.ApplicationClientStatusDisable,
+				"updated_by": req.Operator.UserID,
+			}); ue != nil {
+				return ue
+			}
+			if de := clientDao.WithTx(tx).Delete(dClientCtx, dClient.ID, req.Operator.UserID); de != nil {
+				return de
+			}
+		}
 		return nil
 	})
 	if txErr != nil {

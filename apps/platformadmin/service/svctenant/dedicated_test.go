@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/morehao/ark-iam/apps/platformadmin/dto/dtotenant"
+	"github.com/morehao/ark-iam/pkg/dao"
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/model"
 	"github.com/morehao/golib/biz/gcontext"
@@ -30,6 +31,7 @@ func setupDedicatedEnv(t *testing.T) *gorm.DB {
 		&model.MenuEntity{}, &model.RoleEntity{}, &model.RoleMenuEntity{},
 		&model.TenantApplicationEntity{}, &model.UserRoleEntity{}, &model.UserApplicationEntity{},
 		&model.RefreshTokenEntity{}, &model.DomainEntity{}, &model.ConsoleBindingEntity{},
+		&model.ApplicationClientEntity{},
 	); err != nil {
 		t.Fatalf("automigrate: %v", err)
 	}
@@ -130,6 +132,15 @@ func TestOffboardSuspendsTenantAndDisablesPrimary(t *testing.T) {
 	db.WithContext(dbclient.ExplicitTenantContext(context.Background(), tid)).
 		Model(&model.DomainEntity{}).Where("domain_role = ?", model.DomainRolePrimary).Update("status", model.DomainStatusActive)
 
+	// 模拟 primary activate 已创建 D console client（offboard 应收尾 disable + 软删）。
+	dClient := &model.ApplicationClientEntity{
+		TenantID: tid, Code: model.SeedDedicatedConsoleClientCode, Issuer: "https://login.acme.com/oidc",
+		Source: model.ApplicationClientSourceBuiltin, Status: model.ApplicationClientStatusEnable,
+	}
+	if err := dao.NewApplicationClientDao().Insert(dbclient.ExplicitTenantContext(context.Background(), tid), dClient); err != nil {
+		t.Fatalf("seed D console client: %v", err)
+	}
+
 	if err := svc.Offboard(requestCtx(ctx), &dtotenant.TenantOffboardReq{TenantID: tid, Operator: operatorOf(ctx)}); err != nil {
 		t.Fatalf("Offboard: %v", err)
 	}
@@ -145,6 +156,19 @@ func TestOffboardSuspendsTenantAndDisablesPrimary(t *testing.T) {
 		Where("domain_role = ?", model.DomainRolePrimary).First(&primary)
 	if primary.Status != model.DomainStatusDisabled {
 		t.Fatalf("expected primary disabled, got %s", primary.Status)
+	}
+	// D console client 应被 disable + 软删（查询需显式 IncludeDeleted）。
+	var clientRows []model.ApplicationClientEntity
+	db.WithContext(dbclient.ExplicitTenantContext(context.Background(), tid)).
+		Unscoped().Where("tenant_id=? AND code=?", tid, model.SeedDedicatedConsoleClientCode).Find(&clientRows)
+	if len(clientRows) != 1 {
+		t.Fatalf("expected 1 D console client row, got %d", len(clientRows))
+	}
+	if clientRows[0].Status != model.ApplicationClientStatusDisable {
+		t.Fatalf("expected D console client disabled, got %s", clientRows[0].Status)
+	}
+	if !clientRows[0].DeletedAt.Valid {
+		t.Fatal("expected D console client soft-deleted")
 	}
 }
 
