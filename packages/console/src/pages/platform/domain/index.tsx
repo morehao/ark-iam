@@ -35,6 +35,7 @@ import {
   disableDomain,
   enableDomain,
   getDomainPageList,
+  getTenantPageList,
   releaseDomain,
   retireDomain,
   tlsReadyDomain,
@@ -75,7 +76,7 @@ const DOMAIN_USAGE_OPTIONS: { value: DomainUsage; label: string }[] = [
 // 域控证明方式（后端 model.DomainVerificationMethod）。
 const DOMAIN_METHOD_OPTIONS: { value: DomainVerificationMethod; label: string }[] = [
   { value: 'manual', label: '人工留证（manual）' },
-  { value: 'dns_txt', label: 'DNS TXT（dns_txt）' },
+  { value: 'dns_txt', label: 'DNS 记录验证（dns_txt）' },
 ]
 
 /**
@@ -130,6 +131,26 @@ export default function DomainList() {
   const [modalOpen, setModalOpen] = useState(false)
   const [form] = Form.useForm()
   const [submitLoading, setSubmitLoading] = useState(false)
+  // 所属租户下拉：弹窗打开时拉取租户列表，按名称/code 本地过滤。
+  const [tenantOptions, setTenantOptions] = useState<{ value: string; label: string }[]>([])
+  const [tenantOptionsLoading, setTenantOptionsLoading] = useState(false)
+
+  const fetchTenantOptions = useCallback(async () => {
+    setTenantOptionsLoading(true)
+    try {
+      const resp = await getTenantPageList({ page: 1, pageSize: 100 })
+      setTenantOptions(
+        (resp?.list || []).map((t) => ({
+          value: t.tenantID,
+          label: `${t.name}（${t.code || t.tenantID}）`,
+        })),
+      )
+    } catch {
+      /* 拦截器已提示 */
+    } finally {
+      setTenantOptionsLoading(false)
+    }
+  }, [])
 
   const fetchData = useCallback(async () => {
     setLoading(true)
@@ -152,6 +173,7 @@ export default function DomainList() {
     form.resetFields()
     form.setFieldsValue({ domainRole: 'primary', domainUsage: 'login', verificationMethod: 'manual' })
     setModalOpen(true)
+    void fetchTenantOptions()
   }
 
   const handleSubmit = async () => {
@@ -398,20 +420,32 @@ export default function DomainList() {
         width={520}
       >
         <Form form={form} layout="vertical">
-          <Form.Item name="tenantID" label="所属租户 ID" rules={[{ required: true, message: '请输入租户 ID' }]}>
-            <Input placeholder="目标租户 ID（UUID）" />
+          <Form.Item name="tenantID" label="所属租户" rules={[{ required: true, message: '请选择租户' }]}>
+            <Select
+              showSearch
+              loading={tenantOptionsLoading}
+              placeholder="选择目标租户"
+              options={tenantOptions}
+              optionFilterProp="label"
+              notFoundContent={tenantOptionsLoading ? '加载中…' : '暂无租户'}
+            />
           </Form.Item>
           <Form.Item name="domain" label="域名" rules={[{ required: true, message: '请输入域名' }]}>
             <Input placeholder="如：example.com" />
           </Form.Item>
-          <Form.Item name="domainRole" label="角色" rules={[{ required: true }]}>
+          <Form.Item
+            name="domainRole"
+            label="角色"
+            rules={[{ required: true }]}
+            tooltip="主域是租户的权威域名，用作 OIDC issuer 来源，每个启用中的租户只能有一个主域；别名指向某个主域，访问时 302 跳转过去、不单独签发令牌。"
+          >
             <Select options={DOMAIN_ROLE_OPTIONS} />
           </Form.Item>
           <Form.Item
             name="domainUsage"
             label="用途"
             rules={[{ required: true }]}
-            tooltip="primary 只允许 login/both；alias/email 需指定 targetDomain"
+            tooltip="登录：可承载登录/单点登录，主域还会用作 issuer。邮箱：用于邮箱地址发现（当前仅登记，不实际收发邮件）。登录 + 邮箱：两者兼用。主域只能选登录或登录 + 邮箱。"
           >
             <Select options={DOMAIN_USAGE_OPTIONS} />
           </Form.Item>
@@ -432,7 +466,12 @@ export default function DomainList() {
               ) : null
             }
           </Form.Item>
-          <Form.Item name="verificationMethod" label="验证方式" initialValue="manual">
+          <Form.Item
+            name="verificationMethod"
+            label="验证方式"
+            initialValue="manual"
+            tooltip="用于证明你确实拥有该域名。人工留证：线下提交证明材料，由管理员审核。DNS 记录验证：按提示添加一条 DNS TXT 记录，系统自动校验。"
+          >
             <Select options={DOMAIN_METHOD_OPTIONS} />
           </Form.Item>
         </Form>

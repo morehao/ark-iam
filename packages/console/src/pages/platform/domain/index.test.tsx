@@ -4,6 +4,7 @@ import { DomainStatusTag } from '@ark-iam/ui'
 import type { DomainItem } from '@ark-iam/types'
 
 const mockGetDomainPageList = vi.fn()
+const mockGetTenantPageList = vi.fn()
 const mockCreateDomain = vi.fn()
 const mockVerifyDomain = vi.fn()
 const mockActivateDomain = vi.fn()
@@ -16,6 +17,7 @@ vi.mock('@ark-iam/api', () => ({
   enableDomain: vi.fn(),
   getDomainDetail: vi.fn(),
   getDomainPageList: (...args: unknown[]) => mockGetDomainPageList(...args),
+  getTenantPageList: (...args: unknown[]) => mockGetTenantPageList(...args),
   activateDomain: (...args: unknown[]) => mockActivateDomain(...args),
   releaseDomain: vi.fn(),
   retireDomain: vi.fn(),
@@ -51,6 +53,8 @@ const activeAlias: DomainItem = {
 describe('域名页 P0 状态机', () => {
   beforeEach(() => {
     mockGetDomainPageList.mockReset()
+    mockGetTenantPageList.mockReset()
+    mockGetTenantPageList.mockResolvedValue({ list: [], total: 0 })
     mockCreateDomain.mockReset()
     mockVerifyDomain.mockReset()
     mockActivateDomain.mockReset()
@@ -92,8 +96,11 @@ describe('域名页 P0 状态机', () => {
     mockCreateDomain.mockResolvedValue({ id: 'dn' })
     render(<DomainList />)
 
+    mockGetTenantPageList.mockResolvedValue({ list: [{ tenantID: 't-1', code: 'demo', name: '演示租户' }], total: 1 })
     fireEvent.click(await screen.findByRole('button', { name: /新建域名/ }))
-    fireEvent.change(await screen.findByPlaceholderText('目标租户 ID（UUID）'), { target: { value: 't-1' } })
+    // 所属租户改为下拉选择：点开 Select 后选中租户。
+    fireEvent.mouseDown(await screen.findByText('选择目标租户'))
+    fireEvent.click(await screen.findByText('演示租户（demo）'))
     fireEvent.change(screen.getByPlaceholderText('如：example.com'), { target: { value: 'new.example.com' } })
     fireEvent.click(screen.getByRole('button', { name: 'OK' }))
 
