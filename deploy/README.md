@@ -4,6 +4,9 @@
 > `nginx/iam.conf`、`nginx/proxy.inc`、`config/config.yaml.example`、`.env.example`。
 > 项目侧机制见 [docs/design/run-and-deploy.md](../docs/design/run-and-deploy.md) 与
 > [configuration-reference.md](../docs/design/configuration-reference.md)。
+>
+> 在**腾讯云**上从零开始？看 [tencent-cloud.md](tencent-cloud.md)：那份是控制台 + 服务器的
+> 逐条操作序列（安全组、解析、证书、镜像加速、初始化、上线后动作），本文负责机制与配置语义。
 
 ## 0. 目标形态
 

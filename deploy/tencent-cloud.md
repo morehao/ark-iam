@@ -1,0 +1,461 @@
+# 腾讯云 CVM 从零到上线（操作手册）
+
+> 本文是**操作序列**：控制台点什么、服务器敲什么、按什么顺序。
+> 配置项语义、两种数据层模式（已有实例 / compose 自带容器）、完整排障表见 [README.md](README.md)；
+> 项目侧机制见 [run-and-deploy.md](../docs/design/run-and-deploy.md)。
+>
+> 主路径假设：**CVM + Ubuntu 22.04 + 2C4G + compose 自带 PostgreSQL/Redis + 泛域名证书**。
+> 轻量应用服务器（Lighthouse）与腾讯云数据库（TencentDB）的差异见文末支线。
+> 全程约 60–90 分钟，首次构建镜像占大头。
+
+**执行位置标记**：`🖥 本地` = 你的开发机；`☁ 服务器` = SSH 登进 CVM 之后。
+
+---
+
+## 阶段 1　腾讯云控制台（约 10 分钟）
+
+### 1. 购买 CVM
+
+| 项 | 选择 |
+|---|---|
+| 地域 | 离用户最近的（与备案省份无关） |
+| 镜像 | Ubuntu Server 22.04 LTS 64 位 |
+| 规格 | **2 核 4G**（2C2G 跑 `docker build` 会 OOM） |
+| 系统盘 | 高性能云硬盘 50G |
+| 公网 | 分配公网 IPv4，按流量计费（新站更省） |
+| 登录方式 | **密钥对**（新建时 `.pem` 只给下载一次，存好） |
+| 其他 | 勾选免费开通云监控 |
+
+记下**公网 IP**，下文记为 `<IP>`。
+
+### 2. 配安全组
+
+实例 → 更多 → 安全组 → 编辑规则。入站只留三条，其余删除：
+
+| 协议端口 | 来源 | 说明 |
+|---|---|---|
+| `TCP:22` | `<你的出口 IP>/32`（`curl ifconfig.me`） | 出口 IP 不固定就 `0.0.0.0/0` |
+| `TCP:80` | `0.0.0.0/0` | 只用做 301 跳 https |
+| `TCP:443` | `0.0.0.0/0` | 业务入口 |
+
+出站保持默认 `ALL`（`docker build` 要拉镜像）。**不要**开 5432 / 6379 / 8100。
+
+### 3. 添加域名解析
+
+DNSPod / 云解析 DNS → 域名 → 添加记录，三条 A 记录：
+
+| 主机记录 | 类型 | 记录值 | TTL |
+|---|---|---|---|
+| `@` | A | `<IP>` | 600 |
+| `console` | A | `<IP>` | 600 |
+| `tenant` | A | `<IP>` | 600 |
+
+### 4. 下载证书（Nginx 格式）
+
+SSL 证书控制台 → 目标证书 → 下载 → **Nginx**。解压得到 `<域名>_bundle.crt` 与 `<域名>_bundle.key`
+（文件名随控制台版本略有差异），留在本地，阶段 3 上传。
+
+### 5. 核对证书覆盖范围
+
+```bash
+# 🖥 本地
+openssl x509 -in <域名>_bundle.crt -noout -text | grep -A1 "Subject Alternative Name"
+```
+
+必须同时出现 `DNS:nohowlab.top` 与 `DNS:*.nohowlab.top`。腾讯云二级泛域名证书按文档会一并覆盖裸域，
+但仍以这条命令的输出为准——裸域缺了，登录页那台 Host 会证书不匹配。
+
+---
+
+## 阶段 2　服务器初始化（约 10 分钟）
+
+### 6. 登录
+
+```bash
+# 🖥 本地
+chmod 600 ~/Downloads/<密钥>.pem
+ssh -i ~/Downloads/<密钥>.pem ubuntu@<IP>
+```
+
+### 7. 时区与时钟
+
+OIDC 校验 token 的 `exp` / `nbf` 只有 30 秒容差，时钟漂移的典型表现是「登录成功后立刻 401」。
+
+```bash
+# ☁ 服务器
+sudo timedatectl set-timezone Asia/Shanghai
+timedatectl | grep -E "Time zone|synchronized"
+# 必须 System clock synchronized: yes；否则 sudo systemctl restart systemd-timesyncd
+```
+
+### 8. 装 Docker 与 compose 插件
+
+```bash
+# ☁ 服务器
+curl -fsSL https://get.docker.com | sudo sh
+sudo systemctl enable --now docker
+docker compose version      # 需要 v2.x；只有 docker-compose 说明缺 v2 插件
+```
+
+### 9. 配置镜像加速（必做）
+
+```bash
+# ☁ 服务器
+sudo mkdir -p /etc/docker
+sudo tee /etc/docker/daemon.json >/dev/null <<'JSON'
+{
+  "registry-mirrors": ["https://mirror.ccs.tencentyun.com"],
+  "log-driver": "json-file",
+  "log-opts": { "max-size": "20m", "max-file": "5" }
+}
+JSON
+sudo systemctl restart docker
+docker info | grep -A2 "Registry Mirrors"       # 应出现 mirror.ccs.tencentyun.com
+```
+
+> `mirror.ccs.tencentyun.com` 是腾讯云**内网**加速入口，只在 CVM 内可达；本地 Mac 配了无效。
+
+### 10. 建目录
+
+```bash
+# ☁ 服务器
+sudo mkdir -p /opt/ark-iam/{src,config,secrets,web/login,web/console,web/tenant,certs,logs,backup}
+sudo chown -R "$USER":"$USER" /opt/ark-iam
+```
+
+---
+
+## 阶段 3　上传与构建（约 20 分钟）
+
+### 11. 构建三个前端
+
+```bash
+# 🖥 本地（仓库根）
+nvm use && pnpm install
+pnpm build:login && pnpm build:web && pnpm build:tenant
+```
+
+### 12. 上传前端产物
+
+```bash
+# 🖥 本地
+H=<IP>
+rsync -az --delete apps/login-web/dist/          ubuntu@$H:/opt/ark-iam/web/login/
+rsync -az --delete apps/platform-admin-web/dist/ ubuntu@$H:/opt/ark-iam/web/console/
+rsync -az --delete apps/tenant-admin-web/dist/   ubuntu@$H:/opt/ark-iam/web/tenant/
+```
+
+### 13. 上传源码与部署文件
+
+```bash
+# 🖥 本地（仓库根）
+H=<IP>
+rsync -az --delete \
+  --exclude node_modules --exclude .git --exclude .dsh --exclude .tmp \
+  --exclude output --exclude 'apps/*/dist' --exclude 'packages/*/dist' \
+  ./ ubuntu@$H:/opt/ark-iam/src/
+rsync -az deploy/ ubuntu@$H:/opt/ark-iam/deploy/
+```
+
+### 14. 上传证书
+
+```bash
+# 🖥 本地
+scp <域名>_bundle.crt ubuntu@$H:/opt/ark-iam/certs/fullchain.pem
+scp <域名>_bundle.key ubuntu@$H:/opt/ark-iam/certs/privkey.pem
+ssh ubuntu@$H 'chmod 600 /opt/ark-iam/certs/privkey.pem'
+```
+
+### 15. 生成密钥与口令
+
+```bash
+# ☁ 服务器
+cd /opt/ark-iam/secrets
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out oidc-key.pem
+chmod 600 oidc-key.pem
+echo "AES  : $(openssl rand -base64 24)"      # → .env GOLIB_AES_KEY
+echo "ENC  : $(openssl rand -hex 32)"         # → config.yaml oidc.encryptionKey
+echo "JWT  : $(openssl rand -hex 32)"         # → config.yaml jwt.signKey
+echo "BOOT : $(openssl rand -hex 32)"         # → .env BOOTSTRAP_TOKEN（临时）
+echo "DBPW : $(openssl rand -hex 24)"         # → .env POSTGRES_PASSWORD + DSN 口令
+echo "REDPW: $(openssl rand -hex 24)"         # → .env REDIS_PASSWORD + redis_config.password
+```
+
+**这 6 个值直接决定能不能起来，先记到本地密码管理器。** `oidc-key.pem` 是 OP 签名私钥，
+初始化之后再换会让所有已签发 token 的 `kid` 失效，第一次就定好并纳入备份。
+
+### 16. 构建镜像
+
+```bash
+# ☁ 服务器
+cd /opt/ark-iam/deploy
+SRC_DIR=/opt/ark-iam/src docker compose build gateway
+```
+
+首次会拉 `golang:1.26-alpine`，5–10 分钟。若机器只有 2G 内存（编译 OOM），改成本地交叉构建后传镜像：
+
+```bash
+# 🖥 本地
+docker buildx build --platform linux/amd64 -t ark-iam-gateway:local \
+  -f apps/gateway/scripts/Dockerfile --load .
+docker save ark-iam-gateway:local | gzip | ssh ubuntu@$H 'gunzip | docker load'
+```
+
+---
+
+## 阶段 4　写配置（约 10 分钟）
+
+### 17. 写 `.env`
+
+```bash
+# ☁ 服务器
+cd /opt/ark-iam/deploy
+cp .env.example .env
+vim .env
+```
+
+内容（`<...>` 换成阶段 15 的输出）：
+
+```bash
+GOLIB_AES_KEY=<AES>
+BOOTSTRAP_TOKEN=<BOOT>
+
+# 数据层：自带容器
+COMPOSE_FILE=docker-compose.yml:docker-compose.bundled.yml
+POSTGRES_PASSWORD=<DBPW>
+REDIS_PASSWORD=<REDPW>
+
+SRC_DIR=/opt/ark-iam/src
+IMAGE_TAG=2026-12-01
+```
+
+### 18. 写 `config.yaml`
+
+```bash
+# ☁ 服务器
+cp /opt/ark-iam/src/deploy/config/config.yaml.example /opt/ark-iam/config/config.yaml
+chmod 600 /opt/ark-iam/config/config.yaml
+vim /opt/ark-iam/config/config.yaml
+```
+
+只改这 4 处，其余保持模板原样：
+
+```yaml
+db_configs:
+  - url: "postgres://iam:<DBPW>@postgres:5432/iam?sslmode=disable&TimeZone=Asia/Shanghai"
+    service: iam
+
+redis_config:
+  addr: "redis:6379"
+  password: "<REDPW>"
+
+oidc:
+  encryptionKey: "<ENC>"
+
+jwt:
+  signKey: "<JWT>"
+```
+
+顺手删掉模板里注释掉的备用 `- url:` 行，避免下次改错。
+
+> `.env` 的 `POSTGRES_PASSWORD` 与 DSN 里的口令**必须是同一个值**；
+> 不一致的报错是 `password authentication failed`，容易误判成网络问题。
+
+### 19. 放行运维出口 IP 到初始化接口
+
+```bash
+# 🖥 本地
+curl ifconfig.me
+```
+
+```nginx
+# ☁ 服务器：/opt/ark-iam/deploy/nginx/iam.conf
+allow 203.0.113.10;   # ← 换成上一条命令的输出
+```
+
+`/install/initialize` 等价于「创建平台管理员」的权限，默认只放行本机与这里填的 IP。
+
+---
+
+## 阶段 5　启动与初始化（约 15 分钟）
+
+### 20. 起服务
+
+```bash
+# ☁ 服务器
+cd /opt/ark-iam/deploy
+docker compose up -d
+docker compose ps                                   # 4 个服务；gateway/postgres/redis 应 healthy
+curl -s http://127.0.0.1:8100/install/status        # {"initialized":false,...}
+```
+
+此时业务接口一律 409（`107004`）属**预期**：库还没初始化，`BootstrapGuard` 在拦。
+
+起不来先看日志：
+
+```bash
+docker compose logs --tail=50 gateway
+```
+
+| 日志关键字 | 处理 |
+|---|---|
+| `cookieSecure must be true` / `encryptionKey must be configured` | 阶段 18 没填全（`server.env: prod` 的 fail-closed 校验） |
+| `password authentication failed` | `.env` 与 DSN 口令不一致 |
+| `connection refused` / `no such host` | `config.yaml` 主机名写错：自带容器是 `postgres` / `redis`，不是 `localhost` |
+| `open /app/secrets/oidc-key.pem: is a directory` | 阶段 15 的文件没生成，Docker 把挂载点建成了目录：`rm -rf` 后重建文件 |
+
+### 21. 浏览器完成初始化
+
+打开 **https://nohowlab.top/install**：
+
+1. 租户名 —— 默认「平台运营中心」，可直接下一步；
+2. 管理员 —— 用户名、口令（8–128 位，含大小写与数字）、姓名、邮箱或手机号（至少一个）；
+3. 内置数据确认 —— 粘贴 `BOOTSTRAP_TOKEN`，提交。
+
+看到「内置数据已写入」即完成，**端点从此永久自锁**（再次调用返回 409）。
+
+### 22. 立刻收口
+
+```bash
+# ☁ 服务器
+cd /opt/ark-iam/deploy
+sed -i 's/^BOOTSTRAP_TOKEN=.*/BOOTSTRAP_TOKEN=/' .env
+docker compose up -d gateway                       # 重建容器，环境里不再有令牌
+
+# nginx：删掉自己的 allow 行，只留本机放行
+vim nginx/iam.conf
+docker compose exec nginx nginx -t && docker compose exec nginx nginx -s reload
+```
+
+这一步不做，等于把「创建平台管理员」的权限长期挂在公网。
+
+---
+
+## 阶段 6　验收（约 10 分钟）
+
+### 23. 命令行
+
+```bash
+# 🖥 本地
+H=nohowlab.top
+curl -s https://$H/install/status                                      # initialized:true
+curl -s https://$H/oidc/.well-known/openid-configuration | head -c 300
+curl -s https://$H/oidc/keys | head -c 120
+
+curl -s -H "Referer: https://console.nohowlab.top/login" https://console.nohowlab.top/config.json | grep -o '"clientId":"[^"]*"'
+curl -s -H "Referer: https://tenant.nohowlab.top/login"  https://tenant.nohowlab.top/config.json  | grep -o '"clientId":"[^"]*"'
+```
+
+期望：前两条都是 `platform_admin_web`，第三条是 `tenant_admin_web`。若租户控制台也返回
+`platform_admin_web`，说明 `oidc.consoles.tenantAdminWeb` 与访问 Host 不匹配（两个控制台客户端
+必须落在各自独立 Host 上，见 README §0）。
+
+### 24. 浏览器
+
+- [ ] `https://nohowlab.top/login` 正常显示登录页，无证书告警
+- [ ] `https://console.nohowlab.top` 跳登录 → 初始管理员能进，侧栏菜单出现
+- [ ] `https://tenant.nohowlab.top` 同一账号能进
+- [ ] 平台控制台登出后，刷新租户控制台立即回到登录页（共享 Redis 的会话活性校验生效）
+- [ ] 控制台静置超过 token 有效期仍能用（iframe 静默续期没被 CSP 挡住）
+
+---
+
+## 阶段 7　上线后在腾讯云侧做的事
+
+### 25. 自动快照
+
+CVM → 快照 → 自动快照策略：每天 1 次、保留 7 天，绑定实例。
+自带容器模式下 PG 数据就在系统盘，这是唯一的整体兜底。
+
+### 26. 云监控告警
+
+CPU > 80%、磁盘使用率 > 85%、公网出带宽打满，各配一条。
+
+### 27. 公安联网备案
+
+ICP 备案通过只是第一步：网站**上线后 30 日内**到「全国互联网安全管理服务平台」登记，
+腾讯云备案控制台有入口。漏了会被通知整改。
+
+### 28. 备份 cron
+
+```bash
+# ☁ 服务器
+crontab -e
+```
+
+```
+20 3 * * * cd /opt/ark-iam/deploy && docker compose exec -T postgres pg_dump -U iam -d iam -Fc > /opt/ark-iam/backup/iam-$(date +\%F).dump && tar czf /opt/ark-iam/backup/secrets-$(date +\%F).tgz -C /opt/ark-iam config secrets certs && find /opt/ark-iam/backup -type f -mtime +14 -delete
+```
+
+备份要能**恢复**才算数：每月挑一份 `pg_restore` 到临时库验证一次。
+
+---
+
+## 支线 A　轻量应用服务器（Lighthouse）
+
+只有两处不同，其余步骤与上文一致：
+
+1. 防火墙在**实例详情 → 防火墙**页签（没有"安全组"这个入口），同样加 `22 / 80 / 443` 三条；
+2. 若选的是 Docker 应用镜像，可能已自带 Docker，阶段 8 可跳过；带宽是套餐包月，打满会限速而非额外计费。
+
+---
+
+## 支线 B　改用腾讯云数据库（PostgreSQL / Redis）
+
+替换阶段 17–18，其余不变：
+
+1. **云数据库 PostgreSQL**：同地域同 VPC，版本 ≥ 13；建库 `iam` + 账号；
+   PG 15+ 还要 `GRANT ALL ON SCHEMA public TO iam;`（否则建表被拒）；
+2. **云数据库 Redis**：选**标准版**并设密码。**不要启用 ACL 用户名**——当前配置只读
+   `addr` / `password` / `db`，读不到 username；
+3. 两个实例都**不开公网访问**，安全组放行 CVM 内网 IP；
+4. `.env` 删掉 `COMPOSE_FILE` 与两个数据层口令；
+5. `config.yaml` 换成内网地址：
+
+```yaml
+db_configs:
+  - url: "postgres://iam:<口令>@10.0.0.12:5432/iam?sslmode=disable&TimeZone=Asia/Shanghai"
+    service: iam
+
+redis_config:
+  addr: "10.0.0.13:6379"
+  password: "<Redis 密码>"
+```
+
+6. 备份改为连实例导出：
+
+```bash
+# ☁ 服务器
+docker run --rm -e PGPASSWORD='<口令>' postgres:16-alpine \
+  pg_dump -h 10.0.0.12 -U iam -d iam -Fc > /opt/ark-iam/backup/iam-$(date +%F).dump
+```
+
+云托管自带备份，但升级前仍建议手工导一份。
+
+---
+
+## 速查：哪个值写在哪里
+
+| 生成物 | 写到 |
+|---|---|
+| `AES` | `.env` → `GOLIB_AES_KEY` |
+| `BOOT` | `.env` → `BOOTSTRAP_TOKEN`（初始化后清空） |
+| `DBPW` | `.env` → `POSTGRES_PASSWORD`；`config.yaml` → DSN 里的口令 |
+| `REDPW` | `.env` → `REDIS_PASSWORD`；`config.yaml` → `redis_config.password` |
+| `ENC` | `config.yaml` → `oidc.encryptionKey` |
+| `JWT` | `config.yaml` → `jwt.signKey` |
+| `oidc-key.pem` | 服务器 `/opt/ark-iam/secrets/`（compose 挂到容器 `/app/secrets/`） |
+| 证书 | 服务器 `/opt/ark-iam/certs/{fullchain.pem,privkey.pem}` |
+
+## 升级与回滚（上线后日常）
+
+```bash
+# 🖥 本地：改完代码重新 build 前端 + rsync 源码
+# ☁ 服务器
+cd /opt/ark-iam/deploy
+sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG=2026-12-15/' .env     # 新版本号，便于回滚
+docker compose build gateway && docker compose up -d gateway
+
+# 回滚
+IMAGE_TAG=2026-12-01 docker compose up -d gateway
+```
