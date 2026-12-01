@@ -48,7 +48,7 @@ db:
                        # 没有“启动时播种”开关，见 §5.1
 
 db_configs:
-  - url: "postgres://postgres:123456@127.0.0.1:5432/iam?sslmode=disable&TimeZone=Asia/Shanghai"
+  - dsn: "postgres://postgres:123456@127.0.0.1:5432/iam?sslmode=disable&TimeZone=Asia/Shanghai"
     service: iam
     max_open_conns: 100
     max_idle_conns: 10
@@ -208,7 +208,7 @@ install:
 
 | 配置项 | 说明 |
 |---|---|
-| `url` | PostgreSQL DSN（`postgres://user:pass@host:port/db?sslmode=disable&TimeZone=Asia/Shanghai`） |
+| `dsn` | 连接串（带 scheme 的 URI：`postgres://user:pass@host:port/db?sslmode=disable&TimeZone=Asia/Shanghai`；同段内 `url` 旧键已废弃，写 `url` 会导致 DSN 为空、启动报 `no registered dialector matches dsn`） |
 | `service` | 库服务名（本系统 `iam`），应用通过 `dbclient.IamDB(ctx)` 访问 |
 | `max_idle_conns` / `max_open_conns` | 连接池空闲 / 最大连接数 |
 | `conn_max_lifetime` | 连接最大存活时长 |

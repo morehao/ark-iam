@@ -42,7 +42,7 @@ func TestStandalonePlatformMountsConnectorManagement(t *testing.T) {
 	t.Cleanup(func() { padconfig.Conf = previous })
 	padconfig.Conf = &pkgconfig.Config{
 		Server:    pkgconfig.Server{Env: "dev"},
-		DBConfigs: []dbgorm.Config{{URL: "sqlite://:memory:"}},
+		DBConfigs: []dbgorm.Config{{DSN: "sqlite://:memory:"}},
 		OIDC:      pkgconfig.OIDC{Issuer: op.URL, JWKSURL: op.URL + "/jwks.json"},
 	}
 	engine := gin.New()
