@@ -11,6 +11,7 @@
 - **menu**: **删除平台端菜单写接口** `POST /v1/platform/menus`、`PUT/DELETE /v1/platform/menus/{menuID}`（无兼容别名），平台端仅保留只读 `GET /v1/platform/menus*`。菜单写统一走租户侧 `applications/{appID}/menus`。
 - **application**: 创建应用入参新增 `ownerTenantID`（第三方应用必填，指定归属租户）；`owner_type`/`owner_tenant_id` 创建后不可改（`ApplicationUpdateReq` 不含该字段）。内置应用改为归属平台租户、`owner_type=tenant`。
 - **appassembly**: 域依赖新增 `menu` → `application`；最小集 `DefaultConsoleDomains` 随之携带 `application` 域（外部嵌入如使用该常量，实例将额外挂载 application 域）。
+- **db**: 升级 `golib` 至 v1.41.2，适配其破坏性变更 `dbgorm.Config.URL` → `DSN`：配置键同步由 `db_configs[].url` 改为 `dsn`（**连接串的值不变**，仍是带 scheme 的 URI）。漏改 `dsn` 时 DSN 取到空串，启动报 `no registered dialector matches dsn`（gateway 更早一步在前置校验报 `config.DB.DSN is required`）；自写 dialector 需把 `MatchURL`/`ParseURL` 改名为 `MatchDSN`/`ParseDSN`（本仓无自写 dialector）。
 
 
 ## [0.3.2] - 2026-11-14

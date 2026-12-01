@@ -21,7 +21,7 @@ func (a *App) initDB() error {
 		service = defaultDBService
 	}
 	db, err := dbclient.NewStore(dbgorm.Config{
-		URL:     a.cfg.DB.DSN,
+		DSN:     a.cfg.DB.DSN,
 		Service: service,
 	})
 	if err != nil {

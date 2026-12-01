@@ -124,12 +124,12 @@ func FromPkgConfig(confAny any, domains []Domain, jwksURL, issuer string) Config
 	// DB：优先 service==iam，否则第一条。
 	for _, dbc := range conf.DBConfigs {
 		if dbc.Service == "iam" || dbc.Service == "" {
-			cfg.DB = DBConfig{DSN: dbc.URL, Service: "iam"}
+			cfg.DB = DBConfig{DSN: dbc.DSN, Service: "iam"}
 			break
 		}
 	}
 	if cfg.DB.DSN == "" && len(conf.DBConfigs) > 0 {
-		cfg.DB = DBConfig{DSN: conf.DBConfigs[0].URL, Service: "iam"}
+		cfg.DB = DBConfig{DSN: conf.DBConfigs[0].DSN, Service: "iam"}
 	}
 	// Redis：addr 非空才启用。
 	if conf.RedisConfig.Addr != "" {

@@ -211,7 +211,7 @@ log:
     level: warn
 
 db_configs:
-  - url: "mysql://root:password@127.0.0.1:3306/mydb?charset=utf8mb4&parseTime=True&loc=Local"
+  - dsn: "mysql://root:password@127.0.0.1:3306/mydb?charset=utf8mb4&parseTime=True&loc=Local"
 
 redis_config:
   service: myapp
