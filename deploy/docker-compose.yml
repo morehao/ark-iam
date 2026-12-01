@@ -1,0 +1,75 @@
+# Ark IAM 单机生产部署（Docker Compose）——基础文件：应用层
+#
+# 本文件只起「应用层」：nginx + gateway。
+# 数据层（PostgreSQL / Redis）**默认使用你已有的实例**，连接信息写在
+# ${IAM_CONFIG} 指向的 config.yaml 里（db_configs[0].url / redis_config）。
+#
+# 想让 compose 顺带起一套 PG + Redis 容器：在 .env 里取消注释
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.bundled.yml
+# 然后再 up -d（叠加文件会补上 postgres/redis 与 gateway 的启动依赖）。
+#
+# 两种模式都只有 nginx 对公网暴露；gateway 只绑 127.0.0.1，便于 SSH 隧道打开 /install。
+
+name: ark-iam
+
+services:
+  gateway:
+    build:
+      # 源码目录：默认取 compose 文件的上层（仓库内直接跑时即仓库根）；
+      # 服务器上把仓库 rsync 到 /opt/ark-iam/src，并在 .env 里设 SRC_DIR=/opt/ark-iam/src
+      context: ${SRC_DIR:-..}
+      dockerfile: apps/gateway/scripts/Dockerfile
+    image: ark-iam-gateway:${IMAGE_TAG:-local}
+    restart: unless-stopped
+    environment:
+      APP_CONFIG_PATH: /app/config.yaml
+      # 只在「首次初始化那一次」设置；初始化完成后注释掉并 up -d 重建容器
+      BOOTSTRAP_TOKEN: ${BOOTSTRAP_TOKEN:-}
+      # golib 运行时配置中心的 AES-256 密钥（加密 core_setting 里的敏感项）
+      GOLIB_AES_KEY: ${GOLIB_AES_KEY:?set GOLIB_AES_KEY in .env}
+      TZ: Asia/Shanghai
+    volumes:
+      - ${IAM_CONFIG:-/opt/ark-iam/config/config.yaml}:/app/config.yaml:ro
+      - ${IAM_SIGNING_KEY:-/opt/ark-iam/secrets/oidc-key.pem}:/app/secrets/oidc-key.pem:ro
+      - ${LOG_DIR:-/opt/ark-iam/logs}:/var/log/ark-iam
+    extra_hosts:
+      # 已有 PG/Redis 就跑在宿主机上时，config.yaml 里写 host.docker.internal
+      - "host.docker.internal:host-gateway"
+    ports:
+      # 只绑本机：公网流量一律经 nginx。需要打开 /install 时用 SSH 端口转发。
+      - "127.0.0.1:8100:8100"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8100/oidc/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks: [iam]
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      gateway:
+        condition: service_started
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/iam.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/proxy.inc:/etc/nginx/proxy.inc:ro
+      - ${CERT_DIR:-/opt/ark-iam/certs}:/etc/nginx/certs:ro
+      - ${WEB_ROOT:-/opt/ark-iam/web}/login:/srv/login:ro
+      - ${WEB_ROOT:-/opt/ark-iam/web}/console:/srv/console:ro
+      - ${WEB_ROOT:-/opt/ark-iam/web}/tenant:/srv/tenant:ro
+    networks: [iam]
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
+
+networks:
+  iam:
+    driver: bridge
