@@ -70,7 +70,7 @@ install:
   bootstrapToken: "dev-bootstrap-token"
 
 db_configs:
-  - url: "postgres://postgres:123456@127.0.0.1:5432/iam?sslmode=disable&TimeZone=Asia/Shanghai"
+  - dsn: "postgres://postgres:123456@127.0.0.1:5432/iam?sslmode=disable&TimeZone=Asia/Shanghai"
     service: iam
 
 redis_config:

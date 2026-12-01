@@ -11,7 +11,7 @@ require (
 	github.com/morehao/ark-iam/apps/platformadmin v0.1.0
 	github.com/morehao/ark-iam/apps/tenantadmin v0.1.0
 	github.com/morehao/ark-iam/contract v0.1.0
-	github.com/morehao/golib v1.39.2
+	github.com/morehao/golib v1.41.2
 	github.com/redis/go-redis/v9 v9.23.0
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/oauth2 v0.36.0
