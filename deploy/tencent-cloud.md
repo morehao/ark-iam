@@ -242,7 +242,7 @@ vim /opt/ark-iam/config/config.yaml
 
 ```yaml
 db_configs:
-  - url: "postgres://iam:<DBPW>@postgres:5432/iam?sslmode=disable&TimeZone=Asia/Shanghai"
+  - dsn: "postgres://iam:<DBPW>@postgres:5432/iam?sslmode=disable&TimeZone=Asia/Shanghai"
     service: iam
 
 redis_config:
@@ -256,7 +256,7 @@ jwt:
   signKey: "<JWT>"
 ```
 
-顺手删掉模板里注释掉的备用 `- url:` 行，避免下次改错。
+顺手删掉模板里注释掉的备用 `- dsn:` 行，避免下次改错。
 
 > `.env` 的 `POSTGRES_PASSWORD` 与 DSN 里的口令**必须是同一个值**；
 > 不一致的报错是 `password authentication failed`，容易误判成网络问题。
@@ -414,7 +414,7 @@ crontab -e
 
 ```yaml
 db_configs:
-  - url: "postgres://iam:<口令>@10.0.0.12:5432/iam?sslmode=disable&TimeZone=Asia/Shanghai"
+  - dsn: "postgres://iam:<口令>@10.0.0.12:5432/iam?sslmode=disable&TimeZone=Asia/Shanghai"
     service: iam
 
 redis_config:

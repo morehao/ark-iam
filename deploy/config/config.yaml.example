@@ -4,7 +4,7 @@
 #       容器内路径固定为 /app/config.yaml（compose 挂载）。
 #
 # 必须替换的占位符（搜索 CHANGE_ME）：
-#   - 数据层：db_configs[0].url 与 redis_config
+#   - 数据层：db_configs[0].dsn 与 redis_config
 #       · 使用已有 PG/Redis → 填实际主机、端口、库名、口令（口令特殊字符要 URL 编码）
 #       · 使用 deploy 自带容器 → 主机写 postgres:5432 / redis:6379
 #   - oidc.encryptionKey                ← openssl rand -hex 32
@@ -83,10 +83,10 @@ db_configs:
   # B. 用 deploy 自带的 postgres 容器：主机写 postgres，端口 5432
   #
   # service 必须保持 iam（appassembly 按它挑连接）。
-  - url: "postgres://iam:CHANGE_ME_DB_PASSWORD@CHANGE_ME_DB_HOST:5432/iam?sslmode=disable&TimeZone=Asia/Shanghai"
+  - dsn: "postgres://iam:CHANGE_ME_DB_PASSWORD@CHANGE_ME_DB_HOST:5432/iam?sslmode=disable&TimeZone=Asia/Shanghai"
     service: iam
   # 自带容器时改成：
-  # - url: "postgres://iam:CHANGE_ME_DB_PASSWORD@postgres:5432/iam?sslmode=disable&TimeZone=Asia/Shanghai"
+  # - dsn: "postgres://iam:CHANGE_ME_DB_PASSWORD@postgres:5432/iam?sslmode=disable&TimeZone=Asia/Shanghai"
   #   service: iam
 
 redis_config:

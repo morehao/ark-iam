@@ -2,7 +2,7 @@
 #
 # 本文件只起「应用层」：nginx + gateway。
 # 数据层（PostgreSQL / Redis）**默认使用你已有的实例**，连接信息写在
-# ${IAM_CONFIG} 指向的 config.yaml 里（db_configs[0].url / redis_config）。
+# ${IAM_CONFIG} 指向的 config.yaml 里（db_configs[0].dsn / redis_config）。
 #
 # 想让 compose 顺带起一套 PG + Redis 容器：在 .env 里取消注释
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.bundled.yml

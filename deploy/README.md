@@ -105,7 +105,7 @@ compose 只起 `gateway` + `nginx`，连接信息由 `config.yaml` 决定。前�
 4. `config.yaml` 里填：
    ```yaml
    db_configs:
-     - url: "postgres://iam:<口令>@host.docker.internal:5432/iam?sslmode=disable&TimeZone=Asia/Shanghai"
+     - dsn: "postgres://iam:<口令>@host.docker.internal:5432/iam?sslmode=disable&TimeZone=Asia/Shanghai"
        service: iam
    redis_config:
      addr: host.docker.internal:6379
@@ -222,7 +222,7 @@ vim config/config.yaml
 
 | 项 | 值 |
 |---|---|
-| `db_configs[0].url` | 模式 A：已有 PG 的 `host:port/库` 与口令；模式 B：`postgres:5432` |
+| `db_configs[0].dsn` | 模式 A：已有 PG 的 `host:port/库` 与口令；模式 B：`postgres:5432` |
 | `redis_config.addr` / `password` | 模式 A：已有 Redis 地址与口令；模式 B：`redis:6379` + `REDIS_PASSWORD` |
 | `oidc.encryptionKey` | 第 4 步生成 |
 | `jwt.signKey` | 第 4 步生成 |
