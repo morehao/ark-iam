@@ -567,3 +567,71 @@ docker compose build gateway && docker compose up -d gateway
 # 回滚
 IMAGE_TAG=2026-12-01 docker compose up -d gateway
 ```
+
+---
+
+## 附：本机实际形态（2026-12-02 部署记录）
+
+这台 CVM 上 80/443 **已被宿主机 nginx 占用**（还有 logto、colour-demo 两个站点在跑），
+所以没有走本文主线的「compose 自带 nginx」，改成下面这套。换机器部署时先确认 80/443 是否空闲，
+再决定用哪种形态。
+
+### A1. 反代落在宿主机 nginx
+
+| 仓库文件 | 服务器位置 | 说明 |
+|---|---|---|
+| `nginx/iam-host.conf` | `/etc/nginx/sites-available/iam.conf`（软链到 `sites-enabled/`） | 三个业务 Host + 裸域 301；root 直接指 `/opt/ark-iam/web/*` |
+| `nginx/proxy.inc` | `/etc/nginx/snippets/iam-proxy.inc` | 反代公用头（Host / X-Forwarded-*） |
+
+安装：
+
+```bash
+# 🖥 本地
+scp deploy/nginx/iam-host.conf root@<IP>:/etc/nginx/sites-available/iam.conf
+scp deploy/nginx/proxy.inc     root@<IP>:/etc/nginx/snippets/iam-proxy.inc
+
+# ☁ 服务器
+ln -sf /etc/nginx/sites-available/iam.conf /etc/nginx/sites-enabled/iam.conf
+nginx -t && systemctl reload nginx
+```
+
+两个本机特有的坑：
+
+- **nginx 1.24 不支持 `http2 on;`**（1.25.1+ 才有），只能写 `listen 443 ssl http2;`——写错会直接
+  启动失败；
+- `nginx -t` 会打印一条 `protocol options redefined for 0.0.0.0:443 in sites-enabled/logto`
+  警告，来自共存的旧站点，不影响本项目的 HTTP/2；要么忽略，要么给 logto 的 listen 也补上 `http2`。
+
+### A2. 证书用 HTTP-01 多域名，不是 DNS-01 泛域名
+
+没走 §5-B 的 `--dns dns_dp`（那需要 DNSPod Token），改用 **HTTP-01 一次签 5 个名字**，
+同样不花钱、不需要 API Token：
+
+```bash
+# ☁ 服务器（root）
+curl https://get.acme.sh | sh -s email=<你的邮箱>
+~/.acme.sh/acme.sh --set-default-ca --server letsencrypt
+~/.acme.sh/acme.sh --issue -w /var/www/acme \
+  -d nohowlab.top -d www.nohowlab.top \
+  -d iam.nohowlab.top -d iam-platform.nohowlab.top -d iam-tenant.nohowlab.top
+~/.acme.sh/acme.sh --install-cert -d nohowlab.top \
+  --key-file /opt/ark-iam/certs/privkey.pem \
+  --fullchain-file /opt/ark-iam/certs/fullchain.pem \
+  --reloadcmd "systemctl reload nginx"
+```
+
+前置：`iam-host.conf` 的 80 端口块里那条 `location /.well-known/acme-challenge/ { root /var/www/acme; }`
+**必须一直保留**，acme.sh 每 60 天左右续期都靠它。
+
+两者的取舍：HTTP-01 的证书名字固定在签发那一刻（新增子域要重签）；泛域名证书能覆盖任意新增子域，
+但要 DNSPod Token 且走 DNS-01。当前 5 个名字固定，前者更简单。
+
+### A3. 起服务时只起 gateway
+
+compose 文件里仍带 `nginx` 服务（给专用服务器用），本机**不要** `docker compose up -d` 全量启动：
+
+```bash
+cd /opt/ark-iam/deploy
+docker compose up -d gateway          # 只起 gateway（bundled 模式下会连带 postgres/redis）
+docker compose ps                     # 不应看到 nginx 服务
+```
