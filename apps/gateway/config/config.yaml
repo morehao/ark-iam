@@ -104,11 +104,13 @@ oidc:
   # backChannelLogoutURI 留空：按 issuer + 标准路径派生（分体部署下控制台与 issuer 不同源时才需显式配置）。
   consoles:
     platformAdminWeb:
+      initiateLoginURI: "http://localhost:4001"
       redirectURIs:
         - "http://localhost:4001/auth/callback"
       postLogoutRedirectURIs:
         - "http://localhost:4001/login"
     tenantAdminWeb:
+      initiateLoginURI: "http://localhost:4002"
       redirectURIs:
         - "http://localhost:4002/auth/callback"
       postLogoutRedirectURIs:

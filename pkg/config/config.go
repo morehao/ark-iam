@@ -1,7 +1,9 @@
 package config
 
 import (
+	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/morehao/golib/dbaccess/dbes"
@@ -131,6 +133,47 @@ type ConsoleDeployConfig struct {
 	// issuer + 标准路径派生（见 pkg/model.SeedBackChannelLogoutPath*）——只有
 	// "控制台与 issuer 不同源"（反向代理把 /oidc 与业务前端分到不同域名）时才需要显式配置。
 	BackChannelLogoutURI string `yaml:"backChannelLogoutURI"`
+	// InitiateLoginURI 是该控制台的**浏览器入口**（RFC 7591 `initiate_login_uri`：
+	// "a URI using the https scheme that a third party can use to initiate a login by the RP"）。
+	//
+	// 例：https://iam-platform.nohowlab.top —— 打开即由 SPA 发起 signinRedirect 进入授权流程。
+	//
+	// 为什么必须独立建模、不能从回调地址反推：回调地址（redirectURIs）是**安全白名单**，
+	// 入口地址是**产品/运维语义**，后者推不出前者。历史实现取 postLogoutRedirectURIs[0]
+	// 当入口，而那个值通常是 `<origin>/login`——它单独打开时缺 authRequestID，是死路
+	// （2026-12-02 线上实际踩到）。
+	//
+	// 留空时按 EffectiveInitiateLoginURI 兜底推导（兼容存量配置），启动期会告警。
+	InitiateLoginURI string `yaml:"initiateLoginURI"`
+}
+
+// EffectiveInitiateLoginURI 返回控制台的浏览器入口地址。
+//
+// 优先级：显式 InitiateLoginURI → redirectURIs[0] 的 origin → postLogoutRedirectURIs[0] 兜底。
+// 后两级只为兼容存量配置（未显式配置入口的老部署）；启动期 ValidateConsoles 会给出告警/报错，
+// 新部署应显式配置 InitiateLoginURI。
+func (c ConsoleDeployConfig) EffectiveInitiateLoginURI() string {
+	if v := strings.TrimSpace(c.InitiateLoginURI); v != "" {
+		return v
+	}
+	if len(c.RedirectURIs) > 0 {
+		if u, err := url.Parse(c.RedirectURIs[0]); err == nil && u.Scheme != "" && u.Host != "" {
+			return u.Scheme + "://" + u.Host
+		}
+	}
+	if len(c.PostLogoutRedirectURIs) > 0 {
+		return c.PostLogoutRedirectURIs[0]
+	}
+	return ""
+}
+
+// origin 返回 URL 的 scheme://host（解析失败返回空串）。
+func origin(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 // ConsolesDeployConfig 是两个内置控制台的部署地址。
@@ -141,6 +184,68 @@ type ConsoleDeployConfig struct {
 type ConsolesDeployConfig struct {
 	PlatformAdminWeb ConsoleDeployConfig `yaml:"platformAdminWeb"`
 	TenantAdminWeb   ConsoleDeployConfig `yaml:"tenantAdminWeb"`
+}
+
+// ValidateConsoles 校验两个内置控制台的部署地址（fail-closed）。
+//
+// 断言（未配置该控制台时整段跳过，便于 dev 与"只上平台台"的部署）：
+//  1. redirectURIs 非空；
+//  2. 每条 redirectURI 可解析，且生产环境必须 https；
+//  3. 入口地址可解析，且与每条 redirectURI **同源**（跨源会导致登录后 SSO Cookie 落在错域，
+//     表现为"跳转成功但没有登录态"，极难排查）；
+//  4. 至少一条 redirectURI 以 /auth/callback 结尾（callbackPath 是 /config.json 下发的前端常量；
+//     配错的现象是回调 404，比配置错误本身更难定位）。
+func (c *Config) ValidateConsoles() error {
+	if c == nil {
+		return nil
+	}
+	allowHTTP := c.Server.Env == "dev" || c.Server.Env == ""
+	for name, console := range map[string]ConsoleDeployConfig{
+		"platformAdminWeb": c.OIDC.Consoles.PlatformAdminWeb,
+		"tenantAdminWeb":   c.OIDC.Consoles.TenantAdminWeb,
+	} {
+		if console.RedirectURIs == nil && console.PostLogoutRedirectURIs == nil && console.InitiateLoginURI == "" {
+			continue
+		}
+		if err := validateOneConsole(name, console, allowHTTP); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateOneConsole(name string, console ConsoleDeployConfig, allowHTTP bool) error {
+	if len(console.RedirectURIs) == 0 {
+		return fmt.Errorf("pkg/config: oidc.consoles.%s.redirectURIs must not be empty", name)
+	}
+	entry := console.EffectiveInitiateLoginURI()
+	entryOrigin := origin(entry)
+	if entryOrigin == "" {
+		return fmt.Errorf("pkg/config: oidc.consoles.%s.initiateLoginURI is not a valid absolute URL (got %q)", name, entry)
+	}
+	if !allowHTTP && !strings.HasPrefix(entryOrigin, "https://") {
+		return fmt.Errorf("pkg/config: oidc.consoles.%s.initiateLoginURI must be https in non-dev environment (got %q)", name, entry)
+	}
+	hasCallback := false
+	for _, raw := range console.RedirectURIs {
+		ro := origin(raw)
+		if ro == "" {
+			return fmt.Errorf("pkg/config: oidc.consoles.%s.redirectURIs contains invalid URL %q", name, raw)
+		}
+		if !allowHTTP && !strings.HasPrefix(ro, "https://") {
+			return fmt.Errorf("pkg/config: oidc.consoles.%s.redirectURIs must be https in non-dev environment (got %q)", name, raw)
+		}
+		if ro != entryOrigin {
+			return fmt.Errorf("pkg/config: oidc.consoles.%s.redirectURIs %q is not same-origin with initiateLoginURI %q", name, raw, entry)
+		}
+		if strings.HasSuffix(strings.TrimSuffix(raw, "/"), "/auth/callback") {
+			hasCallback = true
+		}
+	}
+	if !hasCallback {
+		return fmt.Errorf("pkg/config: oidc.consoles.%s.redirectURIs must contain a /auth/callback entry (got %v)", name, console.RedirectURIs)
+	}
+	return nil
 }
 
 type OIDC struct {

@@ -302,8 +302,13 @@ func TestLogSafeReqNeverContainsPassword(t *testing.T) {
 }
 
 // TestConsolesFromConfig 控制台地址来自 oidc.consoles，且与 L1 写库的地址同源。
+//
+// 入口（consolesFromConfigForStatus）的期望在 2026-12-02 修正过：早期返回
+// postLogoutRedirectURIs[0]（= `<origin>/login`），而那个地址单独打开缺 authRequestID，
+// 是死路；现在优先 initiateLoginURI，未配置时回落 redirectURIs[0] 的 origin。
 func TestConsolesFromConfig(t *testing.T) {
 	_, _ = setupSvc(t)
+	config.Conf.OIDC.Consoles.PlatformAdminWeb.InitiateLoginURI = "https://admin.acme.com"
 	config.Conf.OIDC.Consoles.PlatformAdminWeb.RedirectURIs = []string{"https://admin.acme.com/auth/callback"}
 	config.Conf.OIDC.Consoles.PlatformAdminWeb.PostLogoutRedirectURIs = []string{"https://admin.acme.com/login"}
 	config.Conf.OIDC.Consoles.TenantAdminWeb.RedirectURIs = []string{"https://tenant.acme.com/auth/callback"}
@@ -313,12 +318,13 @@ func TestConsolesFromConfig(t *testing.T) {
 		t.Errorf("platformAdminWeb.redirectURIs = %q", got)
 	}
 	entry := consolesFromConfigForStatus()
-	if entry.PlatformAdminWeb != "https://admin.acme.com/login" {
-		t.Errorf("平台控制台入口 = %q, want 登出回跳地址（即登录页）", entry.PlatformAdminWeb)
+	if entry.PlatformAdminWeb != "https://admin.acme.com" {
+		t.Errorf("平台控制台入口 = %q, want 显式 initiateLoginURI（浏览器入口）", entry.PlatformAdminWeb)
 	}
-	// 未配置 postLogout 时用回调地址的 origin + /login 兜底（不能把 OAuth 回调地址当入口给运维看）
-	if entry.TenantAdminWeb != "https://tenant.acme.com/login" {
-		t.Errorf("租户控制台入口 = %q, want origin + /login", entry.TenantAdminWeb)
+	// 未配置 initiateLoginURI 时用回调地址的 origin 兜底——**不能**带 /login，
+	// 也不能把 OAuth 回调地址本身给运维看。
+	if entry.TenantAdminWeb != "https://tenant.acme.com" {
+		t.Errorf("租户控制台入口 = %q, want 回调 origin（不含 /login）", entry.TenantAdminWeb)
 	}
 }
 

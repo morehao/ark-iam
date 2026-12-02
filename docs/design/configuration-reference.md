@@ -282,7 +282,7 @@ install:
 | `enableHostBinding` | 是否按请求 Host 读 `iam_console_binding` 解析 issuer / clientId / audience（多 issuer 运行时）。**只有 gateway 组合根读取**，且须在业务路由 Mount 之前挂载；关闭=静态 issuer、无 Host 拦截，开启=按 Host 解析并拒绝未知 Host（404）。默认 false（Go 零值），前置条件、影响面与上线/回滚见 §8.5 | false |
 | `enforceAppAccess` | 是否开启**应用准入门禁**（`iam_user_application`）：登录期（`CompleteLogin`/`SelectTenant`/静默登录）与令牌签发兜底（`personPrivateClaims`）按判定式 `application.Usable` 校验，失败 fail-closed（登录期报 `110016`；授权码流 `access_denied`、刷新流 `invalid_grant`；静默登录渲染无权限页）。**关闭时准入数据照常写入但读取点不生效**。按「铺数据 → 观察 → 开门禁」三步上线，回滚只需改回 `false`；长期保留属技术债，见 [run-and-deploy.md](run-and-deploy.md) §2.5 | false |
 | `backChannelLogoutPath` | 本应用 back-channel logout 接收端基础路径（挂载在 `/oidc` 组下） | platformadmin 兜底 `/bc-logout/platform`、tenantadmin 兜底 `/bc-logout/tenant`；`pkg/oidckit` 通用兜底 `/oidc/bc-logout`；auth / gateway 未配置 |
-| `consoles` | **两个内置控制台的 OIDC 回调地址**（`platformAdminWeb`/`tenantAdminWeb`，各含 `redirectURIs`/`postLogoutRedirectURIs`/`backChannelLogoutURI`）；两处消费：首次引导写内置 OAuth 客户端、`/config.json` 运行时判定返回哪个控制台的 `client_id`（留空＝内置默认值，见 §8.4） | 空（回落 `:4001`/`:4002` 本地默认） |
+| `consoles` | **两个内置控制台的入口与 OIDC 回调地址**（`platformAdminWeb`/`tenantAdminWeb`，各含 `initiateLoginURI`（浏览器入口，RFC 7591）/ `redirectURIs` / `postLogoutRedirectURIs` / `backChannelLogoutURI`）；三处消费：首次引导写内置 OAuth 客户端、`/config.json` 运行时判定返回哪个控制台的 `client_id`、`/config.json` 与 `/install/status` 下发控制台入口（留空＝内置默认值，见 §8.4） | 空（回落 `:4001`/`:4002` 本地默认） |
 
 ### 8.1 签名密钥（多 key、轮换与启动校验）
 
@@ -371,25 +371,39 @@ oidc:
 > gateway 单体部署时由 auth 注入**进程内 key set**，不产生网络调用；`jwksURL` 不生效也不需要配置。
 > **`audiences` 仍要配**：不配则 `/v1/rp/directory/*` 在 gateway 下会跳过 aud 收紧。
 
-### 8.4 consoles（内置控制台回调地址）
+### 8.4 consoles（内置控制台入口与回调地址）
 
-`oidc.consoles` 声明两个内置控制台（`platform_admin_web` / `tenant_admin_web`）的 OIDC 回调地址，当前只有 `auth` 与 `gateway` 的 `config.yaml` 有这一节。它有两处消费：
+`oidc.consoles` 声明两个内置控制台（`platform_admin_web` / `tenant_admin_web`）的**浏览器入口**与 OIDC 回调地址，当前只有 `auth` 与 `gateway` 的 `config.yaml` 有这一节。它有三处消费：
 
 1. **首次引导**：`POST /install/initialize` 把 `redirectURIs` / `postLogoutRedirectURIs` / `backChannelLogoutURI` 写进内置 OAuth 客户端的对应列；
-2. **运行时 `/config.json`**：`resolveConsoleClientID` 用它判定当前请求该返回哪个控制台的 `client_id`（单进程聚合时 `/config.json` 只有一个端点，但两个控制台是两个 SPA、各有独立 `client_id`）。
+2. **运行时 `/config.json`**：`resolveConsoleClientID` 用它判定当前请求该返回哪个控制台的 `client_id`（单进程聚合时 `/config.json` 只有一个端点，但两个控制台是两个 SPA、各有独立 `client_id`）；
+3. **入口下发**：`/config.json` 的 `consoles` 字段与 `/install/status` 的 `consoles` 都返回 `initiateLoginURI`，供登录页（缺 `authRequestID` 时自动跳转）与初始化页（"稍后从哪登录"）使用。
+
+> **入口不能由回调地址反推**（2026-12-02 线上事故）：早期实现取 `postLogoutRedirectURIs[0]` 当入口，
+> 而它是 `<origin>/login`——单独打开缺 `authRequestID`，是死路。`initiateLoginURI` 必须是显式字段，
+> 语义对齐 RFC 7591 的 `initiate_login_uri`（"供第三方发起登录的 https URI"）。
 
 ```yaml
 oidc:
   consoles:
     platformAdminWeb:
+      initiateLoginURI: "http://localhost:4001"     # 浏览器入口（打开即发起授权）
       redirectURIs: ["http://localhost:4001/auth/callback"]
       postLogoutRedirectURIs: ["http://localhost:4001/login"]
       backChannelLogoutURI: ""     # 留空按 issuer + model.SeedBackChannelLogoutPath* 派生
     tenantAdminWeb:
+      initiateLoginURI: "http://localhost:4002"
       redirectURIs: ["http://localhost:4002/auth/callback"]
       postLogoutRedirectURIs: ["http://localhost:4002/login"]
 ```
 
+- **`initiateLoginURI` 是浏览器入口**，不是回调：形如 `https://iam-platform.example.com`（可含子路径），
+  打开后由控制台 SPA 自动 `signinRedirect` 进入 `/oidc/authorize`。省略时按 `redirectURIs[0]` 的 origin
+  兜底（仅兼容存量配置），再不行用 `postLogoutRedirectURIs[0]`，**新部署应显式配置**；
+- **启动期 fail-closed 校验**（`pkg/config.Config.ValidateConsoles`，`appassembly.New` 调用）：
+  `redirectURIs` 非空；每条回调与入口都必须是 https（dev 允许 http）；每条回调必须与入口**同源**；
+  至少一条回调以 `/auth/callback` 结尾（该 path 由 `/config.json` 的 `callbackPath` 固定下发）。
+  任一不满足直接拒绝启动——配错的表现是"控制台登不进"，越早失败越好；
 - **地址一律写完整 URL**，不做 origin 派生——配置写什么就写什么；
 - **留空回落内置默认值**（本地开发端口 4001/4002 的那组），与内置缺省值一致，因此本地开发无需配置；
 - 三个字段的判定分三种：字段缺失（`nil`）→ 回落默认；显式配置（含空数组）→ 原样保留；元素为空串 → 回落默认（避免写入无效回调地址）；

@@ -227,3 +227,39 @@ func TestConfigJSON_ClientIdByConsoleOrigin(t *testing.T) {
 		t.Errorf("无来源 clientId = %q, want 回退 %q", got, model.SeedBuiltinClientPlatformAdminWeb)
 	}
 }
+
+// TestConfigJSON_ExposesConsoles 验证 /config.json 下发两个内置控制台的**浏览器入口**。
+//
+// 回归背景（2026-12-02）：入口曾被从 postLogoutRedirectURIs[0] 反推得到 `<origin>/login`，
+// 那个地址单独打开缺 authRequestID 是死路；现在唯一来源是 oidc.consoles.*.initiateLoginURI，
+// 未显式配置时才用 redirectURIs[0] 的 origin 兜底（不含 /login）。
+func TestConfigJSON_ExposesConsoles(t *testing.T) {
+	raw := &pkconfig.Config{OIDC: pkconfig.OIDC{
+		Issuer: "https://iam.example.com/oidc",
+		Consoles: pkconfig.ConsolesDeployConfig{
+			PlatformAdminWeb: pkconfig.ConsoleDeployConfig{
+				InitiateLoginURI:       "https://iam-platform.example.com",
+				RedirectURIs:           []string{"https://iam-platform.example.com/auth/callback"},
+				PostLogoutRedirectURIs: []string{"https://iam-platform.example.com/login"},
+			},
+			TenantAdminWeb: pkconfig.ConsoleDeployConfig{
+				// 故意不配 initiateLoginURI：验证 origin 兜底（而不是 /login）
+				RedirectURIs:           []string{"https://iam-tenant.example.com/auth/callback"},
+				PostLogoutRedirectURIs: []string{"https://iam-tenant.example.com/login"},
+			},
+		},
+	}}
+	e := mountConfigOnly(t, raw, "")
+	out := getConfigJSON(t, e, "https://iam.example.com/config.json")
+
+	consoles, ok := out["consoles"].(map[string]any)
+	if !ok {
+		t.Fatalf("consoles missing from /config.json: %v", out)
+	}
+	if got := consoles["platformAdminWeb"]; got != "https://iam-platform.example.com" {
+		t.Errorf("platformAdminWeb = %v, want 显式 initiateLoginURI", got)
+	}
+	if got := consoles["tenantAdminWeb"]; got != "https://iam-tenant.example.com" {
+		t.Errorf("tenantAdminWeb = %v, want 回调 origin 兜底（不含 /login）", got)
+	}
+}

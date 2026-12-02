@@ -54,7 +54,18 @@ func (a *App) MountConfig(engine *gin.Engine, basePath string) error {
 			enabledDomains = append(enabledDomains, string(d))
 		}
 
+		// consoles：两个内置控制台的**浏览器入口**（RFC 7591 initiate_login_uri）。
+		// 登录页在缺少 authRequestID 时据此自动跳转（见 packages/login 的 LoginPage），
+		// 初始化页也展示同一份地址——唯一来源是 oidc.consoles.*.initiateLoginURI，
+		// 不再从回调白名单反推（反推出来的是 <origin>/login，单独打开是死路）。
+		consoles := gin.H{"platformAdminWeb": "", "tenantAdminWeb": ""}
+		if a.cfg.Raw != nil {
+			consoles["platformAdminWeb"] = a.cfg.Raw.OIDC.Consoles.PlatformAdminWeb.EffectiveInitiateLoginURI()
+			consoles["tenantAdminWeb"] = a.cfg.Raw.OIDC.Consoles.TenantAdminWeb.EffectiveInitiateLoginURI()
+		}
+
 		c.JSON(http.StatusOK, gin.H{
+			"consoles":     consoles,
 			"issuer":       issuer,
 			"apiBase":      joinPath(basePath, "/v1"),
 			"oidcBase":     joinPath(basePath, "/oidc"),

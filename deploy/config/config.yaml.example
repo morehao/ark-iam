@@ -122,11 +122,15 @@ oidc:
   # 所以要改只能在初始化前定好；初始化后再改须到「OAuth 客户端」页手工改 redirect_uris。
   consoles:
     platformAdminWeb:
+      # 浏览器入口（RFC 7591 initiate_login_uri）：运维/初始化页给出的"从哪登录"就是这个地址。
+      # 打开即由 SPA 发起授权；省略时会按 redirectURIs[0] 的 origin 兜底（启动期不报错但不推荐）。
+      initiateLoginURI: "https://iam-platform.nohowlab.top"
       redirectURIs:
         - "https://iam-platform.nohowlab.top/auth/callback"
       postLogoutRedirectURIs:
         - "https://iam-platform.nohowlab.top/login"
     tenantAdminWeb:
+      initiateLoginURI: "https://iam-tenant.nohowlab.top"
       redirectURIs:
         - "https://iam-tenant.nohowlab.top/auth/callback"
       postLogoutRedirectURIs:
