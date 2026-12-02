@@ -817,11 +817,15 @@ WHERE NOT EXISTS (SELECT 1 FROM iam_console_binding b
    ```
    改完 `nginx -t && systemctl reload nginx`。
 
-3. **`tenant_console` 的 redirect_uris 要含前端实际回调路径 `/auth/callback`**：`activate` 默认写的是
-   `/admin/callback`，而租户台 SPA 实际用 `/auth/callback`。启用 D 租户后核对并补齐：
+3. **`tenant_console` 的 redirect_uris 要含前端实际回调路径 `/auth/callback`、post_logout_redirect_uris 要含 `/{域}/login`**：
+   新版 `activate` 已同时写入 `/auth/callback` + `/admin/callback` 与登出回跳 `/login`；**存量 D 租户**（早期
+   activate 只写了 `/admin/callback`、登出白名单为空）需核对补齐，否则登录报 `redirect_uri is missing`、
+   登出报 `post_logout_redirect_uri invalid`：
    ```sql
    UPDATE iam_application_client
-   SET redirect_uris='["https://<该域>/auth/callback","https://<该域>/admin/callback"]'::json, updated_at=now()
+   SET redirect_uris='["https://<该域>/auth/callback","https://<该域>/admin/callback"]'::json,
+       post_logout_redirect_uris='["https://<该域>/login"]'::json,
+       updated_at=now()
    WHERE code='tenant_console' AND issuer='https://<该域>/oidc' AND deleted_at IS NULL;
    ```
 
