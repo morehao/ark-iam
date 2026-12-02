@@ -325,11 +325,18 @@ docker compose up -d gateway          # 重建容器，环境里不再有令牌
 
 **升级后端**：
 
+> ⚠️ **不要在 4 G 内存的机器上跑 `docker compose build`**。7 个 Go 模块全量编译会把宿主内存打满，
+> 连 sshd 一起拖死（2026-12-02 实际发生过一次，只能从控制台强制重启）。改用「本地交叉编译 + 传镜像」，
+> 命令见 [tencent-cloud.md](tencent-cloud.md) 附 B1。
+
 ```bash
-# 本地：rsync 新源码 → 服务器
+# 🖥 本地：交叉编译 → 打最小镜像 → save | ssh load（见附 B1），约 30 秒
+docker save ark-iam-gateway:2026-12-15 | gzip -1 | ssh root@<IP> 'gunzip | docker load'
+
+# ☁ 服务器：切 tag 重建（不再 build）
 cd /opt/ark-iam/deploy
-sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG=2026-12-01/' .env   # 打上版本号，便于回滚
-docker compose build gateway && docker compose up -d gateway
+sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG=2026-12-15/' .env
+docker compose up -d gateway
 ```
 
 **回滚**：旧镜像还在本地，`IMAGE_TAG=<旧版本> docker compose up -d gateway`。

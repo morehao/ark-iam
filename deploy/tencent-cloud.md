@@ -635,3 +635,122 @@ cd /opt/ark-iam/deploy
 docker compose up -d gateway          # 只起 gateway（bundled 模式下会连带 postgres/redis）
 docker compose ps                     # 不应看到 nginx 服务
 ```
+
+---
+
+## 附 B：本次部署实录与踩坑（2026-12-02）
+
+### B1. 构建改成「本地交叉编译 + docker load」，服务器不参与编译
+
+**事故**：在 4 GiB 的 CVM 上直接 `docker compose build gateway`（7 个 Go 模块全量编译），
+内存被 swap 打满，整机 I/O 阻塞——不只是我们的服务，宿主 nginx、原有的两个站、甚至 sshd 全部失去响应，
+只能从腾讯云控制台强制重启。**现象特征**：`ping` 通、TCP 能握手（内核队列应答），但所有应用层超时。
+
+之后改成在本地构建、服务器只 `docker load`，全程 23 秒编译 + 几十 MB 传输：
+
+```bash
+# 🖥 本地（仓库根，Mac arm64 上交叉编译 amd64）
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /tmp/arkiam-gateway ./apps/gateway/cmd
+
+# 最小运行镜像（不 COPY 仓库里的 dev config / dev 私钥）
+mkdir -p /tmp/gwimg && cp /tmp/arkiam-gateway /tmp/gwimg/gateway
+cat > /tmp/gwimg/Dockerfile <<'EOF'
+FROM alpine:3.22
+RUN apk add --no-cache tzdata ca-certificates
+COPY gateway /app/gateway
+WORKDIR /app
+EXPOSE 8100
+ENTRYPOINT ["/app/gateway"]
+EOF
+
+# 注意：buildx 会往 ~/.docker/buildx 写活动文件，若被沙箱/权限挡住，改用 DOCKER_CONFIG 指到可写目录
+cd /tmp/gwimg && DOCKER_CONFIG=<可写目录> docker build --platform linux/amd64 -t ark-iam-gateway:<IMAGE_TAG> .
+
+docker save ark-iam-gateway:<IMAGE_TAG> | gzip -1 | ssh root@<IP> 'gunzip | docker load'
+```
+
+服务器侧 `docker compose up -d gateway` 会直接用这个镜像（compose 里有 `build:` 段，但只要镜像存在就不会重建）。
+
+> 附带修掉的真 bug：仓库 4 个 Dockerfile 原本是 `golang:1.26-alpine`，而 `go.work` 与 8 个模块都要求
+> `go 1.27.0`，**任何 `docker build` 都会在 `go work sync` 阶段失败**（`go.work requires go >= 1.27.0`）。
+> 已统一改为 `golang:1.27-alpine`。
+
+### B2. 前端产物上传必须带尾随斜杠
+
+```bash
+rsync -az --delete apps/login-web/dist/  <host>:/opt/ark-iam/web/login/   # ✅ 内容是根
+rsync -az --delete apps/login-web/dist   <host>:/opt/ark-iam/web/login/   # ❌ 变成 web/login/dist/
+```
+
+漏掉斜杠的后果不是"少一个文件"，而是 nginx 的 root 下多套一层 `dist/`，表现为
+`/login` → 404（找不到 index.html）、`/` → 403（`directory index ... is forbidden`）。
+看 `nginx -t` 和 `nginx -T` 都正常，只有 `error.log` 里的 `open() ".../index.html" failed` 能定位。
+
+### B3. 初始化完成后的入口是「控制台」，不是 `/login`
+
+`/login` 只是 OP 登录 UI，必须由 OIDC 授权请求带着 `authRequestID` 进来：
+
+```
+https://iam-platform.nohowlab.top
+  → /oidc/authorize?client_id=platform_admin_web&...
+  → 302 /oidc/sso-login?authRequestID=ar-xxx
+  → 302 /login?authRequestID=ar-xxx        ← 只有这个 URL 能正常渲染表单
+  → 登录成功 → /auth/callback
+```
+
+手动打开 `/login` 会看到「缺少认证请求 ID / 认证请求无效」两条红框，属**预期**（不是部署问题）。
+`authRequestID` 是一次性的，刷新同一个 `/login?authRequestID=...` 也可能报"请求无效"。
+
+初始化完成后的收口状态（应如此）：
+
+```bash
+curl -s https://iam.nohowlab.top/install/status
+# {"initialized":true,"tokenRequired":false,"schemaReady":true,...}
+
+curl -s -X POST https://iam.nohowlab.top/install/initialize   # 公网
+# nginx: 403（allow 127.0.0.1 / deny all）；本机: {"code":107002}（令牌已清）
+```
+
+### B4. 磁盘去哪了：Docker 29 用 containerd 存镜像
+
+`docker system df` 报镜像 9 GB，但 `/var/lib/docker` 只有 42 MB——**镜像在 `/var/lib/containerd`**
+（Docker 29 默认 containerd 镜像存储，`docker info` 的 driver 显示 `overlayfs`）。排查磁盘别只看 `/var/lib/docker`。
+
+这台机器 40 GB 盘的实际构成（清理前 32 G 占用）：
+
+| 位置 | 大小 | 性质 |
+|---|---|---|
+| `/root/.npm` | 6.9 G | npm 缓存，可再生 |
+| `/var/lib/containerd` | 9.5 G | 镜像 + buildkit 构建缓存 |
+| `/usr` | 4.6 G | 系统 |
+| `/root/.cache`（uv/playwright）、`.local`、`.rustup`、`.vscode-server` | 1.8 G + 1.7 G + 1.4 G + 819 M | 各语言工具链与远端 IDE |
+| `/var/log/journal` | 4.0 G | systemd 日志 |
+
+一次性清理（约 13 G，全部可再生）：
+
+```bash
+docker builder prune -af          # 构建缓存
+npm cache clean --force           # npm 缓存
+journalctl --vacuum-size=100M     # 系统日志
+apt-get clean
+```
+
+### B5. 运维快查
+
+```bash
+cd /opt/ark-iam/deploy
+
+docker compose ps                                   # 三个容器状态（gateway 应 healthy）
+docker compose logs -f --tail=100 gateway           # 应用日志
+curl -s http://127.0.0.1:8100/oidc/healthz          # 进程存活
+curl -s https://iam.nohowlab.top/install/status     # 初始化状态
+
+docker compose restart gateway                      # 只重启应用
+docker compose up -d gateway                        # 配置/镜像变更后重建
+
+nginx -t && systemctl reload nginx                  # 改了 /etc/nginx/sites-available/iam.conf 后
+ls -l /opt/ark-iam/certs/                           # 证书文件时间戳（acme.sh 续期后应更新）
+
+# 升级：本地构建新镜像 → IMAGE_TAG 改版本 → 服务器 load → up -d
+# 回滚：IMAGE_TAG=<旧版本> docker compose up -d gateway
+```
