@@ -55,8 +55,10 @@ type InstallationInitializeResp struct {
 	// Report 本次真实写入的明细（L1 只创建，故 action 恒为 created）。
 	Report        InstallationReport `json:"report"`
 	AdminUsername string             `json:"adminUsername"`
-	// LoginURL 由 oidc.frontendLoginURL 派生，便于页面直接给出下一步入口。
-	LoginURL string               `json:"loginURL"`
+	// Consoles 两个控制台的浏览器入口（initiateLoginURI）：完成页"下一步"按钮的来源。
+	//
+	// 曾经另有一个 loginURL 字段（= oidc.frontendLoginURL），但它指向 `/login`——那个地址
+	// 单独打开缺 authRequestID，是死路（2026-12-02 线上踩到）。入口只保留一份数据来源。
 	Consoles InstallationConsoles `json:"consoles"`
 }
 

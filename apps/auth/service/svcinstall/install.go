@@ -108,7 +108,6 @@ func (svc *installSvc) Initialize(ctx context.Context, req *dtoinstall.Installat
 	return &dtoinstall.InstallationInitializeResp{
 		Report:        dtoinstall.InstallationReport{TenantID: rep.TenantID, Changes: changes},
 		AdminUsername: req.AdminUsername,
-		LoginURL:      config.Conf.OIDC.FrontendLoginURL,
 		Consoles:      consolesFromConfigForStatus(),
 	}, nil
 }

@@ -22,7 +22,6 @@ import {
   INSTALL_VIEW_TEXT,
   consoleEntries,
   resolveInstallView,
-  resolveLoginURL,
   type InstallView,
 } from '../install/status'
 import {
@@ -469,9 +468,11 @@ export function CompletionScreen({ result, consoles }: { result: InstallInitiali
         管理员账号：<strong>{result.adminUsername || '-'}</strong>
       </p>
       <InstallReport result={result} />
-      <a className="login-btn install-link-btn" href={resolveLoginURL(result.loginURL)}>
-        前往登录
-      </a>
+      {consoleEntry(consoles) ? (
+        <a className="login-btn install-link-btn" href={consoleEntry(consoles)}>
+          前往管理控制台
+        </a>
+      ) : null}
       <ConsoleLinks consoles={consoles} />
     </div>
   )
@@ -507,6 +508,16 @@ function InstallReport({ result }: { result: InstallInitializeResp }) {
       </details>
     </div>
   )
+}
+
+/**
+ * 完成页"下一步"按钮的地址：控制台浏览器入口（initiateLoginURI），优先平台台。
+ *
+ * 为什么不是 loginURL：`/login` 只有被 OIDC 授权请求带着 authRequestID 打开才有意义，
+ * 直接跳过去是死路（2026-12-02 线上踩到）。控制台根地址打开后由 SPA 自己发起授权。
+ */
+export function consoleEntry(consoles?: InstallConsoles): string {
+  return (consoles?.platformAdminWeb || consoles?.tenantAdminWeb || '').trim()
 }
 
 function ConsoleLinks({ consoles }: { consoles?: InstallConsoles }) {

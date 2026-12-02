@@ -1,10 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
-  FALLBACK_LOGIN_URL,
   INSTALL_VIEW_TEXT,
   consoleEntries,
   resolveInstallView,
-  resolveLoginURL,
   shouldRedirectToInstall,
 } from './status'
 import type { InstallStatus } from '@ark-iam/install'
@@ -65,17 +63,5 @@ describe('consoleEntries：控制台入口', () => {
     expect(consoleEntries({})).toEqual([])
     expect(consoleEntries(undefined)).toEqual([])
     expect(consoleEntries({ tenantAdminWeb: 'http://b' })).toHaveLength(1)
-  })
-})
-
-describe('resolveLoginURL', () => {
-  it('优先用后端回显的 loginURL', () => {
-    expect(resolveLoginURL('http://localhost:4001/login')).toBe('http://localhost:4001/login')
-  })
-
-  it('缺失或空白时回退本页登录路由', () => {
-    expect(resolveLoginURL(undefined)).toBe(FALLBACK_LOGIN_URL)
-    expect(resolveLoginURL('  ')).toBe(FALLBACK_LOGIN_URL)
-    expect(FALLBACK_LOGIN_URL).toBe('/login')
   })
 })

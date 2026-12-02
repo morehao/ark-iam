@@ -35,6 +35,16 @@ export interface RuntimeConfig {
   clientId?: string
   /** 已挂载的业务域白名单（G4）：后端按实际挂载的域下发，供前端裁剪菜单/路由入口。 */
   enabledDomains?: string[]
+  /**
+   * 两个内置控制台的**浏览器入口**（后端 oidc.consoles.*.initiateLoginURI）。
+   *
+   * 登录页在缺 authRequestID 时据此自动跳转——`/login` 只有被授权请求带着 authRequestID
+   * 打开才有意义，直接访问是死路。不要用回调地址/登出地址推导入口（历史 bug 的根源）。
+   */
+  consoles?: {
+    platformAdminWeb?: string
+    tenantAdminWeb?: string
+  }
 }
 
 /**

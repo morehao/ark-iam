@@ -1,4 +1,3 @@
-import { appPath } from '@ark-iam/login'
 import type { InstallConsoles, InstallStatus } from '@ark-iam/install'
 import { INSTALL_MESSAGES } from './messages'
 
@@ -35,7 +34,12 @@ export interface InstallConsoleEntry {
   url: string
 }
 
-/** 控制台入口（地址由后端 status.consoles 回显；缺失则不下发入口，不臆造地址）。 */
+/**
+ * 控制台入口（地址由后端 status/initialize 的 consoles 回显；缺失则不下发入口，不臆造地址）。
+ *
+ * 注意这里的地址是控制台的**浏览器入口**（initiateLoginURI，打开即发起授权），
+ * 不是 `/login`——后者单独打开缺 authRequestID，是死路。
+ */
 export function consoleEntries(consoles?: InstallConsoles): InstallConsoleEntry[] {
   const entries: InstallConsoleEntry[] = []
   if (consoles?.platformAdminWeb) {
@@ -45,21 +49,4 @@ export function consoleEntries(consoles?: InstallConsoles): InstallConsoleEntry[
     entries.push({ key: 'tenantAdminWeb', label: '租户管理后台', url: consoles.tenantAdminWeb })
   }
   return entries
-}
-
-/** 成功后的登录入口：优先后端回显的 loginURL，缺失时回退到本页登录路由。 */
-export const FALLBACK_LOGIN_URL = '/login'
-
-/**
- * 解析安装成功后的登录入口。
- *
- * - 后端回显的 loginURL 若是**绝对地址**（含 scheme，如 http://host/iam/login）原样使用；
- * - 若是**逻辑路径**（如 /login）或缺失（回退 /login），按当前挂载 basePath 前缀化
- *   （`/iam/login`），与运行时的内嵌前缀保持一致。
- */
-export function resolveLoginURL(loginURL?: string): string {
-  const v = (loginURL ?? '').trim()
-  if (!v) return appPath(FALLBACK_LOGIN_URL)
-  if (/^https?:\/\//.test(v)) return v
-  return appPath(v)
 }
