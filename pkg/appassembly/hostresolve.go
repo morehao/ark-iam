@@ -68,6 +68,7 @@ func (a *App) resolveHost(ctx context.Context, host, rawPathAndQuery string) (*r
 				return nil, true, http.StatusServiceUnavailable
 			}
 			if epoch == cached.Epoch {
+				a.Metrics().CacheHit.Add(1)
 				if cached.RedirectTo != "" {
 					return &resolveResult{Host: host, RedirectTo: cached.RedirectTo}, true, http.StatusFound
 				}
@@ -289,14 +290,17 @@ func (a *App) HostResolveMiddleware() gin.HandlerFunc {
 			if code == http.StatusFound && res != nil && res.RedirectTo != "" {
 				// alias：仅 GET/HEAD 允许 302；其他方法 405。
 				if c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead {
+					a.Metrics().Alias302.Add(1)
 					c.Redirect(http.StatusFound, res.RedirectTo)
 					c.Abort()
 					return
 				}
+				a.Metrics().NotFound.Add(1)
 				c.Status(http.StatusMethodNotAllowed)
 				c.Abort()
 				return
 			}
+			a.countStatus(code)
 			c.Status(code)
 			c.Abort()
 			return
@@ -307,11 +311,13 @@ func (a *App) HostResolveMiddleware() gin.HandlerFunc {
 		// 等在 D Host 上明确允许，而任何新增/未知路径对 D Host 默认 404（避免「新路径默认对 D 开放」）。
 		if res.Kind == model.ConsoleBindingKindTenant {
 			if !isDHostAllowedPath(path) {
+				a.Metrics().NotFound.Add(1)
 				c.Status(http.StatusNotFound)
 				c.Abort()
 				return
 			}
 		} else if isPlatformOnlyPath(path) && res.Kind != model.ConsoleBindingKindPlatform && res.Kind != model.ConsoleBindingKindCentral {
+			a.Metrics().NotFound.Add(1)
 			c.Status(http.StatusNotFound)
 			c.Abort()
 			return
@@ -406,3 +412,16 @@ func (a *App) masterEpoch(ctx context.Context, tenantID string) (int64, error) {
 }
 
 var errNoDB = errors.New("appassembly: db getter returned nil")
+
+// countStatus 按 resolveHost 返回的状态码累加对应可观测计数（v3 §8.1）。
+func (a *App) countStatus(code int) {
+	m := a.Metrics()
+	switch code {
+	case http.StatusServiceUnavailable:
+		m.Unavail.Add(1)
+	case http.StatusNotFound:
+		m.NotFound.Add(1)
+	case http.StatusFound:
+		m.Alias302.Add(1)
+	}
+}

@@ -57,6 +57,8 @@ type App struct {
 	// routeCache 是 Host 路由决策缓存（可选；nil=不缓存、每请求直查 DB，行为等价且始终正确）。
 	// 非 nil 时命中仍与主库权威 domain_epoch 比对（v3 §5.2）。
 	routeCache RouteCache
+	// metrics 是 Host 解析计数器（v3 §8.1；懒初始化，nil-safe）。
+	metrics *HostResolveMetrics
 }
 
 // New 构造门面实例：校验配置并按需建立 DB/Redis 连接。
@@ -254,6 +256,7 @@ func tenantKeysFor(keep map[Domain]bool) []string {
 		DomainInvite:      "invite",
 		DomainAPIKey:      "api-key",
 		DomainApplication: "application",
+		DomainDomain:      "tenant-domain",
 	}
 	return keysOf(keep, domainKey)
 }
