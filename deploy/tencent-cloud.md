@@ -631,17 +631,23 @@ curl https://get.acme.sh | sh -s email=<你的邮箱>
 两者的取舍：HTTP-01 的证书名字固定在签发那一刻（新增子域要重签）；泛域名证书能覆盖任意新增子域，
 但要 DNSPod Token 且走 DNS-01。当前 5 个名字固定，前者更简单。
 
-### A3. 起服务时只起 gateway
+### A3. 起服务：nginx 已拆成独立叠加文件，`up -d` 不会抢 80/443
 
-compose 文件里仍带 `nginx` 服务（给专用服务器用），本机**不要** `docker compose up -d` 全量启动：
+nginx 服务从 base 文件移到了 `docker-compose.nginx.yml`（只有 80/443 空闲的专用服务器才加载），
+因此宿主 nginx 形态下 `docker compose up -d` 是安全的：
 
 ```bash
 cd /opt/ark-iam/deploy
-docker compose up -d gateway          # 只起 gateway（bundled 模式下会连带 postgres/redis）
-docker compose ps                     # 不应看到 nginx 服务
+docker compose config --services      # 期望：gateway / postgres / redis（不含 nginx）
+docker compose up -d
+docker compose ps
 ```
 
----
+`.env` 里对应的组合（本机现状）：
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.bundled.yml
+```
 
 ## 附 B：本次部署实录与踩坑（2026-12-02）
 

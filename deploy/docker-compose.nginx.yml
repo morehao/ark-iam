@@ -1,0 +1,33 @@
+# Ark IAM 部署——叠加文件：compose 自带 nginx
+#
+# 仅在「80/443 空闲、由 compose 托管 nginx」的专用服务器上使用（README §0 形态 A）：
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.nginx.yml           # 外部数据层
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.nginx.yml:docker-compose.bundled.yml  # 自带数据层
+#
+# 80/443 已被宿主机 nginx 占用时（本机现状，形态 B）**不要**加载本文件：
+# 容器会因端口冲突创建失败（`address already in use`），虽然不影响宿主站点，但会污染部署状态。
+#
+# 站点配置：nginx/iam.conf（容器内路径 /srv/*、include /etc/nginx/proxy.inc）；
+# 宿主机形态请改用 nginx/iam-host.conf（root 指 /opt/ark-iam/web/*）。
+
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      gateway:
+        condition: service_started
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/iam.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/proxy.inc:/etc/nginx/proxy.inc:ro
+      - ${CERT_DIR:-/opt/ark-iam/certs}:/etc/nginx/certs:ro
+      - ${WEB_ROOT:-/opt/ark-iam/web}/login:/srv/login:ro
+      - ${WEB_ROOT:-/opt/ark-iam/web}/console:/srv/console:ro
+      - ${WEB_ROOT:-/opt/ark-iam/web}/tenant:/srv/tenant:ro
+    networks: [iam]
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }

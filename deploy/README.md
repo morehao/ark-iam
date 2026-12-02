@@ -29,10 +29,18 @@ gateway:8100 ──> PostgreSQL / Redis     （已有实例，或 compose 自带
 
 **反代有两种落地形态，先确认 80/443 归谁**：
 
-| 形态 | nginx 位置 | 配置来源 | 适用 |
-|---|---|---|---|
-| **A. compose 自带 nginx** | compose 的 `nginx` 服务 | `nginx/iam.conf`（容器内路径 `/srv/*`） | 专用服务器，80/443 空闲 |
-| **B. 复用宿主机 nginx** | 宿主机的 `/etc/nginx` | `nginx/iam-host.conf`（root 指 `/opt/ark-iam/web/*`） | 80/443 已被别的站点占用（**本机现状**） |
+| 形态 | nginx 位置 | 配置来源 | compose 组合 | 适用 |
+|---|---|---|---|---|
+| **A. compose 自带 nginx** | compose 的 `nginx` 服务 | `nginx/iam.conf`（容器内 `/srv/*`） | base + `nginx.yml` | 专用服务器，80/443 空闲 |
+| **B. 复用宿主机 nginx** | 宿主机的 `/etc/nginx` | `nginx/iam-host.conf`（root 指 `/opt/ark-iam/web/*`） | 仅 base | 80/443 已被别的站点占用（**本机现状**） |
+
+三个文件按需叠加，`COMPOSE_FILE` 决定启动哪些服务：
+
+```
+docker-compose.yml         # gateway（必选）
+docker-compose.bundled.yml # 可选：postgres + redis
+docker-compose.nginx.yml   # 可选：nginx（80/443 必须空闲，否则端口冲突）
+```
 
 形态 B 的安装、证书与启动差异见 [tencent-cloud.md](tencent-cloud.md) 附 A1–A3。
 

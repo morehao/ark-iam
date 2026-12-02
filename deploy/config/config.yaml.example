@@ -37,6 +37,12 @@ log:
       - type: console
       - type: file
         dir: /var/log/ark-iam
+        # 轮转：lumberjack 按 100MB 切片，只保留 5 份、30 天，压缩
+        # （不配 max_backups/max_age 时只切不删，磁盘会慢性增长）
+        max_size: 100
+        max_backups: 5
+        max_age: 30
+        compress: true
     enable_otel_trace: false
     extra_keys:
       - requestID
@@ -49,6 +55,12 @@ log:
       - type: console
       - type: file
         dir: /var/log/ark-iam
+        # 轮转：lumberjack 按 100MB 切片，只保留 5 份、30 天，压缩
+        # （不配 max_backups/max_age 时只切不删，磁盘会慢性增长）
+        max_size: 100
+        max_backups: 5
+        max_age: 30
+        compress: true
     enable_otel_trace: false
     extra_keys:
       - requestID
@@ -61,6 +73,12 @@ log:
       - type: console
       - type: file
         dir: /var/log/ark-iam
+        # 轮转：lumberjack 按 100MB 切片，只保留 5 份、30 天，压缩
+        # （不配 max_backups/max_age 时只切不删，磁盘会慢性增长）
+        max_size: 100
+        max_backups: 5
+        max_age: 30
+        compress: true
     enable_otel_trace: false
     extra_keys:
       - requestID

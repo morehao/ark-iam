@@ -21,6 +21,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (bundled 模式必填)}
       TZ: Asia/Shanghai
       PGTZ: Asia/Shanghai
+    mem_limit: 1g
+    memswap_limit: 1g
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -37,7 +39,11 @@ services:
     image: redis:7-alpine
     restart: unless-stopped
     # AOF 打开：SSO 会话 / 授权码 / SLO 队列都在这里，重启不能丢
-    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (bundled 模式必填)}", "--appendonly", "yes"]
+    # 内存上限 + noeviction：宁可写入报错，也不能静默 LRU 淘汰 —— 这里存的是 SSO 会话
+    # 与授权码，静默淘汰的表现是"用户随机被登出"，比写入失败难查得多。
+    mem_limit: 256m
+    memswap_limit: 256m
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (bundled 模式必填)}", "--appendonly", "yes", "--maxmemory", "200mb", "--maxmemory-policy", "noeviction"]
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (bundled 模式必填)}
       TZ: Asia/Shanghai
