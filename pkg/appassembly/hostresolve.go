@@ -58,6 +58,29 @@ func (a *App) resolveHost(ctx context.Context, host, rawPathAndQuery string) (*r
 	host = normalizeHost(host)
 	cfg := a.cfg
 
+	// 路由缓存快路径（v3 §5.2 B7）：命中缓存后**直读主库权威 domain_epoch** 比对，
+	// 相等才可用；取不到 epoch → 503（不用缓存旧 epoch、不反推）。缓存仅存决策、不存权威 epoch。
+	if a.routeCache != nil {
+		if cached, hit := a.routeCache.Get(host); hit {
+			epoch, eerr := a.masterEpoch(ctx, cached.TenantID)
+			if eerr != nil {
+				glog.Errorf(ctx, "[appassembly.resolveHost] cache-hit epoch read fail, host:%s, err:%v", host, eerr)
+				return nil, true, http.StatusServiceUnavailable
+			}
+			if epoch == cached.Epoch {
+				if cached.RedirectTo != "" {
+					return &resolveResult{Host: host, RedirectTo: cached.RedirectTo}, true, http.StatusFound
+				}
+				return &resolveResult{
+					Host: host, TenantID: cached.TenantID, Issuer: cached.Issuer, Audience: cached.Audience,
+					ClientID: cached.ClientID, BindingID: cached.BindingID, Kind: cached.Kind,
+				}, false, 0
+			}
+			// 代次不符 = 旧决策，删掉走 DB 重新解析。
+			a.routeCache.Delete(host)
+		}
+	}
+
 	// 1) binding 命中（跨租户读）。
 	bindings, err := dao.NewConsoleBindingDao(dao.WithDBGetter(a.dbGetter)).GetByHost(ctx, host)
 	if err != nil {
@@ -87,6 +110,15 @@ func (a *App) resolveHost(ctx context.Context, host, rawPathAndQuery string) (*r
 			if cfg.HostBindingKillSwitch {
 				glog.Warnf(ctx, "[appassembly.resolveHost] D kill-switch engaged, host:%s", host)
 				return nil, true, http.StatusServiceUnavailable
+			}
+		}
+		// 命中且拓扑允许：写缓存决策（带产出时主库 epoch），返回。
+		if a.routeCache != nil {
+			if epoch, e := a.masterEpoch(ctx, b.TenantID); e == nil {
+				a.routeCache.Set(host, routeDecision{
+					TenantID: b.TenantID, Issuer: b.Issuer, Audience: b.Audience,
+					ClientID: b.ClientID, BindingID: b.ID, Kind: b.Kind, Epoch: epoch,
+				})
 			}
 		}
 		return &resolveResult{
@@ -350,3 +382,27 @@ var _ = gorm.ErrRecordNotFound
 func (a *App) MountHostResolver(engine *gin.Engine) {
 	engine.Use(a.HostResolveMiddleware())
 }
+
+// SetRouteCache 注入 Host 路由缓存（可选）。nil 表示不缓存、每请求直查 DB。
+func (a *App) SetRouteCache(c RouteCache) { a.routeCache = c }
+
+// masterEpoch 直读主库权威 iam_tenant.domain_epoch（跨租户；不读缓存、不反推）。
+// 供路由缓存命中后的代次比对（v3 §5.2）。取不到返回错误（调用方据此 503）。
+func (a *App) masterEpoch(ctx context.Context, tenantID string) (int64, error) {
+	db := a.dbGetter(ctx)
+	if db == nil {
+		return 0, errNoDB
+	}
+	var epoch int64
+	err := db.WithContext(dbclient.CrossTenantContext(ctx)).
+		Model(&model.TenantEntity{}).
+		Select("domain_epoch").
+		Where("id = ? AND deleted_at IS NULL", tenantID).
+		Scan(&epoch).Error
+	if err != nil {
+		return 0, err
+	}
+	return epoch, nil
+}
+
+var errNoDB = errors.New("appassembly: db getter returned nil")

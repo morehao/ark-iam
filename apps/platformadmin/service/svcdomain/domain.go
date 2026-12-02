@@ -12,6 +12,7 @@ import (
 	"github.com/morehao/ark-iam/pkg/core/domainauto"
 	"github.com/morehao/ark-iam/pkg/core/tenantdomain"
 	"github.com/morehao/ark-iam/pkg/dao"
+	"github.com/morehao/ark-iam/pkg/hostroutecache"
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/model"
 	"github.com/morehao/golib/dbaccess/gormdao"
@@ -138,12 +139,13 @@ func isDomainSentinel(err error) bool {
 	return false
 }
 
-// invalidateHosts 提交后使 host 路由缓存失效；运行时无 host 缓存（每请求直查 DB），因此当前为空实现。
+// invalidateHosts 提交后使 host 路由缓存失效（v3 §5.2）。
+// 生效点由主库权威 domain_epoch 保证：写动作已与 epoch 同事务 +1，读侧按 epoch 拒旧决策，
+// 因此本失效只是「尽快让缓存失效」的加速，通知失败不改生效点。钩子由组合根注入。
 func invalidateHosts(ctx context.Context, hosts []string) {
-	// W2 host 缓存落地后在此注入 dbclient.RedisCli.Del("domain_route:"+host)。
-	// 现在缓存未接入，无需操作；保留钩子避免后续遗漏（停签门禁读 DB，不依赖缓存）。
-	_ = ctx
-	_ = hosts
+	for _, h := range hosts {
+		hostroutecache.Invalidate(h)
+	}
 }
 
 // tenantFromCtx 取本请求作用域的租户（平台代租户操作时用 req.TenantID）。

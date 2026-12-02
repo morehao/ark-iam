@@ -15,6 +15,7 @@ import (
 	"github.com/morehao/ark-iam/contract"
 	"github.com/morehao/ark-iam/pkg/appassembly"
 	"github.com/morehao/ark-iam/pkg/dbclient"
+	"github.com/morehao/ark-iam/pkg/hostroutecache"
 	"github.com/morehao/ark-iam/pkg/middleware"
 	"github.com/morehao/ark-iam/pkg/seed"
 	"github.com/morehao/ark-iam/sdk/rp"
@@ -61,6 +62,13 @@ func Routers(engine *gin.Engine) (io.Closer, error) {
 	// D 域只能进对应 tenant-pin 专用实例（拓扑见 pkg/appassembly/hostresolve.go）。
 	// 必须在业务路由 Mount 之前注册。
 	application.MountHostResolver(engine)
+	// 路由缓存（v3 §5.2）：进程内决策缓存 + 主库权威 epoch 比对；写动作提交后经 hostroutecache
+	// 钩子失效。生产可换 Redis 实现（同一 RouteCache 接口）。
+	{
+		rc := appassembly.NewMemoryRouteCache()
+		application.SetRouteCache(rc)
+		hostroutecache.SetInvalidator(rc.Delete)
+	}
 	if err := application.Mount(engine.Group("")); err != nil {
 		_ = application.Close()
 		return nil, fmt.Errorf("[%s] Mount fail: %w", AppName, err)

@@ -54,6 +54,9 @@ type App struct {
 	// keySource 是 OP 公钥来源，供 platform/tenant 域鉴权中间件验签。
 	// 同进程（含 auth 域）由 auth 产出；独立进程由 cfg.KeySource/JWKSURL 远程解析。
 	keySource oidckit.KeySource
+	// routeCache 是 Host 路由决策缓存（可选；nil=不缓存、每请求直查 DB，行为等价且始终正确）。
+	// 非 nil 时命中仍与主库权威 domain_epoch 比对（v3 §5.2）。
+	routeCache RouteCache
 }
 
 // New 构造门面实例：校验配置并按需建立 DB/Redis 连接。
