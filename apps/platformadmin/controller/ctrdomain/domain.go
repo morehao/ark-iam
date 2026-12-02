@@ -23,6 +23,7 @@ type DomainCtr interface {
 	Enable(ctx *gin.Context)
 	Retire(ctx *gin.Context)
 	Release(ctx *gin.Context)
+	SwitchPrimaryDomain(ctx *gin.Context)
 }
 
 type domainCtr struct {
@@ -177,6 +178,29 @@ func (ctr *domainCtr) Activate(ctx *gin.Context) {
 	}
 	gincontext.Success(ctx, res)
 }
+
+// @Tags 域名管理
+// @Summary 原子切主域（S11）：把目标 primary 切成当前主域，旧域退出签发进入只读验签态
+// @accept application/json
+// @Produce application/json
+// @Param domainID path string true "目标主域ID"
+// @Success 200 {object} gincontext.DtoRender{data=dtodomain.DomainActionResp}
+// @Router /v1/platform/domains/{domainID}/switch-primary [post]
+func (ctr *domainCtr) SwitchPrimaryDomain(ctx *gin.Context) {
+	var req dtodomain.DomainSwitchPrimaryReq
+	req.Operator = identity.OperatorFromGin(ctx)
+	if err := ctx.ShouldBindUri(&req); err != nil {
+		gincontext.Fail(ctx, err)
+		return
+	}
+	res, err := ctr.domainSvc.SwitchPrimaryDomain(ctx.Request.Context(), &req)
+	if err != nil {
+		gincontext.Fail(ctx, err)
+		return
+	}
+	gincontext.Success(ctx, res)
+}
+
 
 // @Tags 域名管理
 // @Summary 停用 alias active→disabled

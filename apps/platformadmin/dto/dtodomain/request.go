@@ -58,6 +58,13 @@ type DomainActivateReq struct {
 	Operator objidentity.Operator
 }
 
+// DomainSwitchPrimaryReq 原子切主域（v3 §5.9 S11）：把目标 primary 域切成租户当前主域。
+// 目标须已 tls_ready 且有 5 分钟内当前代次就绪回执；不提供 demotePrimary。
+type DomainSwitchPrimaryReq struct {
+	DomainID string `json:"-" uri:"domainID" binding:"required"`
+	Operator objidentity.Operator
+}
+
 type DomainDisableReq struct {
 	DomainID string `json:"-" uri:"domainID" binding:"required"`
 	Operator objidentity.Operator

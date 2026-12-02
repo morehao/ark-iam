@@ -37,6 +37,8 @@ type DomainSvc interface {
 	Enable(ctx context.Context, req *dtodomain.DomainEnableReq) (*dtodomain.DomainActionResp, error)
 	Retire(ctx context.Context, req *dtodomain.DomainRetireReq) (*dtodomain.DomainActionResp, error)
 	Release(ctx context.Context, req *dtodomain.DomainReleaseReq) (*dtodomain.DomainActionResp, error)
+	// SwitchPrimaryDomain 原子切主域（v3 §5.9 S11）：把目标 primary 切成租户当前主域，旧域退出签发。
+	SwitchPrimaryDomain(ctx context.Context, req *dtodomain.DomainSwitchPrimaryReq) (*dtodomain.DomainActionResp, error)
 }
 
 type domainSvc struct {
@@ -91,6 +93,9 @@ func mapDomainErr(err error, fallback int) error {
 		return code.GetError(code.DomainHostOwnedByOtherError)
 	case err == tenantdomain.ErrHostFrozen:
 		return code.GetError(code.DomainHostFrozenError)
+	case err == tenantdomain.ErrSwitchTargetNotReady, err == tenantdomain.ErrSwitchNoCurrentPrimary,
+		errors.Is(err, tenantdomain.ErrReceiptRejected):
+		return code.GetError(code.DomainStatusInvalidError)
 	case errors.Is(err, tenantdomain.ErrReceiptRejected),
 		errors.Is(err, domainauto.ErrReceiptStale),
 		errors.Is(err, domainauto.ErrReceiptMismatch),
@@ -467,7 +472,32 @@ func (svc *domainSvc) Activate(ctx context.Context, req *dtodomain.DomainActivat
 	return actionResp(entity.ID)
 }
 
-// activateDedicatedConsole 在 primary activate 同事务内完成 D 控制台收尾：
+// SwitchPrimaryDomain 原子切主域（v3 §5.9 S11）：持租户写锁、同事务降旧升新+重指向 alias+
+// 切 issuer+binding+C3 归属+epoch（核心逻辑在 tenantdomain.SwitchPrimaryDomain）。
+// 提交后失效所有受影响 host 的缓存。**不提供 demotePrimary**。
+func (svc *domainSvc) SwitchPrimaryDomain(ctx context.Context, req *dtodomain.DomainSwitchPrimaryReq) (*dtodomain.DomainActionResp, error) {
+	scopeCtx, entity, err := svc.load(ctx, req.DomainID)
+	if err != nil {
+		return nil, err
+	}
+	var result *tenantdomain.SwitchResult
+	err = svc.runActionOnLoaded(ctx, scopeCtx, entity, req.Operator.UserID, func(tx *tenantdomain.Tx) ([]string, error) {
+		r, e := tx.SwitchPrimaryDomain(ctx, entity.ID)
+		if e != nil {
+			return nil, e
+		}
+		result = r
+		return r.AffectedHosts, nil
+	}, code.DomainUpdateError)
+	if err != nil {
+		return nil, err
+	}
+	glog.Infof(ctx, "[svcdomain.SwitchPrimaryDomain] switched tenant:%s old:%s(%s) -> new:%s(%s)",
+		entity.TenantID, result.OldPrimaryID, result.OldHost, result.NewPrimaryID, result.NewHost)
+	return actionResp(entity.ID)
+}
+
+
 //   - 创建 D console client（code=tenant_console，app=tenant_admin 内置应用，issuer=D issuer，
 //     tenant_id=D 租户；写作用域显式 ExplicitTenantContext(targetTenantID)——这是对
 //     “client.tenant_id==app.owner_tenant_id” 的显式例外，见 docs/design/system-design.md §5.9）；
