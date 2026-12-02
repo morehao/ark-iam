@@ -764,7 +764,7 @@ curl -s https://tenant-a.nohowlab.top/oidc/.well-known/openid-configuration | gr
 for p in /v1/platform/tenants /v1/rp/directory/x /install/status; do
   curl -s -o /dev/null -w "$p -> %{http_code}\n" https://tenant-a.nohowlab.top$p; done
 ```
-浏览器：打开 `https://tenant-a.nohowlab.top` → 跳该域自己的 `/oidc/sso-login` 登录 → 回调落该域 `/admin/callback` →
+浏览器：打开 `https://tenant-a.nohowlab.top` → 跳该域自己的 `/oidc/sso-login` 登录（**登录页在 `tenant-a.nohowlab.top/login`**）→ 回调落该域 `/auth/callback` →
 拿到 `iss=该域 issuer`、`aud=tenant_console` 的 access_token。**整条登录必须始终停在该域，不能弹回中央域**
 （否则 `client not found`，见 configuration-reference.md §8.5「登录跳转的 issuer」）。
 
@@ -789,6 +789,45 @@ WHERE NOT EXISTS (SELECT 1 FROM iam_console_binding b
 
 校验：`curl -H "Host: iam-platform.nohowlab.top" http://127.0.0.1:8100/v1/auth/userinfo` 应返回
 401（需鉴权）而非 404（未知 Host）。`iam-tenant` 同理。
+
+### 11.6 D 域登录页部署（让自定义域用户在**自己的域**登录，issuer 全程不变）
+多 issuer 下每个 D 域必须有**自己的登录页**（登录 UI 的 base 来自该域 `/config.json` 的 issuer，
+凭证提交到该域 `/oidc/login`）。否则 D 域 sso-login 会把用户弹到中央域登录页，登录在中央域完成、
+回调 issuer=中央 → 反查 D 的 client 报 `client not found`。落地三件事：
+
+1. **登录页（login-web）按子路径构建**：D 域的登录页挂在 `/login` 子路径（与租户台 SPA 同域）。
+   以 `--base=/login/` 单独构建一份，产物放独立目录（勿覆盖中央域的 login-web）：
+   ```bash
+   # 🖥 本地（仓库根）
+   cd apps/login-web && ./node_modules/.bin/vite build --base=/login/ && cd -
+   rsync -az --delete apps/login-web/dist/ ubuntu@$H:/opt/ark-iam/web/login-d/
+   ```
+   > 中央域（iam.nohowlab.top）仍用默认 `--base=/` 的 login-web（`pnpm build:login`）放 `web/login`。
+   > 两份产物不同 base，必须分开目录。
+
+2. **D 域 nginx 追加 `/login` 静态托管 + `/install/status` 显式 404**（在 D 域 443 server 块内）：
+   ```nginx
+   # 登录页：login-web 以 base=/login/ 构建，托管在 web/login-d
+   location = /login { return 302 /login/$is_args$args; }   # 保留 authRequestID（$is_args$args 不可省）
+   location /login/assets/ { alias /opt/ark-iam/web/login-d/assets/; expires 7d;
+                             add_header Cache-Control "public, immutable"; try_files $uri =404; }
+   location /login/ { alias /opt/ark-iam/web/login-d/; try_files $uri $uri/ /login/index.html; }
+   # D 域不暴露初始化端点：显式 404（否则 SPA 兜底返回 HTML 200，login-web 的 InstallGuard 误判未初始化跳 /install）
+   location = /install/status { return 404; }
+   ```
+   改完 `nginx -t && systemctl reload nginx`。
+
+3. **`tenant_console` 的 redirect_uris 要含前端实际回调路径 `/auth/callback`**：`activate` 默认写的是
+   `/admin/callback`，而租户台 SPA 实际用 `/auth/callback`。启用 D 租户后核对并补齐：
+   ```sql
+   UPDATE iam_application_client
+   SET redirect_uris='["https://<该域>/auth/callback","https://<该域>/admin/callback"]'::json, updated_at=now()
+   WHERE code='tenant_console' AND issuer='https://<该域>/oidc' AND deleted_at IS NULL;
+   ```
+
+> 本节多项依赖后端「按请求 issuer 验签」修复（`appassembly`/`apps/auth` 注入 VerifierBuilder）：
+> 否则 D token（iss=D）打该域 `/v1/*` 会 401 `bad issuer`，登录后即被踢回登录页。见最近一次
+> `fix(appassembly)` / `fix(auth)` 提交。
 
 ---
 
