@@ -2,12 +2,14 @@ package svcdomain
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
 	"github.com/morehao/ark-iam/apps/platformadmin/dto/dtodomain"
 	"github.com/morehao/ark-iam/pkg/code"
 	tenantcore "github.com/morehao/ark-iam/pkg/core/tenant"
+	"github.com/morehao/ark-iam/pkg/core/domainauto"
 	"github.com/morehao/ark-iam/pkg/core/tenantdomain"
 	"github.com/morehao/ark-iam/pkg/dao"
 	"github.com/morehao/ark-iam/pkg/dbclient"
@@ -39,6 +41,9 @@ type DomainSvc interface {
 type domainSvc struct {
 	db       gormdao.DBGetter
 	basePath string // 部署挂载前缀（空或 /iam），派生 issuer 用；保留字段，当前恒为空串（D issuer 无路径前缀）
+	// prober 是就绪实测探针（边缘/数据面产出）；nil 时 TLSReady fail-closed 拒绝推进（B6 门禁）。
+	// 真实实现在边缘/部署侧，测试注入 fake。
+	prober domainauto.Prober
 }
 
 var _ DomainSvc = (*domainSvc)(nil)
@@ -49,6 +54,9 @@ func NewDomainSvc(db gormdao.DBGetter) DomainSvc {
 	}
 	return &domainSvc{db: db}
 }
+
+// SetReadinessProber 注入就绪实测探针（真实实现在边缘/部署侧；未注入则 TLSReady fail-closed）。
+func (svc *domainSvc) SetReadinessProber(p domainauto.Prober) { svc.prober = p }
 
 // newTx 构造 tenantdomain.Tx（在调用方事务内）。
 func (svc *domainSvc) tx(db *gorm.DB, targetTenantID, operator string) *tenantdomain.Tx {
@@ -82,6 +90,12 @@ func mapDomainErr(err error, fallback int) error {
 		return code.GetError(code.DomainHostOwnedByOtherError)
 	case err == tenantdomain.ErrHostFrozen:
 		return code.GetError(code.DomainHostFrozenError)
+	case errors.Is(err, tenantdomain.ErrReceiptRejected),
+		errors.Is(err, domainauto.ErrReceiptStale),
+		errors.Is(err, domainauto.ErrReceiptMismatch),
+		errors.Is(err, domainauto.ErrReceiptNoEntry),
+		errors.Is(err, domainauto.ErrReceiptEntryBad):
+		return code.GetError(code.DomainVerifyError)
 	default:
 		return code.GetError(fallback)
 	}
@@ -383,8 +397,31 @@ func (svc *domainSvc) TLSReady(ctx context.Context, req *dtodomain.DomainTLSRead
 	if err != nil {
 		return nil, err
 	}
+	// B6 门禁：人工端点不绕过实测回执——无探针则 fail-closed 拒绝推进。
+	if svc.prober == nil {
+		glog.Errorf(ctx, "[svcdomain.TLSReady] readiness prober not configured, refuse to advance, domain:%s", req.DomainID)
+		return nil, code.GetError(code.DomainVerifyError)
+	}
+	// 当前权威配置代次：主库直读 iam_tenant.domain_epoch（不读缓存/不反推）。
+	epochTx := &tenantdomain.Tx{DB: svc.db(ctx), TenantID: entity.TenantID, Operator: req.Operator.UserID}
+	epoch, err := epochTx.CurrentEpoch(ctx)
+	if err != nil {
+		glog.Errorf(ctx, "[svcdomain.TLSReady] load current epoch fail, err:%v, domain:%s", err, req.DomainID)
+		return nil, code.GetError(code.DomainUpdateError)
+	}
+	now := time.Now()
+	receipt, err := domainauto.ProbeReadiness(ctx, svc.prober, domainauto.ReadyRequest{
+		DomainRecordID: entity.ID,
+		NormalizedHost: tenantdomain.NormalizeHost(entity.Domain),
+		TenantID:       entity.TenantID,
+		CurrentEpoch:   epoch,
+	}, now)
+	if err != nil {
+		glog.Errorf(ctx, "[svcdomain.TLSReady] probe readiness fail, err:%v, domain:%s", err, req.DomainID)
+		return nil, mapDomainErr(err, code.DomainVerifyError)
+	}
 	err = svc.runActionOnLoaded(ctx, scopeCtx, entity, req.Operator.UserID, func(tx *tenantdomain.Tx) ([]string, error) {
-		return tx.TLSReady(ctx, entity.ID, time.Now())
+		return tx.ConsumeReadinessReceipt(ctx, entity.ID, *receipt, epoch, now)
 	}, code.DomainUpdateError)
 	if err != nil {
 		return nil, err

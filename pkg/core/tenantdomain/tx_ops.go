@@ -81,6 +81,22 @@ func (t *Tx) bumpEpochOnly(ctx context.Context) error {
 		Update("domain_epoch", gorm.Expr("domain_epoch + 1")).Error
 }
 
+// CurrentEpoch 从**主库**直读当前权威配置代次 iam_tenant.domain_epoch（不读缓存、不用旧值反推）。
+// 供就绪回执消费（T5）/路由缓存（T3）等需要「当前代次」的门禁使用。t.DB 须为主库连接
+// （未绑事务时即主库；绑事务时为该事务连接）。取不到返回错误（调用方据此 503/拒绝推进）。
+func (t *Tx) CurrentEpoch(ctx context.Context) (int64, error) {
+	var epoch int64
+	err := t.DB.WithContext(dbclient.CrossTenantContext(ctx)).
+		Model(&model.TenantEntity{}).
+		Select("domain_epoch").
+		Where("id = ? AND deleted_at IS NULL", t.TenantID).
+		Scan(&epoch).Error
+	if err != nil {
+		return 0, err
+	}
+	return epoch, nil
+}
+
 // cascadeAliasesOfPrimary 把指向 primaryID 的 active/disabled alias 置 disabled，
 // 保留 target_domain_id、不动 retired/released 历史行（不变量 3 / §4 规则）。
 // 返回受影响 alias 的 host 列表（供提交后清缓存）。

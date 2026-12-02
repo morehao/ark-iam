@@ -113,6 +113,23 @@ func (dao *DomainDao) CompareAndSetStatusWithTx(ctx context.Context, tx *gorm.DB
 	return res.RowsAffected == 1, res.Error
 }
 
+// CASWriteEntityWithTx 是「带前置状态条件的实体结构化更新」：仅当当前 status==from 时，
+// 用 Select(fields).Updates(entity) 写指定列，返回是否命中（0 行=并发冲突/前置态不满足）。
+//
+// 与 CompareAndSetStatusWithTx 的区别：本方法走**结构化 Updates(entity)** 路径，
+// 使 gorm:"serializer:json" 生效——写 JSON 列（如 ready_receipt）必须用本方法，
+// 否则 map 更新会绕过 serializer 把 struct 的 Go 格式（{a b}）静默写入（AGENTS.md JSON 列写路径）。
+func (dao *DomainDao) CASWriteEntityWithTx(ctx context.Context, tx *gorm.DB, id string, from model.DomainStatus, entity *model.DomainEntity, fields []string) (bool, error) {
+	if len(fields) == 0 {
+		return false, ErrUpdateFieldsEmpty
+	}
+	res := dao.WithTx(tx).DB(ctx).Model(&model.DomainEntity{}).
+		Where("id = ? AND status = ? AND deleted_at IS NULL", id, from).
+		Select(fields).
+		Updates(entity)
+	return res.RowsAffected == 1, res.Error
+}
+
 // LockByIDWithTx 在调用方事务内 SELECT ... FOR UPDATE 锁单行（PG 生效；SQLite 单测不模拟锁语义）。
 // 锁 iam_tenant 行的主入口在 tenantdomain 用 raw SQL 实现；此处提供 domain 行级锁辅助。
 func (dao *DomainDao) LockByIDWithTx(ctx context.Context, tx *gorm.DB, id string) (*model.DomainEntity, error) {
