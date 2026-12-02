@@ -123,9 +123,9 @@ oidc:
   consoles:
     platformAdminWeb:
       redirectURIs:
-        - "https://iam-console.nohowlab.top/auth/callback"
+        - "https://iam-platform.nohowlab.top/auth/callback"
       postLogoutRedirectURIs:
-        - "https://iam-console.nohowlab.top/login"
+        - "https://iam-platform.nohowlab.top/login"
     tenantAdminWeb:
       redirectURIs:
         - "https://iam-tenant.nohowlab.top/auth/callback"
@@ -167,7 +167,7 @@ oidc:
 
   # /oidc/* 跨源白名单：两个控制台的 origin 在 issuer 之外，必须列出（含协议与端口，不带路径）
   corsAllowOrigins:
-    - "https://iam-console.nohowlab.top"
+    - "https://iam-platform.nohowlab.top"
     - "https://iam-tenant.nohowlab.top"
 
 # 临时凭据投递通道：出厂关闭。要发临时密码邮件/短信再按 configuration-reference.md 开

@@ -47,7 +47,7 @@ DNSPod / 云解析 DNS → 域名 → 添加记录，三条 A 记录：
 | 主机记录 | 类型 | 记录值 | TTL | 说明 |
 |---|---|---|---|---|
 | `iam` | A | `<IP>` | 600 | 登录页 + OIDC issuer |
-| `iam-console` | A | `<IP>` | 600 | 平台管理台 |
+| `iam-platform` | A | `<IP>` | 600 | 平台管理台 |
 | `iam-tenant` | A | `<IP>` | 600 | 租户管理台 |
 | `@` | A | `<IP>` | 600 | 只做 301 → `iam` |
 
@@ -66,7 +66,7 @@ SSL 证书控制台 → 目标证书 → 下载 → **Nginx**。解压得到 `<�
 openssl x509 -in <域名>_bundle.crt -noout -text | grep -A1 "Subject Alternative Name"
 ```
 
-必须同时出现 `DNS:nohowlab.top` 与 `DNS:*.nohowlab.top`。`iam.nohowlab.top`、`iam-console.nohowlab.top`、
+必须同时出现 `DNS:nohowlab.top` 与 `DNS:*.nohowlab.top`。`iam.nohowlab.top`、`iam-platform.nohowlab.top`、
 `iam-tenant.nohowlab.top` 都是一层子域，被 `*.nohowlab.top` 覆盖；裸域那两条（301 跳转）需要
 `DNS:nohowlab.top` 本身——泛域名**不含**裸域。腾讯云二级泛域名证书按文档会一并覆盖裸域，
 但仍以这条命令的输出为准：裸域缺了，`https://nohowlab.top` 会证书不匹配。
@@ -348,7 +348,7 @@ curl -s https://$H/install/status                                      # initial
 curl -s https://$H/oidc/.well-known/openid-configuration | head -c 300
 curl -s https://$H/oidc/keys | head -c 120
 
-curl -s -H "Referer: https://iam-console.nohowlab.top/login" https://iam-console.nohowlab.top/config.json | grep -o '"clientId":"[^"]*"'
+curl -s -H "Referer: https://iam-platform.nohowlab.top/login" https://iam-platform.nohowlab.top/config.json | grep -o '"clientId":"[^"]*"'
 curl -s -H "Referer: https://iam-tenant.nohowlab.top/login"  https://iam-tenant.nohowlab.top/config.json  | grep -o '"clientId":"[^"]*"'
 ```
 
@@ -359,7 +359,7 @@ curl -s -H "Referer: https://iam-tenant.nohowlab.top/login"  https://iam-tenant.
 ### 24. 浏览器
 
 - [ ] `https://iam.nohowlab.top/login` 正常显示登录页，无证书告警
-- [ ] `https://iam-console.nohowlab.top` 跳登录 → 初始管理员能进，侧栏菜单出现
+- [ ] `https://iam-platform.nohowlab.top` 跳登录 → 初始管理员能进，侧栏菜单出现
 - [ ] `https://iam-tenant.nohowlab.top` 同一账号能进
 - [ ] 平台控制台登出后，刷新租户控制台立即回到登录页（共享 Redis 的会话活性校验生效）
 - [ ] 控制台静置超过 token 有效期仍能用（iframe 静默续期没被 CSP 挡住）
