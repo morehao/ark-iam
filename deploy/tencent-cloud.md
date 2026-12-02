@@ -105,6 +105,9 @@ grep -c "BEGIN CERTIFICATE" nohowlab.top_bundle.crt      # 期望 ≥ 2（含中
 （90 天、不支持泛域名），三个业务 Host 一个都用不了，`https://iam.nohowlab.top` 会直接证书不匹配。
 两条出路：
 
+> 手上已经有这种免费证书、又不打算为证书付费的话，**直接走 B**，本阶段只需去 DNSPod 建好 Token；
+> B 的命令要在阶段 2 装完 Docker、能登录服务器之后执行。
+
 **A. 买一张泛域名 DV（最省事）**
 
 ```
@@ -115,26 +118,54 @@ SSL 证书控制台 → 申请证书 → 付费证书 → 域名类型选「泛�
 
 **B. Let's Encrypt 泛域名 + 自动续期（不花钱，一次配好长期不用管）**
 
-DNS-01 验证需要 DNSPod Token（DNSPod 控制台 → 密钥管理 → **DNSPod Token**，
-不是腾讯云 API 密钥）：
+> 执行时机：**阶段 2 装好 Docker 之后**（下面要用 `docker compose` 做 reload）。
+> 证书必须在上线前就落到 `/opt/ark-iam/certs/`，否则阶段 5 的 nginx 起不来。
+
+前置：DNSPod Token（**不是**腾讯云 API 密钥）。DNSPod 控制台（`console.dnspod.cn`）→ 密钥管理 →
+创建密钥 → 复制 `ID` 与 `Token`，权限只需「域名解析」。
 
 ```bash
-# ☁ 服务器
+# ☁ 服务器，用 root 执行（续期 cron 也落在 root 上，否则 reloadcmd 会因 docker 权限失败）
+sudo -i
 curl https://get.acme.sh | sh -s email=<你的邮箱>
 export DP_Id="<DNSPod Token ID>"
 export DP_Key="<DNSPod Token>"
+
+# acme.sh v3 起默认 CA 已经是 ZeroSSL，需要 EAB 注册；显式切回 Let's Encrypt
+~/.acme.sh/acme.sh --set-default-ca --server letsencrypt
 
 ~/.acme.sh/acme.sh --issue --dns dns_dp -d nohowlab.top -d '*.nohowlab.top'
 
 ~/.acme.sh/acme.sh --install-cert -d nohowlab.top \
   --key-file       /opt/ark-iam/certs/privkey.pem \
   --fullchain-file /opt/ark-iam/certs/fullchain.pem \
-  --reloadcmd      "docker compose -f /opt/ark-iam/deploy/docker-compose.yml exec -T nginx nginx -s reload"
+  --reloadcmd      "docker compose -f /opt/ark-iam/deploy/docker-compose.yml exec -T nginx nginx -s reload || true"
 ```
 
-`--install-cert` 会把路径和 reload 命令记进续期配置，acme.sh 自带的 cron（每 60 天）续期后会自动
-覆盖这两个文件并 reload nginx。免费证书 90 天到期本身不可怕，可怕的是手工续期忘掉——B 方案的价值
-就是把续期和 reload 一起自动化。
+四个容易卡住的点：
+
+1. `email=` 只用于注册 CA 账户，收不到验证邮件也不影响签发，但续期失败告警会发到它——填真实邮箱；
+2. 必须显式 `--set-default-ca --server letsencrypt`，否则新版 acme.sh 走 ZeroSSL，要先在 ZeroSSL
+   做 EAB 注册，容易在这里卡半天；
+3. 用 **root** 跑。acme.sh 的续期 cron 会以安装它的那个用户运行，非 root 用户执行 `docker compose`
+   往往因没进 `docker` 组而报 permission denied，续期就静默失败；
+4. `--reloadcmd` 里的 compose 路径必须与服务器上的实际路径一致（本文约定 `/opt/ark-iam/deploy`）；
+   末尾 `|| true` 是必须的——**证书要在阶段 2 就签好并落盘**（此时 nginx 容器还没起，reload 会失败），
+   加 `|| true` 让文件照常写入、不让整条命令报错。阶段 5 首次启动 nginx 会直接读取这两个文件，
+   不需要额外 reload；`reloadcmd` 的价值在后续每一次自动续期。
+
+`--install-cert` 会把路径与 reload 命令记进续期配置，acme.sh 自带的 cron（每 60 天）续期后自动覆盖
+两个文件并 reload nginx。免费证书 90 天到期本身不可怕，可怕的是手工续期忘掉——B 方案的价值就是把
+续期和 reload 一起自动化。
+
+签完自检：
+
+```bash
+# ☁ 服务器
+ls -l /opt/ark-iam/certs/
+openssl x509 -in /opt/ark-iam/certs/fullchain.pem -noout -dates -ext subjectAltName
+# SAN 必须含 DNS:*.nohowlab.top 与 DNS:nohowlab.top；effective date 应是刚才的时刻
+```
 
 > 还有一种凑法：三张免费单域名证书各挂一个 Host（nginx 用 SNI 分别配置）。不推荐——每 90 天要
 > 续三张，漏一张就是某个控制台证书过期。
@@ -231,7 +262,10 @@ rsync -az --delete \
 rsync -az deploy/ ubuntu@$H:/opt/ark-iam/deploy/
 ```
 
-### 14. 上传证书
+### 14. 上传证书（仅 A 方案需要）
+
+走 **B 方案（acme.sh）** 的话这步**跳过**——证书已经由 §5 的 `--install-cert` 直接写到
+`/opt/ark-iam/certs/` 了。走 A 方案（腾讯云签发的泛域名证书）才需要从本地传：
 
 ```bash
 # 🖥 本地
