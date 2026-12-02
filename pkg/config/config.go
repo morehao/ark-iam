@@ -276,12 +276,17 @@ type OIDC struct {
 	// 用户的 SSO 中心会话活性（HasActiveSession）。开启后"一处登出、处处登出"
 	// 在请求粒度即时生效；要求业务应用与 auth 共享同一认证 Redis。
 	EnableSSOSessionValidation bool `yaml:"enableSSOSessionValidation"`
-	// EnableHostBinding 控制是否启用「按 Host 读 iam_console_binding 解析 issuer/client/audience」
-	// 的多 issuer 运行时（P0 自定义域名）。**默认 false**：关闭时走静态 issuer（现状，单 issuer）；
-	// 开启后 /config.json、鉴权、/oidc/* 协议栈按请求 Host 的 binding 解析 issuer，未知 Host→404。
-	// 开启前置：platform binding/console client 已由 install 引导、D binding 已 enable。
-	// 上线/回滚只需改本开关（部署配置）。
-	EnableHostBinding bool `yaml:"enableHostBinding"`
+	// HostBindingKillSwitch 是「D 流量 kill-switch」（v3 §5.4 B7）：仅对**受影响的 D 专用实例**
+	// 摘除 D 流量并返 503，**不关闭 resolver、不回退公共 gateway、不跳过 Host/pin/路径/issuer 检查**
+	// （全局跳过 resolver 会顺带关掉 D 路径隔离，不是安全回滚）。经核验的旧 issuer 只读验签流量
+	// 与 D 登录流量分开控制，不受本开关影响。
+	// **默认 false = 常开**（Host 解析恒挂载）；env `OIDC_HOST_BINDING_KILL_SWITCH=true` 时摘 D 流量。
+	HostBindingKillSwitch bool `yaml:"hostBindingKillSwitch"`
+	// PinnedTenant 是 D 专用实例绑定的租户 id（v3 §5.4 B7）；空表示公共/中央实例。
+	// D 专用实例必填、缺 pin 拒绝启动；公共 gateway 应为空。也可用 env IAM_PINNED_TENANT 覆盖。
+	PinnedTenant string `yaml:"pinnedTenant"`
+	// DedicatedD 标记本进程是 D 专用实例（PinnedTenant 必填）。也可用 env IAM_DEDICATED_D 覆盖。
+	DedicatedD bool `yaml:"dedicatedD"`
 	// EnforceAppAccess 控制是否启用「应用准入门禁」（user_application）：
 	// 登录期（CompleteLogin/SelectTenant/静默登录）与令牌签发兜底（personPrivateClaims）
 	// 都会按判定式 application.Usable 校验，失败 fail-closed。

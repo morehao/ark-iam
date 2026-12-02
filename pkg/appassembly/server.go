@@ -69,6 +69,10 @@ func New(cfg Config) (*App, error) {
 	default:
 		return nil, fmt.Errorf("pkg/appassembly: unknown process %q", cfg.Process)
 	}
+	// D 专用实例必须绑定租户：缺 pin 拒绝启动（v3 §5.4 B7，fail-closed 入口隔离）。
+	if cfg.DedicatedD && cfg.PinnedTenant == "" {
+		return nil, fmt.Errorf("pkg/appassembly: D 专用实例（DedicatedD=true）必须配置 PinnedTenant，缺 pin 拒绝启动")
+	}
 	// 域依赖校验（选定的域必须依赖闭合）。
 	if err := validateDomainDeps(resolveDomains(cfg.Domains)); err != nil {
 		return nil, err

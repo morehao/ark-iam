@@ -23,8 +23,13 @@ import (
 //
 // 业务路由一律不放行：未初始化时它们本就无法工作（没有租户、没有账号），
 // 放行只会让失败模式从"明确的未初始化"退化为"各种找不到数据"。
+//
+// v3 §5.4 B7 收紧：安装入口按**精确路径逐条列举**（不再用 `/install` 通配）——
+// 只放行 `/install/status`(GET) 与 `/install/initialize`(POST) 两个既有端点，任何其它
+// `/install/xxx` 未初始化时仍被守卫拦截，避免未来新增的 install 子路由被默认放行。
 var BootstrapGuardAllowPrefixes = []string{
-	"/install",
+	"/install/status",
+	"/install/initialize",
 	"/oidc/healthz",
 	"/oidc/ready",
 	"/oidc/.well-known",

@@ -56,6 +56,7 @@ func (a *App) resolveHost(ctx context.Context, host, rawPathAndQuery string) (*r
 		return nil, false, http.StatusInternalServerError
 	}
 	host = normalizeHost(host)
+	cfg := a.cfg
 
 	// 1) binding 命中（跨租户读）。
 	bindings, err := dao.NewConsoleBindingDao(dao.WithDBGetter(a.dbGetter)).GetByHost(ctx, host)
@@ -67,6 +68,26 @@ func (a *App) resolveHost(ctx context.Context, host, rawPathAndQuery string) (*r
 		b := bindings[i]
 		if b.Status != model.ConsoleBindingStatusEnable {
 			continue // draft/disable 不对外
+		}
+		// 拓扑隔离（v3 §5.4 B7）：
+		//  - 公共 gateway/中央（pin 空）：拒绝 D 类型 Host（kind=tenant）→ 404；
+		//  - D 专用实例（pin 非空）：只接受本租户 D Host（kind=tenant 且 tenant==pin），
+		//    拒绝 platform/central 与其它租户 → 404。
+		if cfg.PinnedTenant == "" {
+			if b.Kind == model.ConsoleBindingKindTenant {
+				glog.Warnf(ctx, "[appassembly.resolveHost] public gateway rejects D host, host:%s", host)
+				return nil, true, http.StatusNotFound
+			}
+		} else {
+			if b.Kind != model.ConsoleBindingKindTenant || b.TenantID != cfg.PinnedTenant {
+				glog.Warnf(ctx, "[appassembly.resolveHost] D instance rejects non-pinned host, host:%s, kind:%s, tenant:%s, pin:%s", host, b.Kind, b.TenantID, cfg.PinnedTenant)
+				return nil, true, http.StatusNotFound
+			}
+			// kill-switch：只摘 D 流量（返 503），不跳 resolver、不回退公共 gateway。
+			if cfg.HostBindingKillSwitch {
+				glog.Warnf(ctx, "[appassembly.resolveHost] D kill-switch engaged, host:%s", host)
+				return nil, true, http.StatusServiceUnavailable
+			}
 		}
 		return &resolveResult{
 			Host: host, TenantID: b.TenantID, Issuer: b.Issuer, Audience: b.Audience,
@@ -87,12 +108,26 @@ func (a *App) resolveHost(ctx context.Context, host, rawPathAndQuery string) (*r
 		return nil, true, http.StatusInternalServerError
 	}
 	if dom != nil {
+		// 拓扑隔离：公共 gateway 不承载任何 D 域（domain 行均属 D 租户）→ 404；
+		// D 专用实例只接受本租户域 → 其它租户 404。
+		if cfg.PinnedTenant == "" {
+			glog.Warnf(ctx, "[appassembly.resolveHost] public gateway rejects D domain host, host:%s", host)
+			return nil, true, http.StatusNotFound
+		}
+		if dom.TenantID != cfg.PinnedTenant {
+			glog.Warnf(ctx, "[appassembly.resolveHost] D instance rejects other-tenant domain, host:%s, tenant:%s, pin:%s", host, dom.TenantID, cfg.PinnedTenant)
+			return nil, true, http.StatusNotFound
+		}
 		switch {
 		case dom.DomainRole == model.DomainRoleAlias && dom.Status == model.DomainStatusActive:
 			// active alias → 校验 target 后 302 到 target primary host（仅浏览器入口 GET/HEAD）。
 			if !isBrowserEntryPath(extractPath(rawPathAndQuery)) {
 				// 协议/API 路径不跨 Host 跳转（否则会搬运 authRequestID/cookie 到别域）。
 				return nil, true, http.StatusNotFound
+			}
+			if cfg.HostBindingKillSwitch {
+				// kill-switch：摘 D 流量（alias 也属 D 流量）。
+				return nil, true, http.StatusServiceUnavailable
 			}
 			code, target := a.resolveAliasTarget(ctx, dom)
 			if code != 0 {
