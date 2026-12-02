@@ -1,167 +1,124 @@
-# 腾讯云 CVM 从零到上线（操作手册）
+# 腾讯云 CVM 部署与上线（操作手册）
 
-> 本文是**操作序列**：控制台点什么、服务器敲什么、按什么顺序。
-> 配置项语义、两种数据层模式（已有实例 / compose 自带容器）、完整排障表见 [README.md](README.md)；
-> 项目侧机制见 [run-and-deploy.md](../docs/design/run-and-deploy.md)。
+> 本文是**可直接照做的操作序列**：控制台点什么、服务器敲什么、按什么顺序。
+> 配置项语义、数据层两种模式（已有实例 / compose 自带容器）、完整排障表见 [README.md](README.md)；
+> 项目侧机制见 [run-and-deploy.md](../docs/design/run-and-deploy.md) 与
+> [configuration-reference.md](../docs/design/configuration-reference.md)。
 >
-> 主路径假设：**CVM + Ubuntu 22.04 + 2C4G + compose 自带 PostgreSQL/Redis + 泛域名证书**。
-> 轻量应用服务器（Lighthouse）与腾讯云数据库（TencentDB）的差异见文末支线。
-> 全程约 60–90 分钟，首次构建镜像占大头。
+> **执行位置**：`🖥 本地` = 你的开发机；`☁ 服务器` = SSH 登进 CVM 之后。
 
-**执行位置标记**：`🖥 本地` = 你的开发机；`☁ 服务器` = SSH 登进 CVM 之后。
+## 0. 先定部署形态（动手前的唯一决策）
+
+一台机器部署 ark-iam，先回答两个问题：**80/443 归谁**、**证书怎么来**。两条主线，选一条走到底。
+
+| | **主线 A（推荐：本仓库实际形态）** | 主线 B（专用服务器） |
+|---|---|---|
+| 适用 | 80/443 已被宿主机 nginx 占用（同机还有别的站点），或想复用现有 nginx | 全新专用服务器，80/443 空闲 |
+| nginx 位置 | **宿主机 nginx**（`/etc/nginx`） | **compose 自带 nginx 容器** |
+| 站点配置 | `nginx/iam-host.conf` + `nginx/proxy.inc` | `nginx/iam.conf`（容器内 `/srv/*`） |
+| 证书 | **HTTP-01 多域名，一张证书覆盖 5 个名字** | 泛域名证书（DNS-01 或付费 DV） |
+| compose 组合 | `docker-compose.yml`（+ `bundled.yml`，若自带数据层） | `docker-compose.yml` + `nginx.yml`（+ `bundled.yml`） |
+
+**默认按主线 A 走**：它不需要 DNSPod Token、不需要付费证书、证书名字当前固定、一次配好自动续期。数据库/Redis 再单独选（§3：用已有实例 / compose 自带容器），与上面两个问题正交。
+
+> 想用泛域名证书覆盖任意新增子域，或 80/443 完全空闲想全托管给 compose，就看 **[附录 A](#附录-a专用服务器形态compose-自带-nginx--泛域名证书)**，那是主线 B 的完整步骤。
 
 ---
 
-## 阶段 1　腾讯云控制台（约 10 分钟）
+## 1. 腾讯云控制台（约 10 分钟）
 
-### 1. 购买 CVM
+### 1.1 购买 CVM
 
 | 项 | 选择 |
 |---|---|
 | 地域 | 离用户最近的（与备案省份无关） |
 | 镜像 | Ubuntu Server 22.04 LTS 64 位 |
-| 规格 | **2 核 4G**（2C2G 跑 `docker build` 会 OOM） |
-| 系统盘 | 高性能云硬盘 50G |
+| 规格 | **2 核 4G 起**（构建走本地交叉编译，4G 只跑运行足够；2C2G 仅运行也偏紧） |
+| 系统盘 | 高性能云硬盘 50G 起 |
 | 公网 | 分配公网 IPv4，按流量计费（新站更省） |
 | 登录方式 | **密钥对**（新建时 `.pem` 只给下载一次，存好） |
 | 其他 | 勾选免费开通云监控 |
 
 记下**公网 IP**，下文记为 `<IP>`。
 
-### 2. 配安全组
+### 1.2 配安全组
 
-实例 → 更多 → 安全组 → 编辑规则。入站只留三条，其余删除：
+实例 → 更多 → 安全组 → 编辑规则。**入站只留三条**，其余删除：
 
 | 协议端口 | 来源 | 说明 |
 |---|---|---|
 | `TCP:22` | `<你的出口 IP>/32`（`curl ifconfig.me`） | 出口 IP 不固定就 `0.0.0.0/0` |
-| `TCP:80` | `0.0.0.0/0` | 只用做 301 跳 https |
+| `TCP:80` | `0.0.0.0/0` | 只做 301 跳 https（HTTP-01 续期也走 80） |
 | `TCP:443` | `0.0.0.0/0` | 业务入口 |
 
-出站保持默认 `ALL`（`docker build` 要拉镜像）。**不要**开 5432 / 6379 / 8100。
+出站保持默认 `ALL`（拉镜像需要）。**不要**开 5432 / 6379 / 8100。
 
-### 3. 添加域名解析
+### 1.3 添加域名解析
 
-DNSPod / 云解析 DNS → 域名 → 添加记录，三条 A 记录：
+DNSPod / 云解析 DNS → 域名 → 添加记录，四条 A 记录（全部指向 `<IP>`，TTL 600）：
 
-| 主机记录 | 类型 | 记录值 | TTL | 说明 |
-|---|---|---|---|---|
-| `iam` | A | `<IP>` | 600 | 登录页 + OIDC issuer |
-| `iam-platform` | A | `<IP>` | 600 | 平台管理台 |
-| `iam-tenant` | A | `<IP>` | 600 | 租户管理台 |
-| `@` | A | `<IP>` | 600 | 只做 301 → `iam` |
-
-> 三个业务 Host 都是一层子域，共用一张 `*.nohowlab.top`。**不要**用
-> `console.iam.nohowlab.top` 这类二级子域——泛域名证书不覆盖二层，得另签 `*.iam.nohowlab.top`。
-
-### 4. 下载证书（选对格式）
-
-> **分叉说明**：本节的 A 方案是「腾讯云签发泛域名证书」，适合愿意付费换省事的人。
-> **本机实际用的是附 A2 的多域名证书（Let's Encrypt + HTTP-01）**——一张证书覆盖 5 个名字、
-> 不用 DNSPod Token、自动续期。两条路最终都落到 `/opt/ark-iam/certs/{fullchain.pem,privkey.pem}`，
-> 下游步骤（nginx 配置、验证、收口）完全一致，**只需选一条**。
-
-SSL 证书详情 → 证书下载，只选**一项**：
-
-| 选项 | 结论 |
+| 主机记录 | 说明 |
 |---|---|
-| **Nginx（适用大部分场景）（pem / crt / key）** | ✅ 选这个，就是给 nginx 用的 |
-| Apache（crt 文件、key 文件） | 可用，但腾讯云会把站点证书与中间证书拆成两个文件（`_public.crt` + `_chain.crt`），要自己 `cat` 合并 |
-| Tomcat（pfx / JKS） | Java 用，nginx 读不了 |
-| IIS（pfx） | Windows 用 |
-| 腾讯云宝塔面板 | 宝塔专用，本项目不用 |
-| 根证书下载（crt） | ❌ 不要。根证书在客户端信任库，单独装没有意义 |
+| `iam` | 登录页 + OIDC issuer（SSO 会话 Cookie 落在这个域） |
+| `iam-platform` | 平台管理台（`platform_admin_web`） |
+| `iam-tenant` | 租户管理台（`tenant_admin_web`） |
+| `@` | 裸域，只做 301 → `iam` |
 
-解压后包里是这样（文件名随域名走）：
+> 三个业务 Host 必须是**裸域下一层**（`iam.` / `iam-platform.` / `iam-tenant.`）。
+> **不要**用 `console.iam.nohowlab.top` 这类二级子域：泛域名证书只覆盖一层，二级子域得另签
+> `*.iam.nohowlab.top`；且两个控制台**必须落在各自独立 Host**（原因见下条）。
 
-```
-nohowlab.top.csr            ← 申请时的 CSR，部署用不到，可删
-nohowlab.top_bundle.crt     ← 证书链（站点证书 + 中间 CA）→ ssl_certificate
-nohowlab.top_bundle.pem     ← 与 _bundle.crt 逐字节一致（PEM 就是 base64 的 crt）
-nohowlab.top.key            ← 私钥 → ssl_certificate_key
-```
+> **为什么两个控制台必须独立 Host**：`/config.json` 按请求来源（`Referer`/`Origin`）的
+> `scheme://host` 决定下发哪个 OIDC `client_id`（`pkg/appassembly/config_endpoint.go` 的
+> `resolveConsoleClientID`）。两个控制台挤在同一 Host 的不同路径下时，两者都会拿到
+> `platform_admin_web`，租户控制台登录必败。
 
-对应本项目的两个文件名：
+> 站内其它域名要共存时，先确认 80/443 是否已被占用——这决定走主线 A 还是 B。
 
-```nginx
-ssl_certificate     /etc/nginx/certs/fullchain.pem;   # ← _bundle.crt（或 .pem）
-ssl_certificate_key /etc/nginx/certs/privkey.pem;     # ← .key
-```
+### 1.4 签发证书（主线 A：HTTP-01 多域名）
 
-两个要点：
+> 主线 A 用 **HTTP-01 一次签 5 个名字**（裸域 + www + 三个业务子域），不需要 DNSPod Token、不花钱。
+> 执行时机：**装完 Docker 之后**（§2 完成后即可做，`--install-cert` 的 reload 依赖 nginx）。
+> 若你走主线 B（泛域名证书），证书获取见 [附录 A](#附录-a专用服务器形态compose-自带-nginx--泛域名证书)。
 
-- 必须用 **bundle** 那个。只装不带中间证书的单张 `.crt`，Chrome / curl 可能正常，但安卓 App、
-  旧版 Java 客户端会报「证书链不完整」；
-- 链里出现 **3 张是正常的**（站点证书 + 中间 CA + 交叉签名根），交叉签名根是给不信任新根的老客户端
-  用的，不要删。
-
-### 5. 核对证书覆盖范围（这一步是卡点，先过再往下走）
+前置：`iam-host.conf` 的 80 端口块里那条
+`location /.well-known/acme-challenge/ { root /var/www/acme; }` **必须存在且一直保留**——
+acme.sh 每 60 天左右续期都要靠它。先确认目录存在：
 
 ```bash
-# 🖥 本地
-openssl x509 -in nohowlab.top_bundle.crt -noout -subject -dates -ext subjectAltName
-grep -c "BEGIN CERTIFICATE" nohowlab.top_bundle.crt      # 期望 ≥ 2（含中间证书）
+# ☁ 服务器
+sudo mkdir -p /var/www/acme && sudo chown -R www-data:www-data /var/www/acme
+sudo mkdir -p /opt/ark-iam/certs
 ```
 
-**期望**：SAN 里有 `DNS:*.nohowlab.top` 与 `DNS:nohowlab.top` 两条。前者覆盖
-`iam.` / `iam-platform.` / `iam-tenant.` 三个一层子域；后者是裸域 301 用的——泛域名**不含**裸域。
-
-**如果 SAN 只有 `DNS:nohowlab.top, DNS:www.nohowlab.top`**：这是腾讯云**免费单域名 DV 证书**
-（90 天、不支持泛域名），三个业务 Host 一个都用不了，`https://iam.nohowlab.top` 会直接证书不匹配。
-两条出路：
-
-> 手上已经有这种免费证书、又不打算为证书付费的话，**直接走 B**，本阶段只需去 DNSPod 建好 Token；
-> B 的命令要在阶段 2 装完 Docker、能登录服务器之后执行。
-
-**A. 买一张泛域名 DV（最省事）**
-
-```
-SSL 证书控制台 → 申请证书 → 付费证书 → 域名类型选「泛域名」→ *.nohowlab.top
-```
-
-几分钟签发，之后按上面第 4 步下载即可。注意有效期到期的续期仍需手工重签并覆盖两个文件。
-
-**B. Let's Encrypt 泛域名 + 自动续期（不花钱，一次配好长期不用管）**
-
-> 执行时机：**阶段 2 装好 Docker 之后**（下面要用 `docker compose` 做 reload）。
-> 证书必须在上线前就落到 `/opt/ark-iam/certs/`，否则阶段 5 的 nginx 起不来。
-
-前置：DNSPod Token（**不是**腾讯云 API 密钥）。DNSPod 控制台（`console.dnspod.cn`）→ 密钥管理 →
-创建密钥 → 复制 `ID` 与 `Token`，权限只需「域名解析」。
+签发并安装（**用 root 执行**：续期 cron 会以安装它的用户运行，非 root 跑 `docker compose` /
+`systemctl reload nginx` 常因权限失败而静默）：
 
 ```bash
-# ☁ 服务器，用 root 执行（续期 cron 也落在 root 上，否则 reloadcmd 会因 docker 权限失败）
+# ☁ 服务器，root
 sudo -i
-curl https://get.acme.sh | sh -s email=<你的邮箱>
-export DP_Id="<DNSPod Token ID>"
-export DP_Key="<DNSPod Token>"
+curl https://get.acme.sh | sh -s email=<你的真实邮箱>
 
-# acme.sh v3 起默认 CA 已经是 ZeroSSL，需要 EAB 注册；显式切回 Let's Encrypt
+# acme.sh v3 起默认 CA 是 ZeroSSL（需 EAB 注册），显式切回 Let's Encrypt
 ~/.acme.sh/acme.sh --set-default-ca --server letsencrypt
 
-~/.acme.sh/acme.sh --issue --dns dns_dp -d nohowlab.top -d '*.nohowlab.top'
+~/.acme.sh/acme.sh --issue -w /var/www/acme \
+  -d nohowlab.top -d www.nohowlab.top \
+  -d iam.nohowlab.top -d iam-platform.nohowlab.top -d iam-tenant.nohowlab.top
 
 ~/.acme.sh/acme.sh --install-cert -d nohowlab.top \
   --key-file       /opt/ark-iam/certs/privkey.pem \
   --fullchain-file /opt/ark-iam/certs/fullchain.pem \
-  --reloadcmd      "docker compose -f /opt/ark-iam/deploy/docker-compose.yml exec -T nginx nginx -s reload || true"
+  --reloadcmd      "systemctl reload nginx"
 ```
 
-四个容易卡住的点：
+要点：
 
-1. `email=` 只用于注册 CA 账户，收不到验证邮件也不影响签发，但续期失败告警会发到它——填真实邮箱；
-2. 必须显式 `--set-default-ca --server letsencrypt`，否则新版 acme.sh 走 ZeroSSL，要先在 ZeroSSL
-   做 EAB 注册，容易在这里卡半天；
-3. 用 **root** 跑。acme.sh 的续期 cron 会以安装它的那个用户运行，非 root 用户执行 `docker compose`
-   往往因没进 `docker` 组而报 permission denied，续期就静默失败；
-4. `--reloadcmd` 里的 compose 路径必须与服务器上的实际路径一致（本文约定 `/opt/ark-iam/deploy`）；
-   末尾 `|| true` 是必须的——**证书要在阶段 2 就签好并落盘**（此时 nginx 容器还没起，reload 会失败），
-   加 `|| true` 让文件照常写入、不让整条命令报错。阶段 5 首次启动 nginx 会直接读取这两个文件，
-   不需要额外 reload；`reloadcmd` 的价值在后续每一次自动续期。
-
-`--install-cert` 会把路径与 reload 命令记进续期配置，acme.sh 自带的 cron（每 60 天）续期后自动覆盖
-两个文件并 reload nginx。免费证书 90 天到期本身不可怕，可怕的是手工续期忘掉——B 方案的价值就是把
-续期和 reload 一起自动化。
+1. `email=` 只用于注册 CA 账户，不影响签发，但续期失败告警会发到它——填真实邮箱；
+2. **必须显式 `--set-default-ca --server letsencrypt`**，否则新版 acme.sh 走 ZeroSSL，要先做 EAB 注册；
+3. `--install-cert` 会把路径与 reload 命令记进续期配置，acme.sh 自带 cron（约每 60 天）续期后
+   自动覆盖两个文件并 reload nginx——续期与 reload 一起自动化，这是本方案的核心价值；
+4. HTTP-01 的证书名字在签发那刻**固定**：以后新增子域要重新 issue（多一个 `-d`）。
 
 签完自检：
 
@@ -169,17 +126,17 @@ export DP_Key="<DNSPod Token>"
 # ☁ 服务器
 ls -l /opt/ark-iam/certs/
 openssl x509 -in /opt/ark-iam/certs/fullchain.pem -noout -dates -ext subjectAltName
-# SAN 必须含 DNS:*.nohowlab.top 与 DNS:nohowlab.top；effective date 应是刚才的时刻
 ```
 
-> 还有一种凑法：三张免费单域名证书各挂一个 Host（nginx 用 SNI 分别配置）。不推荐——每 90 天要
-> 续三张，漏一张就是某个控制台证书过期。
+**期望**：SAN 含全部 5 个名字（`nohowlab.top`、`www.nohowlab.top`、三个 `iam-*` 子域），
+且 `grep -c "BEGIN CERTIFICATE" /opt/ark-iam/certs/fullchain.pem` ≥ 2（含中间证书）。
+`effective date` 应是刚才的时刻。
 
 ---
 
-## 阶段 2　服务器初始化（约 10 分钟）
+## 2. 服务器初始化（约 10 分钟）
 
-### 6. 登录
+### 2.1 登录
 
 ```bash
 # 🖥 本地
@@ -187,7 +144,7 @@ chmod 600 ~/Downloads/<密钥>.pem
 ssh -i ~/Downloads/<密钥>.pem ubuntu@<IP>
 ```
 
-### 7. 时区与时钟
+### 2.2 时区与时钟（必做）
 
 OIDC 校验 token 的 `exp` / `nbf` 只有 30 秒容差，时钟漂移的典型表现是「登录成功后立刻 401」。
 
@@ -198,16 +155,16 @@ timedatectl | grep -E "Time zone|synchronized"
 # 必须 System clock synchronized: yes；否则 sudo systemctl restart systemd-timesyncd
 ```
 
-### 8. 装 Docker 与 compose 插件
+### 2.3 装 Docker 与 compose 插件
 
 ```bash
 # ☁ 服务器
 curl -fsSL https://get.docker.com | sudo sh
-sudo systemctl enable --now docker
+sudo systemctl --now enable docker
 docker compose version      # 需要 v2.x；只有 docker-compose 说明缺 v2 插件
 ```
 
-### 9. 配置镜像加速（必做）
+### 2.4 配置镜像加速（腾讯云 CVM 必做）
 
 ```bash
 # ☁ 服务器
@@ -223,9 +180,9 @@ sudo systemctl restart docker
 docker info | grep -A2 "Registry Mirrors"       # 应出现 mirror.ccs.tencentyun.com
 ```
 
-> `mirror.ccs.tencentyun.com` 是腾讯云**内网**加速入口，只在 CVM 内可达；本地 Mac 配了无效。
+> `mirror.ccs.tencentyun.com` 是腾讯云**内网**加速入口，只在 CVM 内可达；本地机器配了无效。
 
-### 10. 建目录
+### 2.5 建目录
 
 ```bash
 # ☁ 服务器
@@ -235,105 +192,89 @@ sudo chown -R "$USER":"$USER" /opt/ark-iam
 
 ---
 
-## 阶段 3　上传与构建（约 20 分钟）
+## 3. 数据层：用已有实例，还是让 compose 自带
 
-### 11. 构建三个前端
+两种模式对 gateway 是**同一份二进制、同一份 `config.yaml`**，只有连接信息不同，用 `.env` 的
+`COMPOSE_FILE` 一行切换。
+
+### 3.1 模式 A：使用已有的 PostgreSQL / Redis（默认）
+
+compose 只起 `gateway`（主线 A 下连 nginx 也不在 compose 里）。前置条件：
+
+1. **PostgreSQL ≥ 13**，独立库（建议库名 `iam`）+ 可建表账号。表结构不用手工建——启动时
+   `AutoMigrate` 自动建（只增不删）：
+   ```sql
+   CREATE DATABASE iam;
+   CREATE USER iam WITH PASSWORD '...';
+   GRANT ALL PRIVILEGES ON DATABASE iam TO iam;
+   \c iam
+   GRANT ALL ON SCHEMA public TO iam;   -- PG 15+ 起 public schema 默认不再给普通用户建表权
+   ```
+2. **网络可达**：远端实例直接写主机/IP；跑在本机宿主机上的实例，`config.yaml` 里主机写
+   `host.docker.internal`（compose 已加 `host-gateway`）。若实例只监听 `127.0.0.1`，还要放行
+   docker 网段（`172.16.0.0/12`）或改监听地址——这是最常见的坑。
+3. **Redis ≥ 5**，支持「无认证 / 密码认证」。共用同一实例没问题（本项目键名带 `iam:` 前缀）。
+   建议开持久化（AOF/RDB）：SSO 会话与授权码都在里面，丢了代价是全员重新登录。
+4. `config.yaml` 填法见 §5。
+
+> **已知限制**：Redis 只读取 `addr` / `password` / `db`（`pkg/appassembly` 的 `RedisConfig`），
+> **不支持 ACL 用户名与 TLS（`rediss://`）**。实例强制 ACL 或只开 TLS 时需先扩展该结构体。
+
+### 3.2 模式 B：让 compose 顺带起 PG + Redis
 
 ```bash
-# 🖥 本地（仓库根）
-nvm use && pnpm install
-pnpm build:login && pnpm build:web && pnpm build:tenant
+# deploy/.env 里取消注释这一行，并设置两个口令
+COMPOSE_FILE=docker-compose.yml:docker-compose.bundled.yml
+POSTGRES_PASSWORD=<openssl rand -hex 24>
+REDIS_PASSWORD=<openssl rand -hex 24>
 ```
 
-### 12. 上传前端产物
+叠加文件把 `postgres` / `redis` 加进同一内部网络（**不映射宿主端口**），并让 gateway 等它们
+`healthy` 再启动。此时 `config.yaml` 主机名写 `postgres:5432` 与 `redis:6379`。
+（主线 A 下 `COMPOSE_FILE` 不加 `nginx.yml`；主线 B 见附录 A。）
+
+> 切换模式前先备份（`pg_dump`）。`docker compose down` 不删卷，删数据要显式 `down -v`（不可逆）。
+
+---
+
+## 4. 生成密钥与口令（☁ 服务器）
 
 ```bash
-# 🖥 本地
-H=<IP>
-rsync -az --delete apps/login-web/dist/          ubuntu@$H:/opt/ark-iam/web/login/
-rsync -az --delete apps/platform-admin-web/dist/ ubuntu@$H:/opt/ark-iam/web/console/
-rsync -az --delete apps/tenant-admin-web/dist/   ubuntu@$H:/opt/ark-iam/web/tenant/
-```
-
-### 13. 上传源码与部署文件
-
-```bash
-# 🖥 本地（仓库根）
-H=<IP>
-rsync -az --delete \
-  --exclude node_modules --exclude .git --exclude .dsh --exclude .tmp \
-  --exclude output --exclude 'apps/*/dist' --exclude 'packages/*/dist' \
-  ./ ubuntu@$H:/opt/ark-iam/src/
-rsync -az deploy/ ubuntu@$H:/opt/ark-iam/deploy/
-```
-
-### 14. 上传证书（仅 A 方案需要）
-
-走 **B 方案（acme.sh）** 的话这步**跳过**——证书已经由 §5 的 `--install-cert` 直接写到
-`/opt/ark-iam/certs/` 了。走 A 方案（腾讯云签发的泛域名证书）才需要从本地传：
-
-```bash
-# 🖥 本地
-scp <域名>_bundle.crt ubuntu@$H:/opt/ark-iam/certs/fullchain.pem
-scp <域名>_bundle.key ubuntu@$H:/opt/ark-iam/certs/privkey.pem
-ssh ubuntu@$H 'chmod 600 /opt/ark-iam/certs/privkey.pem'
-```
-
-### 15. 生成密钥与口令
-
-```bash
-# ☁ 服务器
 cd /opt/ark-iam/secrets
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out oidc-key.pem
 chmod 600 oidc-key.pem
-echo "AES  : $(openssl rand -base64 24)"      # → .env GOLIB_AES_KEY
+echo "AES  : $(openssl rand -base64 24)"      # → .env GOLIB_AES_KEY（32 字符）
 echo "ENC  : $(openssl rand -hex 32)"         # → config.yaml oidc.encryptionKey
 echo "JWT  : $(openssl rand -hex 32)"         # → config.yaml jwt.signKey
-echo "BOOT : $(openssl rand -hex 32)"         # → .env BOOTSTRAP_TOKEN（临时）
-echo "DBPW : $(openssl rand -hex 24)"         # → .env POSTGRES_PASSWORD + DSN 口令
+echo "BOOT : $(openssl rand -hex 32)"         # → .env BOOTSTRAP_TOKEN（临时，初始化后清空）
+echo "DBPW : $(openssl rand -hex 24)"         # → .env POSTGRES_PASSWORD + DSN 口令（仅模式 B）
 echo "REDPW: $(openssl rand -hex 24)"         # → .env REDIS_PASSWORD + redis_config.password
 ```
 
 **这 6 个值直接决定能不能起来，先记到本地密码管理器。** `oidc-key.pem` 是 OP 签名私钥，
-初始化之后再换会让所有已签发 token 的 `kid` 失效，第一次就定好并纳入备份。
+首次初始化之后再换会让所有已签发 token 的 `kid` 失效，务必第一次就定好并纳入备份。
 
-### 16. 构建镜像
-
-```bash
-# ☁ 服务器
-cd /opt/ark-iam/deploy
-SRC_DIR=/opt/ark-iam/src docker compose build gateway
-```
-
-首次会拉 `golang:1.26-alpine`，5–10 分钟。若机器只有 2G 内存（编译 OOM），改成本地交叉构建后传镜像：
-
-```bash
-# 🖥 本地
-docker buildx build --platform linux/amd64 -t ark-iam-gateway:local \
-  -f apps/gateway/scripts/Dockerfile --load .
-docker save ark-iam-gateway:local | gzip | ssh ubuntu@$H 'gunzip | docker load'
-```
+> 各值写到哪个文件，见文末 [速查表](#速查哪个值写在哪里)。
 
 ---
 
-## 阶段 4　写配置（约 10 分钟）
+## 5. 写配置（☁ 服务器）
 
-### 17. 写 `.env`
+### 5.1 `.env`
 
 ```bash
-# ☁ 服务器
 cd /opt/ark-iam/deploy
 cp .env.example .env
 vim .env
 ```
 
-内容（`<...>` 换成阶段 15 的输出）：
+内容（`<...>` 换成 §4 的输出）：
 
 ```bash
 GOLIB_AES_KEY=<AES>
 BOOTSTRAP_TOKEN=<BOOT>
 
-# 数据层：自带容器
+# 数据层：自带容器（模式 B）。用已有实例（模式 A）则删掉本行与两个口令
 COMPOSE_FILE=docker-compose.yml:docker-compose.bundled.yml
 POSTGRES_PASSWORD=<DBPW>
 REDIS_PASSWORD=<REDPW>
@@ -342,16 +283,15 @@ SRC_DIR=/opt/ark-iam/src
 IMAGE_TAG=2026-12-01
 ```
 
-### 18. 写 `config.yaml`
+### 5.2 `config.yaml`
 
 ```bash
-# ☁ 服务器
 cp /opt/ark-iam/src/deploy/config/config.yaml.example /opt/ark-iam/config/config.yaml
 chmod 600 /opt/ark-iam/config/config.yaml
 vim /opt/ark-iam/config/config.yaml
 ```
 
-只改这 4 处，其余保持模板原样：
+只改这 4 处，其余保持模板原样（`grep CHANGE_ME` 确认改净）：
 
 ```yaml
 db_configs:
@@ -369,38 +309,138 @@ jwt:
   signKey: "<JWT>"
 ```
 
-顺手删掉模板里注释掉的备用 `- dsn:` 行，避免下次改错。
+- 模式 A（已有实例）时主机名改实际地址（宿主机实例写 `host.docker.internal`）；
+- 顺手删掉模板里注释掉的备用 `- dsn:` 行，避免下次改错；
+- `oidc.issuer` / `oidc.consoles.*` 已按三个正式域名填好，确认无误即可——**它们是"只写一次"的**
+  （初始化时写进内置 OIDC 客户端回调白名单，之后改配置不回写；要改只能去控制台「OAuth 客户端」页手工改
+  `redirect_uris`）。**先定域名、再初始化。**
 
-> `.env` 的 `POSTGRES_PASSWORD` 与 DSN 里的口令**必须是同一个值**；
-> 不一致的报错是 `password authentication failed`，容易误判成网络问题。
+> `.env` 的 `POSTGRES_PASSWORD` 与 DSN 里的口令**必须是同一个值**；不一致的报错是
+> `password authentication failed`，容易误判成网络问题。
 
-### 19. 放行运维出口 IP 到初始化接口
+### 5.3 放行运维出口 IP 到初始化接口
 
 ```bash
 # 🖥 本地
 curl ifconfig.me
 ```
 
+把该 IP 填进 nginx 配置的 `/install/initialize` 段（`iam-host.conf` 的 `allow` 行）：
+
 ```nginx
-# ☁ 服务器：/opt/ark-iam/deploy/nginx/iam.conf
-allow 203.0.113.10;   # ← 换成上一条命令的输出
+allow 127.0.0.1;
+allow ::1;
+allow <你的出口 IP>;   # ← 换成上一条命令的输出
+deny all;
 ```
 
-`/install/initialize` 等价于「创建平台管理员」的权限，默认只放行本机与这里填的 IP。
+`/install/initialize` 等价于「创建平台管理员」的权限，默认只放行本机与该 IP。
+
+### 5.4 安装宿主机 nginx 站点（主线 A）
+
+```bash
+# 🖥 本地：上传站点配置与反代片段
+scp deploy/nginx/iam-host.conf root@<IP>:/etc/nginx/sites-available/iam.conf
+scp deploy/nginx/proxy.inc     root@<IP>:/etc/nginx/snippets/iam-proxy.inc
+
+# ☁ 服务器：启用并校验
+sudo ln -sf /etc/nginx/sites-available/iam.conf /etc/nginx/sites-enabled/iam.conf
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+> 主线 B（compose 自带 nginx）跳过本节，改用 `nginx/iam.conf` + `docker-compose.nginx.yml`，
+> 见 [附录 A](#附录-a专用服务器形态compose-自带-nginx--泛域名证书)。
+>
+> 若宿主机 nginx 是 **1.24（< 1.25.1）**，不支持 `http2 on;` 指令，只能写 `listen 443 ssl http2;`
+> （`iam-host.conf` 已按此写好，勿改回 `http2 on;`，否则 nginx 启动失败）。
+> `nginx -t` 可能打印 `protocol options redefined for 0.0.0.0:443` 警告，来自共存旧站点，不影响本项目。
 
 ---
 
-## 阶段 5　启动与初始化（约 15 分钟）
+## 6. 构建与上传（🖥 本地 → ☁ 服务器）
 
-### 20. 起服务
+### 6.1 构建三个前端
 
 ```bash
-# ☁ 服务器
+# 🖥 本地（仓库根）
+nvm use && pnpm install
+pnpm build:login && pnpm build:web && pnpm build:tenant
+```
+
+### 6.2 上传前端产物（**结尾必须带斜杠**）
+
+```bash
+# 🖥 本地
+H=<IP>
+rsync -az --delete apps/login-web/dist/          ubuntu@$H:/opt/ark-iam/web/login/
+rsync -az --delete apps/platform-admin-web/dist/ ubuntu@$H:/opt/ark-iam/web/console/
+rsync -az --delete apps/tenant-admin-web/dist/   ubuntu@$H:/opt/ark-iam/web/tenant/
+```
+
+> **尾随斜杠不能漏**。漏掉的后果不是"少一个文件"，而是 nginx root 下多套一层 `dist/`，
+> 表现为 `/login` → 404、`/` → 403（`directory index ... is forbidden`）。`nginx -t` 查不出来，
+> 只有 `error.log` 里的 `open() ".../index.html" failed` 能定位。
+
+### 6.3 上传源码与部署文件
+
+```bash
+# 🖥 本地（仓库根）
+H=<IP>
+rsync -az --delete \
+  --exclude node_modules --exclude .git --exclude .dsh --exclude .tmp \
+  --exclude output --exclude 'apps/*/dist' --exclude 'packages/*/dist' \
+  ./ ubuntu@$H:/opt/ark-iam/src/
+rsync -az --delete deploy/ ubuntu@$H:/opt/ark-iam/deploy/
+```
+
+### 6.4 构建镜像（**本地交叉编译 + docker load，服务器不编译**）
+
+> ⚠️ **不要在 4G/4GiB 内存的机器上跑 `docker compose build`**。7 个 Go 模块全量编译会把宿主内存
+> 打满、swap 抖动，连 sshd 一起拖死，只能从控制台强制重启。正确做法是本地交叉编译、服务器只
+> `docker load`（约 30 秒）。仓库含 `go.work`，全部 Dockerfile 与模块均为 **Go 1.27**。
+
+```bash
+# 🖥 本地（仓库根，Mac arm64 上交叉编译 amd64）
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" \
+  -o /tmp/arkiam-gateway ./apps/gateway/cmd
+
+# 最小运行镜像（不 COPY 仓库里的 dev config / dev 私钥）
+mkdir -p /tmp/gwimg && cp /tmp/arkiam-gateway /tmp/gwimg/gateway
+cat > /tmp/gwimg/Dockerfile <<'EOF'
+FROM alpine:3.22
+RUN apk add --no-cache tzdata ca-certificates
+COPY gateway /app/gateway
+WORKDIR /app
+EXPOSE 8100
+ENTRYPOINT ["/app/gateway"]
+EOF
+
+# buildx 会往 ~/.docker/buildx 写活动文件；被沙箱/权限挡住时用 DOCKER_CONFIG 指到可写目录
+cd /tmp/gwimg && DOCKER_CONFIG=<可写目录> docker build --platform linux/amd64 \
+  -t ark-iam-gateway:2026-12-01 .
+
+docker save ark-iam-gateway:2026-12-01 | gzip -1 | ssh ubuntu@$H 'gunzip | docker load'
+```
+
+服务器侧 `docker compose up -d gateway` 会直接用这个镜像（compose 里虽有 `build:` 段，但镜像已存在则不重建）。
+
+> 只有在内存 ≥ 8 GiB 的机器上，才建议直接在服务器 `SRC_DIR=/opt/ark-iam/src docker compose build gateway`。
+
+---
+
+## 7. 首次启动 + 初始化（☁ 服务器）
+
+### 7.1 起服务
+
+```bash
 cd /opt/ark-iam/deploy
 docker compose up -d
-docker compose ps                                   # 4 个服务；gateway/postgres/redis 应 healthy
+docker compose ps                                   # gateway(+postgres/redis，若模式 B) 应 healthy
 curl -s http://127.0.0.1:8100/install/status        # {"initialized":false,...}
 ```
+
+主线 A 下 `docker compose config --services` 期望只有 `gateway`（+ `postgres`/`redis` 若模式 B），
+**不含 nginx**——`up -d` 不会抢 80/443。
 
 此时业务接口一律 409（`107004`）属**预期**：库还没初始化，`BootstrapGuard` 在拦。
 
@@ -412,12 +452,12 @@ docker compose logs --tail=50 gateway
 
 | 日志关键字 | 处理 |
 |---|---|
-| `cookieSecure must be true` / `encryptionKey must be configured` | 阶段 18 没填全（`server.env: prod` 的 fail-closed 校验） |
-| `password authentication failed` | `.env` 与 DSN 口令不一致 |
+| `cookieSecure must be true` / `encryptionKey must be configured` | §5.2 没填全（`server.env: prod` 的 fail-closed 校验） |
+| `password authentication failed` | `.env` 与 DSN 口令不一致，或 DSN 未 URL 编码 |
 | `connection refused` / `no such host` | `config.yaml` 主机名写错：自带容器是 `postgres` / `redis`，不是 `localhost` |
-| `open /app/secrets/oidc-key.pem: is a directory` | 阶段 15 的文件没生成，Docker 把挂载点建成了目录：`rm -rf` 后重建文件 |
+| `open /app/secrets/oidc-key.pem: is a directory` | §4 的文件没生成，Docker 把挂载点建成了目录：删掉目录重建文件 |
 
-### 21. 浏览器完成初始化
+### 7.2 浏览器完成初始化
 
 打开 **https://iam.nohowlab.top/install**：
 
@@ -427,26 +467,26 @@ docker compose logs --tail=50 gateway
 
 看到「内置数据已写入」即完成，**端点从此永久自锁**（再次调用返回 409）。
 
-### 22. 立刻收口
+### 7.3 立刻收口（必做）
 
 ```bash
 # ☁ 服务器
 cd /opt/ark-iam/deploy
 sed -i 's/^BOOTSTRAP_TOKEN=.*/BOOTSTRAP_TOKEN=/' .env
-docker compose up -d gateway                       # 重建容器，环境里不再有令牌
+docker compose up -d gateway                        # 重建容器，环境里不再有令牌
 
-# nginx：删掉自己的 allow 行，只留本机放行
-vim nginx/iam.conf
-docker compose exec nginx nginx -t && docker compose exec nginx nginx -s reload
+# nginx：删掉自己的 allow 行，只留本机放行（或整段 location 删掉）
+vim /etc/nginx/sites-available/iam.conf
+sudo nginx -t && sudo systemctl reload nginx        # 主线 B 用：docker compose exec nginx nginx -s reload
 ```
 
 这一步不做，等于把「创建平台管理员」的权限长期挂在公网。
 
 ---
 
-## 阶段 6　验收（约 10 分钟）
+## 8. 验收（约 10 分钟）
 
-### 23. 命令行
+### 8.1 命令行
 
 ```bash
 # 🖥 本地
@@ -461,9 +501,9 @@ curl -s -H "Referer: https://iam-tenant.nohowlab.top/login"  https://iam-tenant.
 
 期望：前两条都是 `platform_admin_web`，第三条是 `tenant_admin_web`。若租户控制台也返回
 `platform_admin_web`，说明 `oidc.consoles.tenantAdminWeb` 与访问 Host 不匹配（两个控制台客户端
-必须落在各自独立 Host 上，见 README §0）。
+必须落在各自独立 Host 上，见 §1.3）。
 
-### 24. 浏览器
+### 8.2 浏览器
 
 - [ ] `https://iam.nohowlab.top/login` 正常显示登录页，无证书告警
 - [ ] `https://iam-platform.nohowlab.top` 跳登录 → 初始管理员能进，侧栏菜单出现
@@ -471,79 +511,95 @@ curl -s -H "Referer: https://iam-tenant.nohowlab.top/login"  https://iam-tenant.
 - [ ] 平台控制台登出后，刷新租户控制台立即回到登录页（共享 Redis 的会话活性校验生效）
 - [ ] 控制台静置超过 token 有效期仍能用（iframe 静默续期没被 CSP 挡住）
 
+> **入口是控制台，不是 `/login`**：`/login` 只是 OP 登录 UI，必须由 OIDC 授权请求带 `authRequestID`
+> 进来才能正常渲染。手动打开 `/login` 会看到「缺少认证请求 ID / 认证请求无效」两条红框，属**预期**
+> （不是部署问题）。正常链路：
+> ```
+> https://iam-platform.nohowlab.top
+>   → /oidc/authorize?client_id=platform_admin_web&...
+>   → 302 /oidc/sso-login?authRequestID=ar-xxx
+>   → 302 /login?authRequestID=ar-xxx        ← 只有这个 URL 能正常渲染表单
+>   → 登录成功 → /auth/callback
+> ```
+> `authRequestID` 是一次性的，刷新同一个 `/login?authRequestID=...` 也可能报「请求无效」。
+
 ---
 
-## 阶段 7　上线后在腾讯云侧做的事
+## 9. 上线后在腾讯云侧做的事
 
-### 25. 自动快照
+### 9.1 自动快照
 
-CVM → 快照 → 自动快照策略：每天 1 次、保留 7 天，绑定实例。
-自带容器模式下 PG 数据就在系统盘，这是唯一的整体兜底。
+CVM → 快照 → 自动快照策略：每天 1 次、保留 7 天，绑定实例。自带容器模式下 PG 数据就在系统盘，
+这是唯一的整体兜底。
 
-### 26. 云监控告警
+### 9.2 云监控告警
 
 CPU > 80%、磁盘使用率 > 85%、公网出带宽打满，各配一条。
 
-### 27. 公安联网备案
+### 9.3 公安联网备案
 
-ICP 备案通过只是第一步：网站**上线后 30 日内**到「全国互联网安全管理服务平台」登记，
-腾讯云备案控制台有入口。漏了会被通知整改。
+ICP 备案通过只是第一步：网站**上线后 30 日内**到「全国互联网安全管理服务平台」登记，腾讯云备案
+控制台有入口。漏了会被通知整改。
 
-### 28. 备份 cron
+### 9.4 备份 cron（含 DB + 配置 + 密钥 + 证书）
 
 ```bash
 # ☁ 服务器
+mkdir -p /opt/ark-iam/backup
 crontab -e
 ```
+
+模式 B（自带容器）：
 
 ```
 20 3 * * * cd /opt/ark-iam/deploy && docker compose exec -T postgres pg_dump -U iam -d iam -Fc > /opt/ark-iam/backup/iam-$(date +\%F).dump && tar czf /opt/ark-iam/backup/secrets-$(date +\%F).tgz -C /opt/ark-iam config secrets certs && find /opt/ark-iam/backup -type f -mtime +14 -delete
 ```
 
-备份要能**恢复**才算数：每月挑一份 `pg_restore` 到临时库验证一次。
+模式 A（已有实例）：用一次性 `pg_dump` 容器连过去（主机按实际情况）：
 
----
-
-## 支线 A　轻量应用服务器（Lighthouse）
-
-只有两处不同，其余步骤与上文一致：
-
-1. 防火墙在**实例详情 → 防火墙**页签（没有"安全组"这个入口），同样加 `22 / 80 / 443` 三条；
-2. 若选的是 Docker 应用镜像，可能已自带 Docker，阶段 8 可跳过；带宽是套餐包月，打满会限速而非额外计费。
-
----
-
-## 支线 B　改用腾讯云数据库（PostgreSQL / Redis）
-
-替换阶段 17–18，其余不变：
-
-1. **云数据库 PostgreSQL**：同地域同 VPC，版本 ≥ 13；建库 `iam` + 账号；
-   PG 15+ 还要 `GRANT ALL ON SCHEMA public TO iam;`（否则建表被拒）；
-2. **云数据库 Redis**：选**标准版**并设密码。**不要启用 ACL 用户名**——当前配置只读
-   `addr` / `password` / `db`，读不到 username；
-3. 两个实例都**不开公网访问**，安全组放行 CVM 内网 IP；
-4. `.env` 删掉 `COMPOSE_FILE` 与两个数据层口令；
-5. `config.yaml` 换成内网地址：
-
-```yaml
-db_configs:
-  - dsn: "postgres://iam:<口令>@10.0.0.12:5432/iam?sslmode=disable&TimeZone=Asia/Shanghai"
-    service: iam
-
-redis_config:
-  addr: "10.0.0.13:6379"
-  password: "<Redis 密码>"
+```
+20 3 * * * docker run --rm --add-host host.docker.internal:host-gateway -e PGPASSWORD='<口令>' postgres:16-alpine pg_dump -h host.docker.internal -U iam -d iam -Fc > /opt/ark-iam/backup/iam-$(date +\%F).dump && tar czf /opt/ark-iam/backup/secrets-$(date +\%F).tgz -C /opt/ark-iam config secrets certs && find /opt/ark-iam/backup -type f -mtime +14 -delete
 ```
 
-6. 备份改为连实例导出：
+> 备份要能**恢复**才算数：每月挑一份 `pg_restore` 到临时库验证一次。
+
+---
+
+## 10. 日常运维：升级与回滚
 
 ```bash
-# ☁ 服务器
-docker run --rm -e PGPASSWORD='<口令>' postgres:16-alpine \
-  pg_dump -h 10.0.0.12 -U iam -d iam -Fc > /opt/ark-iam/backup/iam-$(date +%F).dump
+# 🖥 本地：改完代码 → 重新 build 前端 + rsync 产物/源码 + 交叉编译新镜像（§6）
+#        镜像 tag 用日期，便于回滚
+
+# ☁ 服务器：切 tag 重建（不再 build）
+cd /opt/ark-iam/deploy
+sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG=2026-12-15/' .env
+docker compose up -d gateway
+
+# 回滚：旧镜像仍在本地
+IMAGE_TAG=2026-12-01 docker compose up -d gateway
 ```
 
-云托管自带备份，但升级前仍建议手工导一份。
+- **升级前端**：重新 build → rsync 到 `/opt/ark-iam/web/*`，nginx 直接读磁盘，**不需要 reload**。
+- **版本升级后的内置菜单**：内置菜单只在首次初始化写入一次，升级新增的菜单**不会自动下发**——
+  `make print-builtin-menus` 对比 base 版差集后，到「菜单管理」页手工补录（见 run-and-deploy.md §2.6）。
+
+### 常用运维快查
+
+```bash
+cd /opt/ark-iam/deploy
+
+docker compose ps                                   # 容器状态（gateway 应 healthy）
+docker compose logs -f --tail=100 gateway           # 应用日志
+curl -s http://127.0.0.1:8100/oidc/healthz          # 进程存活
+curl -s https://iam.nohowlab.top/install/status     # 初始化状态
+
+docker compose restart gateway                      # 只重启应用
+docker compose up -d gateway                        # 配置/镜像变更后重建
+
+sudo nginx -t && sudo systemctl reload nginx        # 改了 iam-host.conf 后（主线 A）
+ls -l /opt/ark-iam/certs/                           # 证书时间戳（acme.sh 续期后应更新）
+```
 
 ---
 
@@ -553,215 +609,114 @@ docker run --rm -e PGPASSWORD='<口令>' postgres:16-alpine \
 |---|---|
 | `AES` | `.env` → `GOLIB_AES_KEY` |
 | `BOOT` | `.env` → `BOOTSTRAP_TOKEN`（初始化后清空） |
-| `DBPW` | `.env` → `POSTGRES_PASSWORD`；`config.yaml` → DSN 里的口令 |
-| `REDPW` | `.env` → `REDIS_PASSWORD`；`config.yaml` → `redis_config.password` |
+| `DBPW` | `.env` → `POSTGRES_PASSWORD`；`config.yaml` → DSN 里的口令（仅模式 B 两者都要） |
+| `REDPW` | `.env` → `REDIS_PASSWORD`；`config.yaml` → `redis_config.password`（仅模式 B 两者都要） |
 | `ENC` | `config.yaml` → `oidc.encryptionKey` |
 | `JWT` | `config.yaml` → `jwt.signKey` |
 | `oidc-key.pem` | 服务器 `/opt/ark-iam/secrets/`（compose 挂到容器 `/app/secrets/`） |
 | 证书 | 服务器 `/opt/ark-iam/certs/{fullchain.pem,privkey.pem}` |
 
-## 升级与回滚（上线后日常）
-
-```bash
-# 🖥 本地：改完代码重新 build 前端 + rsync 源码
-# ☁ 服务器
-cd /opt/ark-iam/deploy
-sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG=2026-12-15/' .env     # 新版本号，便于回滚
-docker compose build gateway && docker compose up -d gateway
-
-# 回滚
-IMAGE_TAG=2026-12-01 docker compose up -d gateway
-```
-
 ---
 
-## 附：本机实际形态（2026-12-02 部署记录）
+## 附录 A：专用服务器形态（compose 自带 nginx + 泛域名证书）
 
-这台 CVM 上 80/443 **已被宿主机 nginx 占用**（还有 logto、colour-demo 两个站点在跑），
-所以没有走本文主线的「compose 自带 nginx」，改成下面这套。换机器部署时先确认 80/443 是否空闲，
-再决定用哪种形态。
+对应 §0 的**主线 B**。仅当 80/443 完全空闲、且想用一张泛域名证书覆盖任意新增子域时使用。
+主线 A 的所有步骤照旧，只需替换下面几处。
 
-### A1. 反代落在宿主机 nginx
+### A.1 证书：泛域名（DNS-01 或付费 DV）
 
-| 仓库文件 | 服务器位置 | 说明 |
-|---|---|---|
-| `nginx/iam-host.conf` | `/etc/nginx/sites-available/iam.conf`（软链到 `sites-enabled/`） | 三个业务 Host + 裸域 301；root 直接指 `/opt/ark-iam/web/*` |
-| `nginx/proxy.inc` | `/etc/nginx/snippets/iam-proxy.inc` | 反代公用头（Host / X-Forwarded-*） |
+**方式一：Let's Encrypt 泛域名 + 自动续期（不花钱，需 DNSPod Token）**
 
-安装：
+前置：DNSPod Token（**不是**腾讯云 API 密钥）。DNSPod 控制台（`console.dnspod.cn`）→ 密钥管理
+→ 创建密钥 → 复制 `ID` 与 `Token`，权限只需「域名解析」。用 **root** 执行：
+
+```bash
+# ☁ 服务器，root
+sudo -i
+curl https://get.acme.sh | sh -s email=<你的邮箱>
+export DP_Id="<DNSPod Token ID>"
+export DP_Key="<DNSPod Token>"
+
+# v3 起默认 ZeroSSL（需 EAB），显式切回 Let's Encrypt
+~/.acme.sh/acme.sh --set-default-ca --server letsencrypt
+
+~/.acme.sh/acme.sh --issue --dns dns_dp -d nohowlab.top -d '*.nohowlab.top'
+
+~/.acme.sh/acme.sh --install-cert -d nohowlab.top \
+  --key-file       /opt/ark-iam/certs/privkey.pem \
+  --fullchain-file /opt/ark-iam/certs/fullchain.pem \
+  --reloadcmd      "docker compose -f /opt/ark-iam/deploy/docker-compose.yml exec -T nginx nginx -s reload || true"
+```
+
+坑点：
+
+1. `--reloadcmd` 末尾 `|| true` **必须**——证书要在 nginx 容器起来之前签好落盘，此时 reload 会失败，
+   加 `|| true` 让文件照常写入、不报错；nginx 首次启动直接读这两个文件，不需要额外 reload；
+2. `--reloadcmd` 里的 compose 路径必须与服务器实际路径一致（本文约定 `/opt/ark-iam/deploy`）；
+3. 必须显式 `--set-default-ca --server letsencrypt`，否则卡在 ZeroSSL EAB 注册；
+4. 用 root 跑（续期 cron 权限）。
+
+**方式二：腾讯云付费泛域名 DV 证书**
+
+SSL 证书控制台 → 申请证书 → 付费证书 → 域名类型选「泛域名」→ `*.nohowlab.top`。签发后按
+「Nginx 格式」下载，从本地 `scp` 上传：
 
 ```bash
 # 🖥 本地
-scp deploy/nginx/iam-host.conf root@<IP>:/etc/nginx/sites-available/iam.conf
-scp deploy/nginx/proxy.inc     root@<IP>:/etc/nginx/snippets/iam-proxy.inc
-
-# ☁ 服务器
-ln -sf /etc/nginx/sites-available/iam.conf /etc/nginx/sites-enabled/iam.conf
-nginx -t && systemctl reload nginx
+scp <域名>_bundle.crt ubuntu@<IP>:/opt/ark-iam/certs/fullchain.pem
+scp <域名>.key       ubuntu@<IP>:/opt/ark-iam/certs/privkey.pem
+ssh ubuntu@<IP> 'chmod 600 /opt/ark-iam/certs/privkey.pem'
 ```
 
-两个本机特有的坑：
+要点：
 
-- **nginx 1.24 不支持 `http2 on;`**（1.25.1+ 才有），只能写 `listen 443 ssl http2;`——写错会直接
-  启动失败；
-- `nginx -t` 会打印一条 `protocol options redefined for 0.0.0.0:443 in sites-enabled/logto`
-  警告，来自共存的旧站点，不影响本项目的 HTTP/2；要么忽略，要么给 logto 的 listen 也补上 `http2`。
+- **必须用 bundle 文件**（含中间证书）。只装单张 `.crt`，Chrome/curl 可能正常，但安卓 App、旧版
+  Java 客户端会报「证书链不完整」；用 `grep -c "BEGIN CERTIFICATE"` 确认 ≥ 2；
+- 链里 3 张正常（站点证书 + 中间 CA + 交叉签名根），不要删交叉签名根；
+- 核对 SAN：`openssl x509 -in fullchain.pem -noout -ext subjectAltName`，必须同时含
+  `DNS:*.nohowlab.top` 与 `DNS:nohowlab.top`（泛域名**不含**裸域，裸域 301 要用它）；
+- 腾讯云**免费证书是单域名、90 天**（SAN 只有 `nohowlab.top` + `www`），三个子域一个都不覆盖——
+  拿到证书先核对 SAN，没有 `DNS:*.nohowlab.top` 就换上面两种方式之一再往下走；
+- **续期**：付费证书到期需手工重签并覆盖两个文件；Let's Encrypt 方式由 acme.sh cron 自动完成。
 
-### A2. 证书用 HTTP-01 多域名，不是 DNS-01 泛域名
-
-没走 §5-B 的 `--dns dns_dp`（那需要 DNSPod Token），改用 **HTTP-01 一次签 5 个名字**，
-同样不花钱、不需要 API Token：
+### A.2 compose 组合与站点配置
 
 ```bash
-# ☁ 服务器（root）
-curl https://get.acme.sh | sh -s email=<你的邮箱>
-~/.acme.sh/acme.sh --set-default-ca --server letsencrypt
-~/.acme.sh/acme.sh --issue -w /var/www/acme \
-  -d nohowlab.top -d www.nohowlab.top \
-  -d iam.nohowlab.top -d iam-platform.nohowlab.top -d iam-tenant.nohowlab.top
-~/.acme.sh/acme.sh --install-cert -d nohowlab.top \
-  --key-file /opt/ark-iam/certs/privkey.pem \
-  --fullchain-file /opt/ark-iam/certs/fullchain.pem \
-  --reloadcmd "systemctl reload nginx"
+# deploy/.env：加载 nginx 叠加文件（+ 若自带数据层再加 bundled）
+COMPOSE_FILE=docker-compose.yml:docker-compose.nginx.yml:docker-compose.bundled.yml
+# 若用已有 PG/Redis：
+# COMPOSE_FILE=docker-compose.yml:docker-compose.nginx.yml
 ```
 
-前置：`iam-host.conf` 的 80 端口块里那条 `location /.well-known/acme-challenge/ { root /var/www/acme; }`
-**必须一直保留**，acme.sh 每 60 天左右续期都靠它。
+站点配置用仓库的 `nginx/iam.conf`（容器内路径 `/srv/*`、include `/etc/nginx/proxy.inc`），
+由 `docker-compose.nginx.yml` 挂载，**不需要** §5.4 的宿主机安装步骤。其余 §1.2/§1.3/§2–§9 照旧。
 
-两者的取舍：HTTP-01 的证书名字固定在签发那一刻（新增子域要重签）；泛域名证书能覆盖任意新增子域，
-但要 DNSPod Token 且走 DNS-01。当前 5 个名字固定，前者更简单。
+> 主线 B 的收口（§7.3）用 `docker compose exec nginx nginx -t && docker compose exec nginx nginx -s reload`；
+> 改的是 `nginx/iam.conf` 里的 `allow` 行 + `docker compose up -d` 重建 nginx。
 
-### A3. 起服务：nginx 已拆成独立叠加文件，`up -d` 不会抢 80/443
+### A.3 两种证书方案取舍
 
-nginx 服务从 base 文件移到了 `docker-compose.nginx.yml`（只有 80/443 空闲的专用服务器才加载），
-因此宿主 nginx 形态下 `docker compose up -d` 是安全的：
-
-```bash
-cd /opt/ark-iam/deploy
-docker compose config --services      # 期望：gateway / postgres / redis（不含 nginx）
-docker compose up -d
-docker compose ps
-```
-
-`.env` 里对应的组合（本机现状）：
-
-```bash
-COMPOSE_FILE=docker-compose.yml:docker-compose.bundled.yml
-```
-
-## 附 B：本次部署实录与踩坑（2026-12-02）
-
-### B1. 构建改成「本地交叉编译 + docker load」，服务器不参与编译
-
-**事故**：在 4 GiB 的 CVM 上直接 `docker compose build gateway`（7 个 Go 模块全量编译），
-内存被 swap 打满，整机 I/O 阻塞——不只是我们的服务，宿主 nginx、原有的两个站、甚至 sshd 全部失去响应，
-只能从腾讯云控制台强制重启。**现象特征**：`ping` 通、TCP 能握手（内核队列应答），但所有应用层超时。
-
-之后改成在本地构建、服务器只 `docker load`，全程 23 秒编译 + 几十 MB 传输：
-
-```bash
-# 🖥 本地（仓库根，Mac arm64 上交叉编译 amd64）
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /tmp/arkiam-gateway ./apps/gateway/cmd
-
-# 最小运行镜像（不 COPY 仓库里的 dev config / dev 私钥）
-mkdir -p /tmp/gwimg && cp /tmp/arkiam-gateway /tmp/gwimg/gateway
-cat > /tmp/gwimg/Dockerfile <<'EOF'
-FROM alpine:3.22
-RUN apk add --no-cache tzdata ca-certificates
-COPY gateway /app/gateway
-WORKDIR /app
-EXPOSE 8100
-ENTRYPOINT ["/app/gateway"]
-EOF
-
-# 注意：buildx 会往 ~/.docker/buildx 写活动文件，若被沙箱/权限挡住，改用 DOCKER_CONFIG 指到可写目录
-cd /tmp/gwimg && DOCKER_CONFIG=<可写目录> docker build --platform linux/amd64 -t ark-iam-gateway:<IMAGE_TAG> .
-
-docker save ark-iam-gateway:<IMAGE_TAG> | gzip -1 | ssh root@<IP> 'gunzip | docker load'
-```
-
-服务器侧 `docker compose up -d gateway` 会直接用这个镜像（compose 里有 `build:` 段，但只要镜像存在就不会重建）。
-
-> 附带修掉的真 bug：仓库 4 个 Dockerfile 原本是 `golang:1.26-alpine`，而 `go.work` 与 8 个模块都要求
-> `go 1.27.0`，**任何 `docker build` 都会在 `go work sync` 阶段失败**（`go.work requires go >= 1.27.0`）。
-> 已统一改为 `golang:1.27-alpine`。
-
-### B2. 前端产物上传必须带尾随斜杠
-
-```bash
-rsync -az --delete apps/login-web/dist/  <host>:/opt/ark-iam/web/login/   # ✅ 内容是根
-rsync -az --delete apps/login-web/dist   <host>:/opt/ark-iam/web/login/   # ❌ 变成 web/login/dist/
-```
-
-漏掉斜杠的后果不是"少一个文件"，而是 nginx 的 root 下多套一层 `dist/`，表现为
-`/login` → 404（找不到 index.html）、`/` → 403（`directory index ... is forbidden`）。
-看 `nginx -t` 和 `nginx -T` 都正常，只有 `error.log` 里的 `open() ".../index.html" failed` 能定位。
-
-### B3. 初始化完成后的入口是「控制台」，不是 `/login`
-
-`/login` 只是 OP 登录 UI，必须由 OIDC 授权请求带着 `authRequestID` 进来：
-
-```
-https://iam-platform.nohowlab.top
-  → /oidc/authorize?client_id=platform_admin_web&...
-  → 302 /oidc/sso-login?authRequestID=ar-xxx
-  → 302 /login?authRequestID=ar-xxx        ← 只有这个 URL 能正常渲染表单
-  → 登录成功 → /auth/callback
-```
-
-手动打开 `/login` 会看到「缺少认证请求 ID / 认证请求无效」两条红框，属**预期**（不是部署问题）。
-`authRequestID` 是一次性的，刷新同一个 `/login?authRequestID=...` 也可能报"请求无效"。
-
-初始化完成后的收口状态（应如此）：
-
-```bash
-curl -s https://iam.nohowlab.top/install/status
-# {"initialized":true,"tokenRequired":false,"schemaReady":true,...}
-
-curl -s -X POST https://iam.nohowlab.top/install/initialize   # 公网
-# nginx: 403（allow 127.0.0.1 / deny all）；本机: {"code":107002}（令牌已清）
-```
-
-### B4. 磁盘去哪了：Docker 29 用 containerd 存镜像
-
-`docker system df` 报镜像 9 GB，但 `/var/lib/docker` 只有 42 MB——**镜像在 `/var/lib/containerd`**
-（Docker 29 默认 containerd 镜像存储，`docker info` 的 driver 显示 `overlayfs`）。排查磁盘别只看 `/var/lib/docker`。
-
-这台机器 40 GB 盘的实际构成（清理前 32 G 占用）：
-
-| 位置 | 大小 | 性质 |
+| | HTTP-01 多域名（主线 A） | 泛域名（主线 B） |
 |---|---|---|
-| `/root/.npm` | 6.9 G | npm 缓存，可再生 |
-| `/var/lib/containerd` | 9.5 G | 镜像 + buildkit 构建缓存 |
-| `/usr` | 4.6 G | 系统 |
-| `/root/.cache`（uv/playwright）、`.local`、`.rustup`、`.vscode-server` | 1.8 G + 1.7 G + 1.4 G + 819 M | 各语言工具链与远端 IDE |
-| `/var/log/journal` | 4.0 G | systemd 日志 |
+| 需要 DNSPod Token | 否 | 是（DNS-01） |
+| 覆盖新增子域 | 需重签（名字固定） | 自动覆盖 |
+| 适用 | 域名集合固定（当前 5 个） | 子域会持续新增 |
 
-一次性清理（约 13 G，全部可再生）：
+---
 
-```bash
-docker builder prune -af          # 构建缓存
-npm cache clean --force           # npm 缓存
-journalctl --vacuum-size=100M     # 系统日志
-apt-get clean
-```
+## 排障索引
 
-### B5. 运维快查
+完整排障表见 [README.md §12](README.md)。这里列部署环节最常撞的几条：
 
-```bash
-cd /opt/ark-iam/deploy
-
-docker compose ps                                   # 三个容器状态（gateway 应 healthy）
-docker compose logs -f --tail=100 gateway           # 应用日志
-curl -s http://127.0.0.1:8100/oidc/healthz          # 进程存活
-curl -s https://iam.nohowlab.top/install/status     # 初始化状态
-
-docker compose restart gateway                      # 只重启应用
-docker compose up -d gateway                        # 配置/镜像变更后重建
-
-nginx -t && systemctl reload nginx                  # 改了 /etc/nginx/sites-available/iam.conf 后
-ls -l /opt/ark-iam/certs/                           # 证书文件时间戳（acme.sh 续期后应更新）
-
-# 升级：本地构建新镜像 → IMAGE_TAG 改版本 → 服务器 load → up -d
-# 回滚：IMAGE_TAG=<旧版本> docker compose up -d gateway
-```
+| 现象 | 排查 |
+|---|---|
+| `up -d` 后 gateway 立刻退出 | `secrets/oidc-key.pem` 不存在，Docker 建成了目录；删目录重建文件（§4） |
+| 502 Bad Gateway | gateway 是否 healthy；`docker compose logs gateway` 看是否配置 fail-closed 校验失败或数据层连不上 |
+| 前端 `/login` → 404、`/` → 403 | rsync 漏了尾随斜杠，静态目录多套一层 `dist/`（§6.2） |
+| `/login` 打开报「缺认证请求 ID」 | 预期行为，入口应从控制台进（§8.2） |
+| 租户控制台登录失败、平台正常 | `/config.json` 返回的 `clientId` 仍是 `platform_admin_web`；检查 `oidc.consoles.tenantAdminWeb` 与访问 Host |
+| 登录后立刻 401 | 服务器时钟漂移（§2.2），或 `oidc.issuer`/`audiences` 写错 |
+| 控制台闲置一会儿就被踢回登录 | 登录页带 `X-Frame-Options: SAMEORIGIN` 掐死静默续期 iframe；用 CSP `frame-ancestors` |
+| `/install/initialize` 返回 409 | 已初始化且永久自锁；要重来只能删库重建（run-and-deploy.md §2.3） |
+| `docker system df` 报镜像很大，`/var/lib/docker` 却很小 | Docker 29 用 containerd 存镜像，实际在 `/var/lib/containerd`，排查磁盘别只看 `/var/lib/docker` |
+| `nginx -t` 报 `http2 on` 不支持 | 宿主机 nginx 1.24 只能写 `listen 443 ssl http2;`（§5.4） |
