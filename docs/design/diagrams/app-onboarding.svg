@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 760 792" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="onb-title onb-desc" id="app-onboarding-root">
+        <title id="onb-title">新应用接入流程</title>
+        <desc id="onb-desc">七步接入：准备应用信息、平台创建应用、创建 OAuth 客户端，按客户端形态分前端 SPA（授权码 + PKCE）或后端服务（client_credentials 或 API Key），再对接令牌校验、可选接入 SLO，最后验收。</desc>
+        <defs>
+      <style>@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500;600&amp;family=Noto+Serif:ital@0;1&amp;family=Noto+Sans+KR:wght@400;500;600&amp;family=Noto+Serif+KR:wght@400&amp;family=Noto+Sans+TC:wght@400;500;600&amp;family=Noto+Serif+TC:wght@400&amp;display=swap');
+      #app-onboarding-root { --color-paper:#f5f5f5; --color-ink:#2d3142; --color-muted:#4f5d75; --color-accent:#bf4520;
+      --font-sans:'Geist','Noto Sans SC',system-ui,sans-serif; --font-serif:'Instrument Serif','Noto Serif SC',serif; --font-mono:'Geist Mono',ui-monospace,monospace; }
+      #app-onboarding-root { font-family: var(--font-sans); color: var(--color-ink); }
+      #app-onboarding-root .diagram-container { width:100%; overflow-x:auto; }
+      @media print {
+#app-onboarding-root .diagram-container { overflow-x:visible; }
+}</style>
+          <marker id="app-onboarding-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+          <marker id="app-onboarding-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
+        </defs>
+        <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+        <!-- ARROWS -->
+        <path d="M 380,116 V 148" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#app-onboarding-arrow)"/>
+        <path d="M 380,212 V 244" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#app-onboarding-arrow)"/>
+        <path d="M 380,320 V 352" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#app-onboarding-arrow)"/>
+        <!-- decision -> 4a (left) -->
+        <path d="M 300,388 H 200 Q 192,388 192,396 V 428" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#app-onboarding-arrow)"/>
+        <!-- decision -> 4b (right) -->
+        <path d="M 460,388 H 560 Q 568,388 568,396 V 428" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#app-onboarding-arrow)"/>
+        <!-- 4a -> 5 -->
+        <path d="M 192,492 V 512 Q 192,520 200,520 H 300 Q 308,520 308,528 V 556" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#app-onboarding-arrow)"/>
+        <!-- 4b -> 5 -->
+        <path d="M 568,492 V 512 Q 568,520 560,520 H 460 Q 452,520 452,528 V 556" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#app-onboarding-arrow)"/>
+        <!-- 5 -> 6 -->
+        <path d="M 380,616 V 648" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#app-onboarding-arrow)"/>
+        <path d="M 380,700 V 720" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#app-onboarding-arrow)"/>
+
+        <!-- NODES -->
+        <!-- 1 -->
+        <rect x="250" y="72" width="260" height="44" rx="6" fill="#f5f5f5"/>
+        <rect x="250" y="72" width="260" height="44" rx="6" fill="#4f5d75" fill-opacity="0.06" stroke="#4f5d75" stroke-opacity="0.5" stroke-width="1"/>
+        <text x="380" y="99" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">1. 准备应用信息</text>
+        <!-- 2 -->
+        <rect x="250" y="148" width="260" height="64" rx="6" fill="#f5f5f5"/>
+        <rect x="250" y="148" width="260" height="64" rx="6" fill="#4f5d75" fill-opacity="0.06" stroke="#4f5d75" stroke-opacity="0.5" stroke-width="1"/>
+        <text x="380" y="174" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">2. 平台创建应用</text>
+        <text x="380" y="192" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">POST /v1/platform/applications</text>
+        <!-- 3 -->
+        <rect x="230" y="244" width="300" height="76" rx="6" fill="#f5f5f5"/>
+        <rect x="230" y="244" width="300" height="76" rx="6" fill="#4f5d75" fill-opacity="0.06" stroke="#4f5d75" stroke-opacity="0.5" stroke-width="1"/>
+        <text x="380" y="270" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">3. 创建 OAuth 客户端</text>
+        <text x="380" y="288" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">POST /v1/platform/application-clients</text>
+        <text x="380" y="303" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">client_id · redirect_uris · grant_types</text>
+        <!-- decision -->
+        <polygon points="380,352 460,388 380,424 300,388" fill="#f5f5f5"/>
+        <polygon points="380,352 460,388 380,424 300,388" fill="#bf4520" fill-opacity="0.06" stroke="#bf4520" stroke-width="1.2"/>
+        <text x="380" y="392" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">客户端形态</text>
+        <text x="270" y="378" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="end">SPA</text>
+        <text x="490" y="378" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace">后端</text>
+        <!-- 4a -->
+        <rect x="92" y="428" width="200" height="64" rx="6" fill="#f5f5f5"/>
+        <rect x="92" y="428" width="200" height="64" rx="6" fill="#4f5d75" fill-opacity="0.06" stroke="#4f5d75" stroke-opacity="0.5" stroke-width="1"/>
+        <text x="192" y="454" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">4a. 授权码 + PKCE</text>
+        <text x="192" y="472" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">react-oidc-context</text>
+        <!-- 4b -->
+        <rect x="468" y="428" width="200" height="64" rx="6" fill="#f5f5f5"/>
+        <rect x="468" y="428" width="200" height="64" rx="6" fill="#4f5d75" fill-opacity="0.06" stroke="#4f5d75" stroke-opacity="0.5" stroke-width="1"/>
+        <text x="568" y="454" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">4b. client_credentials</text>
+        <text x="568" y="472" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">或 API Key</text>
+        <!-- 5 (focal) -->
+        <rect x="238" y="556" width="284" height="60" rx="6" fill="#f5f5f5"/>
+        <rect x="238" y="556" width="284" height="60" rx="6" fill="#bf4520" fill-opacity="0.08" stroke="#bf4520" stroke-width="1.4"/>
+        <text x="380" y="581" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">5. 对接令牌校验</text>
+        <text x="380" y="598" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">OIDC 鉴权中间件 · iss/aud · 会话活性</text>
+        <!-- 6 -->
+        <rect x="238" y="648" width="284" height="52" rx="6" fill="#f5f5f5"/>
+        <rect x="238" y="648" width="284" height="52" rx="6" fill="#4f5d75" fill-opacity="0.06" stroke="#4f5d75" stroke-opacity="0.5" stroke-width="1"/>
+        <text x="380" y="671" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">6. 可选：接入 SLO</text>
+        <text x="380" y="688" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">back_channel_logout_uri</text>
+        <!-- 7 -->
+        <rect x="238" y="720" width="284" height="48" rx="6" fill="#f5f5f5"/>
+        <rect x="238" y="720" width="284" height="48" rx="6" fill="#4f5d75" fill-opacity="0.06" stroke="#4f5d75" stroke-opacity="0.5" stroke-width="1"/>
+        <text x="380" y="742" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">7. 验收</text>
+        <text x="380" y="759" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">SSO 免密 · 登出即失效 · 审计</text>
+      </svg>

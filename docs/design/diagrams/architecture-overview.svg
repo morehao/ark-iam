@@ -1,0 +1,153 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="arch-title arch-desc" id="architecture-overview-root">
+        <title id="arch-title">Ark IAM 架构总览</title>
+        <desc id="arch-desc">三层架构：React 前端经 Host 解析中间件进入 gateway 聚合进程，后者调用 auth、platformadmin、tenantadmin 与目录域，各域共享 pkg 公共层与 contract 契约模块，并访问 PostgreSQL、Redis 与 OpenTelemetry。</desc>
+        <defs>
+      <style>@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500;600&amp;family=Noto+Serif:ital@0;1&amp;family=Noto+Sans+KR:wght@400;500;600&amp;family=Noto+Serif+KR:wght@400&amp;family=Noto+Sans+TC:wght@400;500;600&amp;family=Noto+Serif+TC:wght@400&amp;display=swap');
+      #architecture-overview-root { --color-paper:   #f5f5f5;
+      --color-ink:     #2d3142;
+      --color-muted:   #4f5d75;
+      --color-accent:  #bf4520;
+      --font-sans:     'Geist', 'Noto Sans SC', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif SC', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace; }
+      #architecture-overview-root { font-family: var(--font-sans); color: var(--color-ink); }
+      #architecture-overview-root .diagram-container { width: 100%; overflow-x: auto; }
+      @media print {
+#architecture-overview-root .diagram-container { overflow-x: visible; }
+}</style>
+          <marker id="architecture-overview-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+          <marker id="architecture-overview-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
+          <marker id="architecture-overview-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+        </defs>
+        <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+        <!-- ============ ZONES ============ -->
+        <!-- Frontend band -->
+        <rect x="40" y="40" width="1200" height="120" rx="8" fill="#4f5d75" fill-opacity="0.05" stroke="#4f5d75" stroke-opacity="0.28" stroke-width="1"/>
+        <text x="60" y="62" fill="#4f5d75" font-size="11" font-family="'Geist Mono',monospace" letter-spacing="0.10em">前端 · React 18 + Vite · pnpm monorepo</text>
+        <!-- Backend band -->
+        <rect x="40" y="184" width="1200" height="316" rx="8" fill="#4f5d75" fill-opacity="0.05" stroke="#4f5d75" stroke-opacity="0.28" stroke-width="1"/>
+        <text x="60" y="206" fill="#4f5d75" font-size="11" font-family="'Geist Mono',monospace" letter-spacing="0.10em">后端 · Gin + GORM · Go workspace</text>
+        <!-- gateway subzone -->
+        <rect x="300" y="220" width="620" height="128" rx="8" fill="#2e5aa8" fill-opacity="0.05" stroke="#2e5aa8" stroke-opacity="0.26" stroke-width="1"/>
+        <text x="318" y="240" fill="#2e5aa8" font-size="10" font-family="'Geist Mono',monospace" letter-spacing="0.08em">gateway :8100 · 单体聚合部署</text>
+        <!-- Infra band -->
+        <rect x="40" y="524" width="1200" height="150" rx="8" fill="#4f5d75" fill-opacity="0.05" stroke="#4f5d75" stroke-opacity="0.28" stroke-width="1"/>
+        <text x="60" y="546" fill="#4f5d75" font-size="11" font-family="'Geist Mono',monospace" letter-spacing="0.10em">基础设施</text>
+
+        <!-- ============ ARROWS (before boxes) ============ -->
+        <!-- 前端 4 箱汇聚到 Host：各自底部垂直出，水平汇到 x=590 总线下行到 Host 顶 -->
+        <path d="M 180,140 V 164 Q 180,172 188,172 H 582 Q 590,172 590,180 V 248" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#architecture-overview-arrow)"/>
+        <path d="M 420,140 V 172" fill="none" stroke="#4f5d75" stroke-width="1.2"/>
+        <path d="M 660,140 V 160 Q 660,168 652,168 H 598 Q 590,168 590,176" fill="none" stroke="#4f5d75" stroke-width="1.2"/>
+        <!-- oidc 也并入总线 -->
+        <path d="M 900,140 V 152 Q 900,160 892,160 H 598 Q 590,160 590,168" fill="none" stroke="#4f5d75" stroke-width="1.2"/>
+        <!-- Host 底 -> auth 顶（独立端口 x=392） -->
+        <path d="M 500,268 H 420 Q 412,268 412,276 V 320 Q 412,328 412,328 V 356" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#architecture-overview-arrow)"/>
+        <!-- Host 底 -> platformadmin 顶（直下 x=620） -->
+        <path d="M 620,288 V 356" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#architecture-overview-arrow)"/>
+        <!-- Host 底 -> tenantadmin 顶（独立端口 x=856） -->
+        <path d="M 680,268 H 848 Q 856,268 856,276 V 320 Q 856,328 856,328 V 356" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#architecture-overview-arrow)"/>
+        <!-- 三域底 -> pkg 顶（独立端口 580 / 620 / 688） -->
+        <path d="M 392,412 V 436 Q 392,444 400,444 H 572 Q 580,444 580,452 V 460" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#architecture-overview-arrow)"/>
+        <path d="M 620,412 V 460" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#architecture-overview-arrow)"/>
+        <path d="M 856,412 V 436 Q 856,444 848,444 H 696 Q 688,444 688,452 V 460" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#architecture-overview-arrow)"/>
+        <!-- appassembly 底 -> pkg 左（虚线，水平进左边缘 x=540,y=480） -->
+        <path d="M 180,300 V 480 Q 180,488 188,488 H 540" fill="none" stroke="#bf4520" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#architecture-overview-arrow-accent)"/>
+        <!-- pkg 右 -> contract 左（水平） -->
+        <path d="M 740,480 H 1000" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#architecture-overview-arrow)"/>
+        <!-- pkg 底 -> Redis 顶（竖直穿过 infra 带） -->
+        <path d="M 600,500 V 576" fill="none" stroke="#2e5aa8" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#architecture-overview-arrow-link)"/>
+
+        <!-- ============ FRONT-END NODES ============ -->
+        <!-- Login web -->
+        <rect x="80" y="80" width="200" height="60" rx="6" fill="#f5f5f5"/>
+        <rect x="80" y="80" width="200" height="60" rx="6" fill="#4f5d75" fill-opacity="0.06" stroke="#4f5d75" stroke-opacity="0.5" stroke-width="1"/>
+        <text x="180" y="106" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">login-web :4000</text>
+        <text x="180" y="124" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">登录门户 · 非 OIDC Client</text>
+        <!-- platform web -->
+        <rect x="320" y="80" width="200" height="60" rx="6" fill="#f5f5f5"/>
+        <rect x="320" y="80" width="200" height="60" rx="6" fill="#4f5d75" fill-opacity="0.06" stroke="#4f5d75" stroke-opacity="0.5" stroke-width="1"/>
+        <text x="420" y="106" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">platform-admin-web :4001</text>
+        <text x="420" y="124" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">平台管理台</text>
+        <!-- tenant web -->
+        <rect x="560" y="80" width="200" height="60" rx="6" fill="#f5f5f5"/>
+        <rect x="560" y="80" width="200" height="60" rx="6" fill="#4f5d75" fill-opacity="0.06" stroke="#4f5d75" stroke-opacity="0.5" stroke-width="1"/>
+        <text x="660" y="106" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">tenant-admin-web :4002</text>
+        <text x="660" y="124" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">租户管理台</text>
+        <!-- oidc sdk -->
+        <rect x="800" y="80" width="220" height="60" rx="6" fill="#f5f5f5"/>
+        <rect x="800" y="80" width="220" height="60" rx="6" fill="#4f5d75" fill-opacity="0.06" stroke="#4f5d75" stroke-opacity="0.5" stroke-width="1"/>
+        <text x="910" y="106" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">react-oidc-context</text>
+        <text x="910" y="124" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">Auth Code + PKCE</text>
+
+        <!-- ============ BACKEND NODES ============ -->
+        <!-- HostResolveMiddleware (focal accent) -->
+        <rect x="500" y="248" width="180" height="40" rx="6" fill="#f5f5f5"/>
+        <rect x="500" y="248" width="180" height="40" rx="6" fill="#bf4520" fill-opacity="0.08" stroke="#bf4520" stroke-width="1.4"/>
+        <text x="590" y="267" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">HostResolveMiddleware</text>
+        <text x="590" y="282" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">Host → issuer → pkg/oidcctx</text>
+
+        <!-- auth -->
+        <rect x="320" y="356" width="144" height="56" rx="6" fill="#f5f5f5"/>
+        <rect x="320" y="356" width="144" height="56" rx="6" fill="#4f5d75" fill-opacity="0.06" stroke="#4f5d75" stroke-opacity="0.5" stroke-width="1"/>
+        <text x="392" y="380" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">auth :8081</text>
+        <text x="392" y="397" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">认证网关 + OIDC OP</text>
+        <!-- platformadmin -->
+        <rect x="540" y="356" width="160" height="56" rx="6" fill="#f5f5f5"/>
+        <rect x="540" y="356" width="160" height="56" rx="6" fill="#4f5d75" fill-opacity="0.06" stroke="#4f5d75" stroke-opacity="0.5" stroke-width="1"/>
+        <text x="620" y="380" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">platformadmin :8082</text>
+        <text x="620" y="397" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">平台管理</text>
+        <!-- tenantadmin -->
+        <rect x="776" y="356" width="160" height="56" rx="6" fill="#f5f5f5"/>
+        <rect x="776" y="356" width="160" height="56" rx="6" fill="#4f5d75" fill-opacity="0.06" stroke="#4f5d75" stroke-opacity="0.5" stroke-width="1"/>
+        <text x="856" y="380" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">tenantadmin :8083</text>
+        <text x="856" y="397" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">租户自服务</text>
+        <!-- appassembly (left) -->
+        <rect x="80" y="244" width="200" height="56" rx="6" fill="#f5f5f5"/>
+        <rect x="80" y="244" width="200" height="56" rx="6" fill="#bf4520" fill-opacity="0.06" stroke="#bf4520" stroke-opacity="0.6" stroke-width="1"/>
+        <text x="180" y="268" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">pkg/appassembly</text>
+        <text x="180" y="285" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">内部装配层 · 不对外</text>
+        <!-- pkg (shared) -->
+        <rect x="540" y="460" width="200" height="40" rx="6" fill="#f5f5f5"/>
+        <rect x="540" y="460" width="200" height="40" rx="6" fill="#4f5d75" fill-opacity="0.08" stroke="#4f5d75" stroke-opacity="0.55" stroke-width="1"/>
+        <text x="640" y="478" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">pkg 公共层</text>
+        <text x="640" y="492" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">dao · model · core · credential</text>
+        <!-- contract (bottom of backend) -->
+
+        <!-- ============ INFRA NODES ============ -->
+        <!-- PostgreSQL -->
+        <rect x="120" y="576" width="220" height="72" rx="6" fill="#f5f5f5"/>
+        <rect x="120" y="576" width="220" height="72" rx="6" fill="#4f5d75" fill-opacity="0.06" stroke="#4f5d75" stroke-opacity="0.5" stroke-width="1"/>
+        <text x="230" y="606" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">PostgreSQL</text>
+        <text x="230" y="624" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">iam 库 · 主数据 + 域名/binding</text>
+        <!-- Redis -->
+        <rect x="420" y="576" width="220" height="72" rx="6" fill="#f5f5f5"/>
+        <rect x="420" y="576" width="220" height="72" rx="6" fill="#4f5d75" fill-opacity="0.06" stroke="#4f5d75" stroke-opacity="0.5" stroke-width="1"/>
+        <text x="530" y="606" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">Redis</text>
+        <text x="530" y="624" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">SSO 会话 · 授权状态 · SLO 队列</text>
+        <!-- OTel -->
+        <rect x="720" y="576" width="220" height="72" rx="6" fill="#f5f5f5"/>
+        <rect x="720" y="576" width="220" height="72" rx="6" fill="#4f5d75" fill-opacity="0.06" stroke="#4f5d75" stroke-opacity="0.5" stroke-width="1"/>
+        <text x="830" y="606" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">OpenTelemetry Collector</text>
+        <text x="830" y="624" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">链路追踪</text>
+        <!-- contract -->
+        <rect x="1000" y="440" width="216" height="56" rx="6" fill="#f5f5f5"/>
+        <rect x="1000" y="440" width="216" height="56" rx="6" fill="#4f5d75" fill-opacity="0.06" stroke="#4f5d75" stroke-opacity="0.5" stroke-width="1"/>
+        <text x="1108" y="464" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">contract 契约 module</text>
+        <text x="1108" y="481" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">claims · Identity · Verifier</text>
+
+        <!-- fix contract arrow: pkg right edge to contract left -->
+        <!-- removed earlier overlapping arrow; draw clean one -->
+
+        <!-- ============ LEGEND ============ -->
+        <line x1="40" y1="694" x2="1240" y2="694" stroke="#2d3142" stroke-opacity="0.10" stroke-width="0.8"/>
+        <text x="40" y="710" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" letter-spacing="0.14em">图例</text>
+        <rect x="120" y="702" width="12" height="10" rx="2" fill="#2d3142" fill-opacity="0.18" stroke="#4f5d75" stroke-opacity="0.5"/>
+        <text x="140" y="711" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace">组件</text>
+        <rect x="240" y="702" width="12" height="10" rx="2" fill="#bf4520" fill-opacity="0.10" stroke="#bf4520"/>
+        <text x="260" y="711" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace">焦点（装配层 / Host 解析）</text>
+        <line x1="470" y1="707" x2="500" y2="707" stroke="#2e5aa8" stroke-width="1.2" stroke-dasharray="5,4"/>
+        <text x="508" y="711" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace">数据访问</text>
+      </svg>

@@ -65,60 +65,7 @@
 
 ### 2.1 架构总览
 
-```mermaid
-flowchart TB
-    subgraph FE["前端（React 18 + Vite，pnpm monorepo）"]
-        LW["login-web :4000<br/>登录门户（非 OIDC Client）"]
-        PW["platform-admin-web :4001<br/>平台管理台"]
-        TW["tenant-admin-web :4002<br/>租户管理台"]
-        OIDCSDK["react-oidc-context / oidc-client-ts<br/>（Authorization Code + PKCE）"]
-    end
-
-    subgraph BE["后端（Gin + GORM，Go workspace）"]
-        subgraph GATEWAY["gateway :8100（单体聚合部署）"]
-            HR["HostResolveMiddleware<br/>（仅 gateway 组合根按 oidc.enableHostBinding 挂载）<br/>平台/中央 Host（oidc.issuer 的 host，如 localhost:8100）<br/>D primary Host（如 login.acme.com）/ alias Host（如 sso.acme.com）<br/>Host → iam_console_binding（enable）→ 未命中再查 iam_domain<br/>→ 写 pkg/oidcctx"]
-            AUTH["auth :8081<br/>认证网关 + OIDC Provider"]
-            PLAT["platformadmin :8082<br/>平台管理"]
-            TENANT["tenantadmin :8083<br/>租户自服务"]
-            DIR["DomainDirectory 目录域<br/>（/v1/rp/directory/*）"]
-        end
-        SDKSERVER["pkg/appassembly 内部装配层<br/>appassembly.New + App.Mount<br/>形态 2：多 app 装配（ark-iam 自身，不对外）"]
-        CONTRACT["contract 契约 module<br/>claims / Identity / Verifier·KeySource 接口 / 目录 DTO<br/>（仅 stdlib + jwt）"]
-        PKG["pkg 公共层<br/>config / dbclient / middleware / code<br/>model·dao·object / core/&lt;域&gt; / credential<br/>oidckit / identity / sso / audit / seed / testsetup"]
-    end
-
-    subgraph INFRA["基础设施"]
-        PG[("PostgreSQL<br/>iam 库（主数据 + iam_domain / iam_console_binding）")]
-        REDIS[("Redis<br/>SSO 会话 / 授权状态 / 令牌元数据 / SLO 队列")]
-        OTLP[("OpenTelemetry Collector<br/>链路追踪")]
-    end
-
-    OIDCSDK -->|"/oidc/*"| HR
-    LW -->|"POST /oidc/login 等"| HR
-    PW -->|"业务请求"| HR
-    TW -->|"业务请求"| HR
-    HR -->|"命中平台/中央或启用中的租户 Host：协议与认证请求继续"| AUTH
-    HR -->|"/v1/platform/*"| PLAT
-    HR -->|"/v1/tenant/*"| TENANT
-    HR -.->|"alias 命中：302（非 GET/HEAD 405）<br/>未知 Host / 未启用 / 其它域名状态：404"| R["Host 路由层直接返回状态码"]
-    AUTH --> PKG
-    PLAT --> PKG
-    TENANT --> PKG
-    DIR --> PKG
-    AUTH --> CONTRACT
-    PLAT --> CONTRACT
-    TENANT --> CONTRACT
-    PKG --> CONTRACT
-    SDKSERVER -.编排复用各域库.-> AUTH
-    SDKSERVER -.编排复用各域库.-> PLAT
-    SDKSERVER -.编排复用各域库.-> TENANT
-    SDKSERVER -.编排 DomainDirectory.-> DIR
-    SDKSERVER --> PKG
-    SDKSERVER --> CONTRACT
-    PKG --> PG
-    PKG --> REDIS
-    PKG --> OTLP
-```
+![架构总览](diagrams/architecture-overview.svg)
 
 > **单 issuer 与多 issuer 两种运行时形态**：`auth` / `platformadmin` / `tenantadmin` 作为独立进程运行时是**单 issuer**——issuer 恒取各自 `oidc.issuer` 配置（如 `http://localhost:8081/oidc`），没有任何 Host 解析；只有 `gateway` 聚合进程在 `oidc.enableHostBinding=true` 时于组合根挂上 Host 解析中间件，按请求 Host 选用 D 租户的 issuer（详见 §2.4）。
 
@@ -142,30 +89,7 @@ flowchart TB
 
 所有业务应用统一采用 **controller → service →（core）→ dao → model** 分层（`internal/` 目录）：
 
-```mermaid
-flowchart TB
-    subgraph APP["业务应用（如 platformadmin）"]
-        R["router/ 路由注册"]
-        C["controller/ctrxxx 控制器<br/>参数绑定、响应封装"]
-        S["service/svcxxx 服务层<br/>业务逻辑、事务、审计"]
-        CORE["core/&lt;域&gt; 领域层容器<br/>（仅绑定框架/协议的领域逻辑）"]
-        DTO["dto/dtoxxx 请求/响应对象"]
-    end
-    subgraph SHARED["共享层 pkg"]
-        D["pkg/dao 数据访问层"]
-        M["pkg/model 数据模型"]
-        O["pkg/object 领域对象"]
-        PC["pkg/core/&lt;域&gt; 可复用领域不变式"]
-    end
-    R --> C --> S
-    S --> CORE
-    S --> D
-    S --> O
-    S --> PC
-    C --> DTO
-    S --> DTO
-    D --> M
-```
+![应用内部分层](diagrams/app-layering.svg)
 
 > `dao/`、`model/`、`object/` **不在应用内**：跨应用共享的实体 / 访问器 / 对象统一在 `pkg/dao`、`pkg/model`、`pkg/object`（模块路径已表达域名，不再套业务域容器）。
 
@@ -178,22 +102,7 @@ flowchart TB
 
 平台/中央与每个 D 租户各自拥有一个 issuer。运行时如何确定「本次请求属于哪个 issuer」由一条链决定：**Host → console binding → 域名 → `pkg/oidcctx` → 各消费方**。
 
-```mermaid
-flowchart TB
-    REQ["请求到达 gateway"] --> SW{"oidc.enableHostBinding"}
-    SW -->|"false（默认）"| STATIC["静态 issuer：oidc.issuer<br/>无 Host 拦截，单 issuer"]
-    SW -->|"true"| B["查 iam_console_binding (host, kind)<br/>只认 status=enable"]
-    B -->|"命中"| RES["res = {issuer, clientId, audience, kind, tenantId}"]
-    B -->|"未命中"| D{"归一化 Host → 查 iam_domain"}
-    D -->|"alias + active"| R302["302 到 target primary 域名<br/>保留原 path+query；非 GET/HEAD → 405"]
-    D -->|"primary + active（无 enable binding）"| N404["404"]
-    D -->|"其它状态 / 完全未知 Host"| N404["404（不回退中央）"]
-    RES --> CTX["oidcctx.WithIssuer(请求 ctx)<br/>请求内唯一真源"]
-    CTX --> C1["OP：op.IssuerFromRequest → /oidc/* 按请求 issuer<br/>（client 查询、授权码命名空间、会话/refresh 归属）"]
-    CTX --> C2["/config.json：binding 的 issuer / clientId 覆盖"]
-    CTX --> C3["/v1/{platform,tenant} 鉴权：iss + aud 按请求 issuer / binding.audience"]
-    RES --> C4["平台路径白名单：kind ≠ platform/central 时<br/>/v1/platform/、/v1/rp/、/install/ 一律 404"]
-```
+![多 issuer 运行时（按 Host 解析 issuer）](diagrams/multi-issuer-runtime.svg)
 
 - **开关与生效范围**：`oidc.enableHostBinding` 默认 `false`。**只有 gateway 聚合进程读取并挂载** `HostResolveMiddleware`（必须在业务路由 Mount 之前），`auth` / `platformadmin` / `tenantadmin` 独立进程既不读该开关、也不做 Host 解析——它们恒为单 issuer。关闭时：全静态 issuer、没有 Host 拦截与 404，`/config.json` 走静态 issuer，鉴权按静态 issuer/aud。开启前提：平台 binding 与内置 client 已由安装页引导写入、目标 D 租户的 binding 已 enable。
 - **解析规则**：每请求解析一次（一请求一解析），先读 `iam_console_binding`（跨租户读，**只认 `status=enable`**，`draft`/`disable` 视为未命中）；未命中再按归一化 Host 查 `iam_domain`：`alias + active` → 302 到其 target primary 域名（仅 GET/HEAD，其它方法 405）；`primary + active` 但没有 enable binding → 404（配置缺失，不回退中央）；`disabled`/`retired`/`draft`/`verified`/`tls_ready`/`released` → 404；完全未知 Host → 404。
@@ -276,6 +185,10 @@ app.MountConfig(engine, "/")    // 挂 /config.json 运行时配置端点（仅�
 
 - 统一前缀/命名：表名小写下划线；主键统一 `gormdao.BaseEntity.StringID`——`varchar(36)` **UUID v7**（时间有序，由 `BaseEntity` 自动生成，DTO 侧一律 `string`），审计字段 `created_by/updated_by/deleted_by`；
 - **person 为中心的跨租户模型**：身份类字段（username/email/phone/password）只放 `person`，`user`（物理表 `"user"`）只放租户内成员关系与租户内资料；
+- **全局 person 与按应用差异化：边界与取舍**——`person` 的"全局"只体现在三处：① **唯一性**（username/primary_email/primary_phone 全库唯一，部分唯一索引）；② **主体编码**（令牌 `sub = person:<id>`，一个人一个全局 id）；③ **凭据与全局生命周期**（密码、`password_status`、全局 `status` 挂 person，多租户共享一套密码）。**它不意味着"所有应用强制共享同一套身份可见性"**——应用维度的差异化发生在 person **之外**的两层，且都已是现状能力：
+  - **应用准入（"某些应用不认这个人的账号"）**：由 `user_application` 准入行 + `oidc.enforceAppAccess` 承担（判定式 `Usable`，见 §5.2/§5.4）。同一自然人可进 A 应用、进不了 B 应用，各应用的角色经 `groups` 按 `application_client.app_id` 划命名空间、互不串味。**不需要改 person 表**。
+  - **独立身份域（某应用自成一套 client / 会话 / 令牌）**：由**多 issuer** 承担（`iam_domain`/`iam_console_binding` → 请求 issuer，`oidc.enableHostBinding`，默认关）。隔离的是 `application_client (issuer, code)`、`refresh_token (issuer, token)`、`session (issuer, session_id)` 等**协议态命名空间**，粒度是**租户/域名（issuer）**，不是单个应用。
+  - **明确不做**：**person 表不引入"所属应用 / 作用域"列去放宽唯一性**（即"两个不同应用各有一个 `alice`"）。该诉求的本质是"多个身份域"，正解是上面的多 issuer（把该应用放进独立 issuer 域），而非让 person 退化为"每个应用一撮互不相识的人"——后者会同时击穿 `sub=person:<id>`、密码共享与多租户登录。若确需"同一人在不同应用用不同登录名"，那是新增 **person↔应用登录名别名表**（person 全局唯一性不动），仍非在 person 上加作用域列。
 - **字典值全部声明为具名类型 + 常量**（如 `TenantStatus`、`AppSource`、`RoleSource`、`AdminType`、`DeptUserRelationType`），实体/DAO/DTO/service 全链路复用该类型与常量，禁止硬编码字符串与 `string(x)` 强转；非法取值校验归 service 入口；
 - **布尔语义一律用枚举表达**：表达字典语义的开/关列（`...Flag` / `...Policy`，如 `menu.hidden`、`application.allow_join_by_invite`、`application_client.require_pkce`、`connector.allow_account_link`）一律是 `varchar(16)` + 具名类型 + `enable`/`disable` 常量，禁止 Go `bool`、禁止 `0/1`、禁止真值判断（比较必须写 `== XxxEnable`，`'disable'` 是非空字符串、真值恒为 true）；
 - **JSON 列必须显式化**：列一律 `type:json` 且 `serializer:json` + **具名载具类型**（如 `RoleTemplateItemList`、`ConnectorConfig`、`RedirectURIList`），禁止 `datatypes.JSON`、`json.RawMessage`、`[]byte`、`map[string]any`、`any` 承载；写路径只允许 `Create(entity)` 与 `pkg/dao.UpdateFields`（`Select(fields).Updates(entity)`），**禁止** `UpdateMap`、`Update("col", v)`、`UpdateColumn` 写 JSON 列（它们绕过 serializer，会静默写入脏值）；nil 切片入库前归一为空切片；
@@ -287,7 +200,9 @@ app.MountConfig(engine, "/")    // 挂 /config.json 运行时配置端点（仅�
 
 ### 4.2 ER 图
 
-> 图中实体名即**物理表名**（统一 `iam_` 前缀；`user` 是例外——物理表名就是 `user`，PG 保留字，按方言引用）。正文叙述为可读性沿用去掉 `iam_` 前缀的逻辑名（如 `domain` 即 `iam_domain`、`console_binding` 即 `iam_console_binding`、`session` 即 `iam_session`），二者指向同一张表。所有表主键统一为 `varchar(36)` UUID v7（`gormdao.BaseEntity.StringID`），下图不再逐表标注类型细节；`created_at/updated_at/deleted_at` 为所有表共有（`gormdao.BaseEntity`），图中省略；`created_by/updated_by/deleted_by` 只在显式声明这几列的表上出现（本图中 `iam_domain` 三列齐全，`iam_console_binding` 只有 `created_by`/`updated_by`）。`user.user_id` 与 `iam_department_user.user_id`、`iam_user_role.user_id`、`iam_user_application.user_id`、`iam_api_key.owner_user_id` 指向的都是 `user`（**准入的主体是租户账号，不是自然人**：同一自然人在两个租户里的准入互不相干）。
+> **本图为精简版实体关系图：每张表只列主键（`PK`）与逻辑外键（`FK`），不罗列普通字段**（完整字段清单见 §4.3 表说明），避免整库全字段堆叠后过于密集。连线两端标注 `1 : N` 关系基数。
+
+> 图中实体名即**物理表名**（统一 `iam_` 前缀；`user` 是例外——物理表名就是 `user`，PG 保留字，按方言引用）。正文叙述为可读性沿用去掉 `iam_` 前缀的逻辑名（如 `domain` 即 `iam_domain`、`console_binding` 即 `iam_console_binding`、`session` 即 `iam_session`），二者指向同一张表。所有表主键统一为 `varchar(36)` UUID v7（`gormdao.BaseEntity.StringID`）；`created_at/updated_at/deleted_at` 为所有表共有（`gormdao.BaseEntity`），`created_by/updated_by/deleted_by` 只在显式声明这几列的表上出现——这些通用列在图中省略，详见 §4.3。`user.user_id` 与 `iam_department_user.user_id`、`iam_user_role.user_id`、`iam_user_application.user_id`、`iam_api_key.owner_user_id` 指向的都是 `user`（**准入的主体是租户账号，不是自然人**：同一自然人在两个租户里的准入互不相干）。
 >
 > 多 issuer 相关的四张表在三处细节上不同于普通租户表：`iam_domain` 的 `domain` 是唯一键（部分唯一，排除 `released`），`alias` 行经 `target_domain_id` 指向同租户的 `primary` 行；`iam_console_binding` 的 `tenant_id` 是**真实租户 id**（平台行写平台种子租户 `t_platform` 的 id，不用字面量 `platform`），`(host, kind)` 唯一；`iam_session` 以 `(issuer, session_id)` 唯一、`iam_refresh_token` 以 `(issuer, token)` 定位；`iam_application_client` 以 `(issuer, code)` 唯一。`iam_domain` 与 `iam_console_binding` 都保留 `tenant_id` 列但读取走**跨租户作用域**、写入走该行自身租户的显式作用域（见 §7.1）。
 
@@ -302,8 +217,8 @@ erDiagram
     iam_application ||--o{ iam_user_application : "1:N 准入"
     iam_application ||--o{ iam_application_client : "1:N"
     iam_application_client ||--o{ iam_application_client_secret : "1:N"
-    iam_tenant ||--o{ iam_department : "1:N 部门树(parent_id 自引用)"
-    iam_department ||--o{ iam_department_user : "1:N 关系(primary/secondary/leader)"
+    iam_tenant ||--o{ iam_department : "1:N"
+    iam_department ||--o{ iam_department_user : "1:N"
     user ||--o{ iam_department_user : "1:N"
     iam_tenant ||--o{ iam_role : "1:N"
     iam_application ||--o{ iam_role : "1:N 作用域"
@@ -313,10 +228,10 @@ erDiagram
     iam_menu ||--o{ iam_role_menu : "1:N"
     iam_application ||--o{ iam_menu : "1:N"
     iam_connector ||--o{ iam_user_identity : "1:N"
-    iam_tenant ||--o{ iam_connector : "0:N 默认落租户(default_tenant_id)"
+    iam_tenant ||--o{ iam_connector : "1:N"
     iam_person ||--o{ iam_user_identity : "1:N"
-    iam_tenant ||--o{ iam_domain : "1:N 域名（primary/alias；alias 经 target_domain_id 指向同租户 primary）"
-    iam_tenant ||--o{ iam_console_binding : "1:N Host 绑定（平台行归属平台租户）"
+    iam_tenant ||--o{ iam_domain : "1:N"
+    iam_tenant ||--o{ iam_console_binding : "1:N"
     iam_tenant ||--o{ iam_api_key : "1:N"
     user ||--o{ iam_api_key : "1:N 归属主体"
     iam_person ||--o{ iam_refresh_token : "1:N"
@@ -325,289 +240,119 @@ erDiagram
     iam_tenant ||--o{ iam_audit_log : "1:N"
 
     iam_tenant {
-        string id PK "UUID v7"
-        string code "租户编码 t_<12位hex>，服务端生成，创建后不可改；未删除行内唯一"
-        string name
-        string type "customer 客户 / platform 平台（分类标识，不参与隔离判定）"
-        string status "provisioning 建租中（不可签发）/ active 可服务 / suspended 已挂起（offboard 后）"
-        string isolation_mode "dedicated 专属（自定义域 + 独立 issuer）/ shared 共享（中央 issuer）"
-        string issuer "D 租户的派生缓存 issuer（事实源为 active primary 域）；dedicated 且非空时唯一"
-        bigint domain_epoch "域名/issuer 变更版本号（写动作同事务 +1）"
-        string tag
-        string db_user
+        string id PK
     }
     iam_person {
-        string id PK "UUID v7"
-        string username UK "全局用户名，可空"
-        string primary_email UK "主要邮箱，可空"
-        string primary_phone UK "主要手机号，可空"
-        string password_encrypted "bcrypt 哈希"
-        string password_method "bcrypt"
-        string password_status "normal 正常 / must_change 必须先改密（PasswordStatus）"
-        string name "姓名"
-        string avatar
-        string status "active 正常 / suspended 挂起（PersonStatus）"
-        datetime last_sign_in_at
+        string id PK
     }
     user {
-        string id PK "UUID v7（领域实体 UserEntity；物理表名 user 为 PG 保留字，按方言引用）"
+        string id PK
         string tenant_id FK
-        string person_id FK "服务账号(machine)恒空"
-        string user_type "member 真实用户 / machine 服务账号"
-        string source "builtin 内置 / manual 手动"
-        string name "租户内姓名 / 服务账号名称"
-        string description "描述(服务账号用途等)"
-        string avatar
-        string status "active 正常 / suspended 挂起（UserStatus）"
-        string owner_type "owner 租户拥有者 / normal 普通成员（OwnerType）"
-        datetime joined_at
-        datetime last_sign_in_at
+        string person_id FK
     }
     iam_tenant_invite {
-        string id PK "UUID v7"
+        string id PK
         string tenant_id FK
-        string code "邀请码"
-        string status "pending/accepted/revoked"
-        datetime expires_at "空为永久"
     }
     iam_application {
-        string id PK "UUID v7"
-        string code UK "应用编码（可改）"
-        string seed_key "种子身份键（内置应用；控制台不可见不可写）"
-        string name
-        string description
-        string logo_url
-        string homepage_url
-        string source "builtin/first_party/third_party"
-        string status "enable/disable"
-        int sort
-        string allow_person_create_tenant "enable/disable（AppPersonCreateTenantPolicy）"
-        string allow_join_by_invite "enable/disable（AppJoinByInvitePolicy）"
-        json role_template "应用角色模板：[{code,name}]，具名类型 RoleTemplateItemList（serializer:json），开通应用时物化到各租户"
+        string id PK
     }
     iam_application_client {
-        string id PK "UUID v7"
+        string id PK
         string tenant_id FK
         string app_id FK
-        string code "= OIDC client_id（仅小写字母与下划线，创建时必填）；唯一键为 (issuer, code)"
-        string issuer "所属 issuer（平台 client=平台 issuer，D client=D issuer）；创建后不可变"
-        string name
-        json redirect_uris
-        json post_logout_redirect_uris
-        string back_channel_logout_uri
-        json grant_types
-        json response_types
-        string token_endpoint_auth_method "client_secret_basic/client_secret_post/none"
-        json allowed_origins
-        string require_pkce "enable/disable（ClientPKCEPolicy）"
-        string require_auth_time "enable/disable（ClientAuthTimeClaimPolicy）"
-        json default_scopes
-        bigint access_token_ttl "秒"
-        bigint refresh_token_ttl "秒"
-        string source "builtin/first_party/third_party"
-        string status "enable/disable"
     }
     iam_application_client_secret {
-        string id PK "UUID v7"
+        string id PK
         string application_client_id FK
-        string name
-        string value_hash "密钥哈希"
-        string value_prefix
-        datetime expired_at
-        datetime revoked_at
     }
     iam_tenant_application {
-        string id PK "UUID v7"
+        string id PK
         string tenant_id FK
         string app_id FK
-        string status "enable/disable"
     }
     iam_user_application {
-        string id PK "UUID v7"
+        string id PK
         string tenant_id FK
-        string user_id FK "user.id（成员/服务账号）"
+        string user_id FK
         string app_id FK
-        string status "enable/disable（撤销=disable，行保留）"
-        string source "manual/role/provision"
     }
     iam_department {
-        string id PK "UUID v7"
+        string id PK
         string tenant_id FK
-        string parent_id "父节点(空为根)"
-        string dept_path "祖先链(含自身)"
-        int dept_depth "深度(根=1)"
-        string name "部门仅有名称，无业务编码"
-        int sort
-        string status "enable/disable"
     }
     iam_department_user {
-        string id PK "UUID v7"
+        string id PK
         string tenant_id FK
         string department_id FK
         string user_id FK
-        string relation_type "primary/secondary/leader"
     }
     iam_role {
-        string id PK "UUID v7"
+        string id PK
         string tenant_id FK
-        string app_id FK "作用域：租户内按应用"
-        string code "跨系统授权契约值（OIDC groups 取值）；仅产品锚点与应用角色模板物化的角色非空"
-        string name "应用内唯一"
-        string description
-        string source "builtin 内置 / custom 自定义"
-        string admin_type "admin 管理员 / normal 普通"
-    }
-    iam_menu {
-        string id PK "UUID v7"
-        string app_id FK "归属应用（可改；种子按 seed_key 认行）"
-        string parent_id
-        string name
-        string code "菜单编码（可改）"
-        string seed_key "种子身份键（内置菜单；控制台不可见不可写）"
-        string path
-        string icon
-        int sort
-        string type "directory/menu/button"
-        string visibility "public/member/admin"
-        string component
-        string redirect
-        string hidden "enable/disable（MenuHiddenFlag）"
-        string external_link "enable/disable（MenuExternalLinkFlag）"
-        string keep_alive "enable/disable（MenuKeepAliveFlag）"
-        string status "enable/disable"
+        string app_id FK
     }
     iam_user_role {
-        string id PK "UUID v7"
+        string id PK
         string tenant_id FK
         string user_id FK
         string role_id FK
     }
+    iam_menu {
+        string id PK
+        string app_id FK
+    }
     iam_role_menu {
-        string id PK "UUID v7"
+        string id PK
         string tenant_id FK
         string role_id FK
         string menu_id FK
     }
     iam_connector {
-        string id PK "UUID v7"
+        string id PK
         string tenant_id FK
-        string name
-        string display_name
-        string protocol "OIDC/OAuth2"
-        string provider
-        string status "enable/disable"
-        string allow_auto_create_user "enable/disable（ConnectorAutoCreateUserFlag）"
-        string allow_account_link "enable/disable（ConnectorAccountLinkFlag）"
-        string sync_profile "enable/disable（ConnectorSyncProfileFlag）"
-        string enable_token_storage "enable/disable（ConnectorTokenStorageFlag）"
-        json config "连接器配置"
-        json claim_mapping "声明映射"
-        json domain_policy "域策略"
     }
     iam_user_identity {
-        string id PK "UUID v7"
+        string id PK
         string person_id FK
         string connector_id FK
-        string provider
-        string issuer
-        string external_subject "外部主体标识"
-        json detail "具名类型 UserIdentityDetail（serializer:json）"
     }
     iam_domain {
-        string id PK "UUID v7"
-        string tenant_id FK "域名归属租户（所有读写按该租户作用域）"
-        string domain "裸 host 字面量（小写归一，无 scheme/端口/路径）；非 released 行内唯一"
-        string domain_role "primary 主域（issuer 来源）/ alias 别名（302 到 primary）"
-        string domain_usage "login 登录宿主 / email 邮箱域 / both 两者"
-        string target_domain_id "alias 的目标 primary 行 id（同租户）"
-        string status "draft/verified/tls_ready/active/disabled/retired/released"
-        string verification_method "manual 人工留证 / dns_txt DNS TXT 挑战"
-        string verification_token "DNS TXT 挑战值"
-        datetime verified_at "域控证明时间"
-        datetime tls_ready_at "证书就绪时间"
-        datetime retired_at "退役时间（release 的 90 天隔离期起点）"
-        datetime released_at "释放时间（终态，host 可重新登记）"
-        string release_approval "正式 release 的审批单号（取消未上线域名不写）"
-        string retire_reason "退役原因/审批单"
-        string created_by
-        string updated_by
-        string deleted_by
+        string id PK
+        string tenant_id FK
     }
     iam_console_binding {
-        string id PK "UUID v7"
-        string host "归一化 Host（裸域名或 host:port）；同 Host 可各有一行 platform/tenant"
-        string tenant_id FK "该 Host 的真实租户 id；平台行=平台种子租户 t_platform 的 id"
-        string issuer "该 Host 使用的 issuer"
-        string client_id "该 Host 控制台的 OIDC client_id"
-        string audience "该 Host 业务 API 的 aud"
-        string redirect_uri "该 Host 控制台的回调地址"
-        string kind "platform 平台 / tenant D 租户 / central 中央"
-        string status "draft 建租中（不对外）/ enable 可用 / disable 停用"
-        string created_by
-        string updated_by
+        string id PK
+        string tenant_id FK
     }
     iam_api_key {
-        string id PK "UUID v7"
+        string id PK
         string tenant_id FK
-        string owner_user_id FK "归属主体：服务账号(machine)"
-        string name
-        string key_hash "SHA-256 哈希"
-        string key_prefix "明文前 7 位，仅列表展示"
-        datetime expired_at
-        datetime revoked_at
+        string owner_user_id FK
     }
     iam_refresh_token {
-        string id PK "UUID v7"
+        string id PK
         string person_id FK
         string tenant_id FK
-        string issuer "所属 issuer（定位键 (issuer, token)）"
         string user_id FK
         string application_client_id FK
-        string session_id "SSO 会话 ID"
-        string token "SHA-256 哈希"
-        json scopes
-        json amr "认证方法引用"
-        datetime auth_time "原始认证时间"
-        string client_type
-        string client_ip
-        string user_agent
-        datetime expired_at
-        datetime revoked_at
-        datetime last_rotated_at
     }
     iam_session {
-        string id PK "UUID v7（只追加审计表，无状态流转）"
+        string id PK
         string person_id FK
-        string session_id "SSO 会话 id（唯一键为 (issuer, session_id)）"
-        string issuer "所属 issuer"
         string tenant_id FK
-        string client_ip
-        string user_agent
-        datetime login_time
     }
     iam_user_login_log {
-        string id PK "UUID v7"
+        string id PK
         string person_id FK
         string tenant_id FK
         string user_id FK
-        string login_type "password 等"
-        string login_ip
-        string user_agent
-        datetime login_time
     }
     iam_audit_log {
-        string id PK "UUID v7"
+        string id PK
         string actor_person_id FK
         string actor_user_id FK
         string tenant_id FK
-        string client_id
-        string action "动作标识（model.AuditAction*）"
-        string target_type
-        string target_id
-        string result "success/failure"
-        string ip
-        string user_agent
-        text detail
     }
 ```
 
@@ -1193,18 +938,7 @@ stateDiagram-v2
 
 新业务应用接入 Ark IAM 的总体流程（详细实操见 [application-integration-guide.md](application-integration-guide.md)）：
 
-```mermaid
-flowchart TB
-    A["1. 准备应用信息<br/>（名称/编码/回调地址/类型）"] --> B["2. 平台创建应用<br/>POST /v1/platform/applications"]
-    B --> C["3. 创建 OAuth 客户端<br/>POST /v1/platform/application-clients<br/>（client_id/redirect_uris/grant_types/TTL）"]
-    C --> D{"客户端形态"}
-    D -->|"前端 SPA（推荐）"| E["4a. 配置授权码 + PKCE<br/>react-oidc-context / oidc-client-ts"]
-    D -->|"后端服务"| F["4b. 配置 client_credentials<br/>或 API Key"]
-    E --> G["5. 对接令牌校验<br/>后端挂 OIDC 鉴权中间件<br/>（iss/aud/SSO 会话活性）"]
-    F --> G
-    G --> H["6. 可选：接入 SLO<br/>配置 back_channel_logout_uri<br/>接收 logout_token"]
-    H --> I["7. 验收<br/>（SSO 免密 / 登出即失效 / 审计）"]
-```
+![新应用接入流程](diagrams/app-onboarding.svg)
 
 | 步骤 | 说明 | 关键接口 |
 |---|---|---|
@@ -1222,31 +956,7 @@ flowchart TB
 
 ## 7. 安全设计
 
-```mermaid
-flowchart TB
-    subgraph 认证安全
-        S1["密码 bcrypt + 强度校验"]
-        S2["登录风控：5 次/5 分钟锁定 15 分钟"]
-        S3["OIDC：PKCE / state / nonce / redirect_uri 白名单"]
-        S4["JWT 仅 RS256 + iss/aud 校验"]
-    end
-    subgraph 存储安全
-        S5["令牌/密钥只存 SHA-256 哈希"]
-        S6["密钥 fail-closed：非 dev 必须显式配置"]
-        S7["Cookie Secure + SameSite"]
-    end
-    subgraph 会话安全
-        S8["SSO 会话 Redis TTL + 滑动续期"]
-        S9["登出即失效：请求粒度会话活性校验"]
-        S10["SLO 反向通道通知 + logout_token 签名"]
-    end
-    subgraph 多 issuer 安全
-        S11["Host-only Cookie：登录 UI 与协议端点同 origin"]
-        S12["未知 / 未启用 Host 404，不回退中央 issuer"]
-        S13["平台路径白名单：D Host 访问平台路径 404"]
-        S14["issuer 由数据派生；client 按 (issuer, code) 隔离"]
-    end
-```
+![安全措施](diagrams/security-measures.svg)
 
 | 领域 | 措施 |
 |---|---|
@@ -1387,12 +1097,4 @@ flowchart TB
 
 ## 附录 B：文档地图
 
-```mermaid
-flowchart LR
-    A["sso-oidc-concepts.md<br/>协议概念"] --> B["system-design.md<br/>系统设计（本文）"]
-    B --> C["application-integration-guide.md<br/>应用接入"]
-    B --> D["api-reference.md<br/>API 参考"]
-    B --> E["configuration-reference.md<br/>配置参考"]
-    B --> F["run-and-deploy.md<br/>运行部署"]
-    B --> G["glossary.md<br/>术语表"]
-```
+![文档地图](diagrams/doc-map.svg)
