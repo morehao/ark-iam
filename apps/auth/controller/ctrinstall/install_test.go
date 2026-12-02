@@ -35,6 +35,16 @@ func newInstallEngine(t *testing.T) (*gin.Engine, *gorm.DB) {
 	config.Conf = &pkgconfig.Config{}
 	config.Conf.OIDC.Issuer = "http://localhost:8081/oidc"
 	config.Conf.OIDC.FrontendLoginURL = "http://localhost:4000/login"
+	config.Conf.OIDC.Consoles = pkgconfig.ConsolesDeployConfig{
+		PlatformAdminWeb: pkgconfig.ConsoleDeployConfig{
+			RedirectURIs:           []string{"https://iam-platform.example.com/auth/callback"},
+			PostLogoutRedirectURIs: []string{"https://iam-platform.example.com/login"},
+		},
+		TenantAdminWeb: pkgconfig.ConsoleDeployConfig{
+			RedirectURIs:           []string{"https://iam-tenant.example.com/auth/callback"},
+			PostLogoutRedirectURIs: []string{"https://iam-tenant.example.com/login"},
+		},
+	}
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
 	initInstallRoutesForTest(engine)
@@ -193,8 +203,16 @@ func TestInitializeSucceedsThenLocks(t *testing.T) {
 	if data["adminUsername"] != "acme-admin" {
 		t.Errorf("adminUsername = %v", data["adminUsername"])
 	}
-	if data["loginURL"] != "http://localhost:4000/login" {
-		t.Errorf("loginURL = %v", data["loginURL"])
+	// 旧的 loginURL 已下线（/login 单独打开是死路），改由 consoles 回显两个控制台入口。
+	consoles, ok := data["consoles"].(map[string]any)
+	if !ok {
+		t.Fatalf("响应必须带 consoles 对象: %v", data["consoles"])
+	}
+	if consoles["platformAdminWeb"] != "https://iam-platform.example.com" {
+		t.Errorf("consoles.platformAdminWeb = %v", consoles["platformAdminWeb"])
+	}
+	if consoles["tenantAdminWeb"] != "https://iam-tenant.example.com" {
+		t.Errorf("consoles.tenantAdminWeb = %v", consoles["tenantAdminWeb"])
 	}
 	report := data["report"].(map[string]any)
 	if report["tenantId"] == "" || report["tenantId"] == nil {

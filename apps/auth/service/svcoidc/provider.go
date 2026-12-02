@@ -389,7 +389,15 @@ func (p *OIDCProvider) PublicKey() (*rsa.PublicKey, error) {
 }
 
 func (p *OIDCProvider) BuildAuthCallbackURL(ctx context.Context, authRequestID string) string {
-	return op.AuthCallbackURL(p.Provider)(op.ContextWithIssuer(ctx, p.issuer), authRequestID)
+	// 多 issuer：authorize/callback 必须落在**请求 Host 的 issuer**，而不是进程静态 issuer。
+	// 先前强制 op.ContextWithIssuer(ctx, p.issuer) 会把 continueURL 固定到中央域；D 域登录完成后
+	// 回调在中央域执行，请求 issuer=中央，反查 D 的 client 报 "client not found"（运行态实测 bug）。
+	// 优先取入口 Host 中间件写入 oidcctx 的请求 issuer；未命中（平台中央/未启用 binding）回退静态 issuer。
+	issuer := p.issuer
+	if v, ok := oidcctx.IssuerFromContext(ctx); ok && v != "" {
+		issuer = v
+	}
+	return op.AuthCallbackURL(p.Provider)(op.ContextWithIssuer(ctx, issuer), authRequestID)
 }
 
 // RedirectURIVerifier 返回基于 provider 客户端注册的回调地址校验器，

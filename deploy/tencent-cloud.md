@@ -23,6 +23,16 @@
 
 > 想用泛域名证书覆盖任意新增子域，或 80/443 完全空闲想全托管给 compose，就看 **[附录 A](#附录-a专用服务器形态compose-自带-nginx--泛域名证书)**，那是主线 B 的完整步骤。
 
+### 0.1 是否需要「租户自定义域名 / 多 issuer」（第三个决策，与上面正交）
+
+若只是自己用的平台（平台台 + 内置租户台，域名固定），保持默认 `oidc.enableHostBinding: false`（**单 issuer**：一条 issuer、一张证书，本手册后面默认如此），**跳过 §11 即可**。
+
+若要支持「不同租户绑各自的域名、各自一套 issuer」（多 issuer / SaaS 形态），需要在上面基础上追加：
+- **证书按域独立**：每个自定义域**单独签一张证书**（客户域是外部资源，独立签发/续期，故障不连累主站；不要并进主站多 SAN 证书，否则每加一个租户都要重签主站证书、且受单证书 100 名上限与速率限制约束）。见 §1.4.1。
+- 每一自定义域加一个 nginx `server` 块（反代 gateway、Host 透传）+ 一条 A 记录指向本机。见 §5.4.1。
+- `enableHostBinding: true` + D 租户建租/激活/启用 binding 的操作闭环。见 §11。
+
+
 ---
 
 ## 1. 腾讯云控制台（约 10 分钟）
@@ -131,6 +141,30 @@ openssl x509 -in /opt/ark-iam/certs/fullchain.pem -noout -dates -ext subjectAltN
 **期望**：SAN 含全部 5 个名字（`nohowlab.top`、`www.nohowlab.top`、三个 `iam-*` 子域），
 且 `grep -c "BEGIN CERTIFICATE" /opt/ark-iam/certs/fullchain.pem` ≥ 2（含中间证书）。
 `effective date` 应是刚才的时刻。
+
+### 1.4.1 租户自定义域：每域一张独立证书（仅在启用多 issuer 时需要，见 §0.1）
+
+**不要**把租户自定义域并进 §1.4 的主站多 SAN 证书——客户域是外部资源，独立签发/续期，故障不连累主站，
+且主站证书有单证书 100 名上限与 Let's Encrypt 速率限制。每个自定义域单独签一张：
+
+```bash
+# ☁ 服务器，root。前提：该域 A 记录已指向本机，且 80 端口 acme 路径可达（见下 §5.4.1 的 80 server 块）
+D=iam-backup.nohowlab.top   # 换成实际自定义域，恒为「裸域名、无端口」
+
+# acme.sh 走 HTTP-01 webroot，务必先确认该域的 80 端口 server 块已 include acme-challenge location
+~/.acme.sh/acme.sh --issue -d "$D" -w /var/www/acme --keylength ec-256
+
+# 安装到独立文件名（不要覆盖主站的 privkey.pem/fullchain.pem）
+~/.acme.sh/acme.sh --install-cert -d "$D" --ecc \
+  --key-file       /opt/ark-iam/certs/"$D".key \
+  --fullchain-file /opt/ark-iam/certs/"$D".fullchain.pem \
+  --reloadcmd      "nginx -s reload"
+```
+
+要点：
+1. **先加 80 端口 server 块**（`§5.4.1` 模板里那段 acme-challenge）再签，否则 HTTP-01 验证取不到文件；
+2. DNS 刚加完可能有几十秒传播延迟，首次 `--issue` 偶发 `NXDOMAIN`——稍等重跑即可（记录本身没问题）；
+3. 每加一个新租户域就重复一次上面两步（issue + install 到 `<域>.key/.fullchain.pem`）。
 
 ---
 
@@ -314,6 +348,8 @@ jwt:
 - `oidc.issuer` / `oidc.consoles.*` 已按三个正式域名填好，确认无误即可——**它们是"只写一次"的**
   （初始化时写进内置 OIDC 客户端回调白名单，之后改配置不回写；要改只能去控制台「OAuth 客户端」页手工改
   `redirect_uris`）。**先定域名、再初始化。**
+- `oidc.enableHostBinding`：单 issuer（默认自用形态）保持 `false`；要启用「租户自定义域名 / 多 issuer」改为 `true`，
+  但**必须按 §11 的顺序**（先 `false` 完成 `/install/initialize`，再 `true` 重启），否则空库时所有 Host（含 `/install/*`）都 404。
 
 > `.env` 的 `POSTGRES_PASSWORD` 与 DSN 里的口令**必须是同一个值**；不一致的报错是
 > `password authentication failed`，容易误判成网络问题。
@@ -354,6 +390,47 @@ sudo nginx -t && sudo systemctl reload nginx
 > 若宿主机 nginx 是 **1.24（< 1.25.1）**，不支持 `http2 on;` 指令，只能写 `listen 443 ssl http2;`
 > （`iam-host.conf` 已按此写好，勿改回 `http2 on;`，否则 nginx 启动失败）。
 > `nginx -t` 可能打印 `protocol options redefined for 0.0.0.0:443` 警告，来自共存旧站点，不影响本项目。
+
+### 5.4.1 为租户自定义域追加 nginx server（仅在启用多 issuer 时需要）
+
+每接一个租户自定义域，向 `/etc/nginx/sites-available/iam.conf` 追加两个 `server` 块（80 做 acme + 跳转，443 反代）。
+**关键是 `proxy.inc` 里 `Host $host` 原样透传**，`enableHostBinding` 才能按 Host 路由。以 `iam-backup.nohowlab.top` 为例：
+
+```nginx
+# HTTP：acme 验证 + 跳 HTTPS（证书续期依赖这条 location，必须常留）
+server {
+    listen 80;
+    server_name iam-backup.nohowlab.top;
+    location /.well-known/acme-challenge/ { root /var/www/acme; default_type text/plain; }
+    location / { return 301 https://$host$request_uri; }
+}
+# HTTPS：静态前端 + 反代 gateway（独立证书，见 §1.4.1）
+server {
+    listen 443 ssl http2;
+    server_name iam-backup.nohowlab.top;
+    ssl_certificate     /opt/ark-iam/certs/iam-backup.nohowlab.top.fullchain.pem;
+    ssl_certificate_key /opt/ark-iam/certs/iam-backup.nohowlab.top.key;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_session_cache   shared:IAM_TLS:10m;
+    ssl_session_timeout 1d;
+
+    root  /opt/ark-iam/web/tenant;   # D 控制台前端（暂复用 tenant 静态产物）
+    index index.html;
+    client_max_body_size 16m;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Content-Security-Policy "frame-ancestors 'self'" always;
+
+    location /v1/          { include /etc/nginx/snippets/iam-proxy.inc; proxy_pass http://127.0.0.1:8100; }
+    location /oidc/        { include /etc/nginx/snippets/iam-proxy.inc; proxy_pass http://127.0.0.1:8100; }
+    location = /config.json { include /etc/nginx/snippets/iam-proxy.inc; proxy_pass http://127.0.0.1:8100; }
+    location /assets/      { expires 7d; add_header Cache-Control "public, immutable"; try_files $uri =404; }
+    location = /index.html { add_header Cache-Control "no-store"; }
+    location /             { try_files $uri $uri/ /index.html; }
+}
+```
+
+改完 `sudo nginx -t && sudo systemctl reload nginx`。也可把该域的 80 `server_name` 直接并进现有 acme 汇总块
+（它已有 acme-challenge location），少一个块；关键是**每个域都要有自己的 443 server + 独立证书**。
 
 ---
 
@@ -523,6 +600,11 @@ curl -s -H "Referer: https://iam-tenant.nohowlab.top/login"  https://iam-tenant.
 > ```
 > `authRequestID` 是一次性的，刷新同一个 `/login?authRequestID=...` 也可能报「请求无效」。
 
+### 8.3 多 issuer 专项（仅 §0.1 选了多 issuer 时）
+若启用了租户自定义域名 / 多 issuer，本节验收**叠加**在上面基础上，逐项跑 **§11.4**（两域 `/config.json`
+各自 issuer/client、D 域 discovery、D 域拒平台路径 404、未知 Host 404、真实浏览器 D 域登录全程停在 D 域）。
+单 issuer 部署跳过本节。
+
 ---
 
 ## 9. 上线后在腾讯云侧做的事
@@ -615,6 +697,71 @@ ls -l /opt/ark-iam/certs/                           # 证书时间戳（acme.sh 
 | `JWT` | `config.yaml` → `jwt.signKey` |
 | `oidc-key.pem` | 服务器 `/opt/ark-iam/secrets/`（compose 挂到容器 `/app/secrets/`） |
 | 证书 | 服务器 `/opt/ark-iam/certs/{fullchain.pem,privkey.pem}` |
+
+---
+
+## 11. 租户自定义域名 / 多 issuer 启用（仅 §0.1 选了多 issuer 时）
+
+目标：不同租户绑各自域名、各自一套 OIDC issuer。**默认单 issuer 部署不需要这一节。**
+完整语义见 [configuration-reference.md §8.5](../docs/design/configuration-reference.md)。
+
+### 11.1 前置（缺一不可）
+1. 平台已用 `enableHostBinding: false` 完成 `/install/initialize`（§7）——它会播种平台 console binding
+   （`host = url(oidc.issuer).Host`）与两个内置 client。
+2. 目标租户自定义域的 **A 记录 → 本机公网 IP** 已生效（`dig <域> +short` 返回本机 IP）。
+3. 该域已按 §1.4.1 单独签发证书、按 §5.4.1 加好 nginx 443 server（Host 透传）。
+
+### 11.2 建 D 租户到启用 binding 的操作闭环（平台管理员 token）
+建租户时给 `primaryDomain` 即会自动建 draft 域名 + draft tenant binding；随后按域名的状态机推进：
+
+```bash
+# 1) 建 dedicated 租户 + primary 域名（返回 tenantID / adminUserID / adminInitialPassword）
+curl -sX POST https://iam.nohowlab.top/v1/platform/tenants \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"name":"某租户","type":"customer","isolationMode":"dedicated",
+       "primaryDomain":"tenant-a.nohowlab.top",
+       "admin":{"name":"管理员","username":"tadmin","primaryEmail":"tadmin@example.com"}}'
+
+# 2) 域名状态机：verify -> tls-ready -> activate（activate 同事务建 tenant_console client 并回填 binding）
+DID=<域名ID>
+for step in verify tls-ready activate; do
+  curl -sX POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{}' \
+    https://iam.nohowlab.top/v1/platform/domains/$DID/$step
+done
+
+# 3) 启用 tenant binding（校验 tenant active、binding.issuer==tenant.issuer、client_id 非空）
+BID=<bindingID>   # GET /v1/platform/console-bindings 里 host=该域、kind=tenant 的行
+curl -sX POST -H "Authorization: Bearer $TOKEN" https://iam.nohowlab.top/v1/platform/console-bindings/$BID/enable
+```
+
+> 域名一旦绑定，`activate` 会派生 issuer `https://<域>/oidc` 建 `tenant_console` client（PKCE/public）并回填 binding。
+> 换域名不要直接改库：正确做法是 offboard 旧租户（级联 disable + 软删旧域/binding/client）后按新域重建。
+
+### 11.3 打开开关
+确认上面 binding 已 enable、`enableHostBinding: false` 完成过初始化后，把 `oidc.enableHostBinding` 改 `true`，重启：
+
+```bash
+# ☁ 服务器
+sed -i 's/^  enableHostBinding: false/  enableHostBinding: true/' /opt/ark-iam/config/config.yaml
+cd /opt/ark-iam/deploy && docker compose up -d gateway     # 用已带 Host 的 healthcheck 重建
+```
+
+### 11.4 验收（多 issuer 专项，叠加 §8）
+```bash
+# 两域 /config.json 各自返回不同 issuer/client
+curl -s https://iam.nohowlab.top/config.json          | grep -o '"clientId":"[^"]*"\|"issuer":"[^"]*"'  # platform_admin_web / 平台 issuer
+curl -s https://tenant-a.nohowlab.top/config.json     | grep -o '"clientId":"[^"]*"\|"issuer":"[^"]*"'  # tenant_console / 该域 issuer
+# D 域 discovery issuer = 该域；keys 有内容
+curl -s https://tenant-a.nohowlab.top/oidc/.well-known/openid-configuration | grep -o '"issuer":"[^"]*"'
+# D 域拒绝平台专属路径（404）；未知 Host 404
+for p in /v1/platform/tenants /v1/rp/directory/x /install/status; do
+  curl -s -o /dev/null -w "$p -> %{http_code}\n" https://tenant-a.nohowlab.top$p; done
+```
+浏览器：打开 `https://tenant-a.nohowlab.top` → 跳该域自己的 `/oidc/sso-login` 登录 → 回调落该域 `/admin/callback` →
+拿到 `iss=该域 issuer`、`aud=tenant_console` 的 access_token。**整条登录必须始终停在该域，不能弹回中央域**
+（否则 `client not found`，见 configuration-reference.md §8.5「登录跳转的 issuer」）。
+
+> 回滚：只改 `enableHostBinding: false` + 重启即回单 issuer；binding/证书/nginx 保留，下次要开可直接复用。
 
 ---
 

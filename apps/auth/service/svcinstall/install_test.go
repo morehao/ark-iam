@@ -30,6 +30,18 @@ func setupSvc(t *testing.T) (*gin.Context, *gorm.DB) {
 	config.Conf = &pkgconfig.Config{}
 	config.Conf.OIDC.Issuer = "http://localhost:8081/oidc"
 	config.Conf.OIDC.FrontendLoginURL = "http://localhost:4000/login"
+	// 初始化响应回显两个控制台入口（Consoles），由 oidc.consoles.* 派生；这里给一份可预测值，
+	// 让 TestInitialize_UsesRequestInputs 能断言新字段形状（旧的 loginURL 已下线）。
+	config.Conf.OIDC.Consoles = pkgconfig.ConsolesDeployConfig{
+		PlatformAdminWeb: pkgconfig.ConsoleDeployConfig{
+			RedirectURIs:           []string{"https://iam-platform.example.com/auth/callback"},
+			PostLogoutRedirectURIs: []string{"https://iam-platform.example.com/login"},
+		},
+		TenantAdminWeb: pkgconfig.ConsoleDeployConfig{
+			RedirectURIs:           []string{"https://iam-tenant.example.com/auth/callback"},
+			PostLogoutRedirectURIs: []string{"https://iam-tenant.example.com/login"},
+		},
+	}
 	gin.SetMode(gin.TestMode)
 	ctx, _ := gin.CreateTestContext(nil)
 	if ctx.Request == nil {
@@ -118,8 +130,13 @@ func TestInitialize_UsesRequestInputs(t *testing.T) {
 	if len(res.Report.Changes) == 0 {
 		t.Error("报告必须列出本次写入")
 	}
-	if res.LoginURL != "http://localhost:4000/login" {
-		t.Errorf("loginURL = %q, want 取 oidc.frontendLoginURL", res.LoginURL)
+	// 旧的 LoginURL 已下线（指向 /login 是死路），改由 Consoles 回显两个控制台入口；
+	// 断言其来自 oidc.consoles.* 派生（RedirectURIs[0] 的 origin）。
+	if res.Consoles.PlatformAdminWeb != "https://iam-platform.example.com" {
+		t.Errorf("consoles.platformAdminWeb = %q, want 由 oidc.consoles 派生的 origin", res.Consoles.PlatformAdminWeb)
+	}
+	if res.Consoles.TenantAdminWeb != "https://iam-tenant.example.com" {
+		t.Errorf("consoles.tenantAdminWeb = %q, want 由 oidc.consoles 派生的 origin", res.Consoles.TenantAdminWeb)
 	}
 
 	var person model.PersonEntity

@@ -391,7 +391,15 @@ func (s *PersistentStore) GetClientByClientID(ctx context.Context, clientID stri
 	if err != nil || clientEntity == nil || clientEntity.ID == "" {
 		return nil, fmt.Errorf("client not found: %s", clientID)
 	}
-	return NewOIDCClient(clientEntity, s.issuer), nil
+	// 多 issuer：LoginURL 必须回落到 client 自身所属 issuer，而不是进程静态 issuer。
+	// 否则 D 租户（www 自定义域）的 authorize 会被弹到中央域登录页，登录/回调在中央域完成时
+	// 请求 issuer 变成中央 issuer，按 (issuer, code) 反查 D 的 client 会 "client not found"。
+	// client 行 issuer 恒非空（平台 client=平台 issuer、D client=D issuer），留 s.issuer 兜底。
+	loginIssuer := clientEntity.Issuer
+	if loginIssuer == "" {
+		loginIssuer = s.issuer
+	}
+	return NewOIDCClient(clientEntity, loginIssuer), nil
 }
 
 func (s *PersistentStore) AuthorizeClientIDSecret(ctx context.Context, clientID, clientSecret string) error {
