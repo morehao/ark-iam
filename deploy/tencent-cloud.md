@@ -54,22 +54,90 @@ DNSPod / 云解析 DNS → 域名 → 添加记录，三条 A 记录：
 > 三个业务 Host 都是一层子域，共用一张 `*.nohowlab.top`。**不要**用
 > `console.iam.nohowlab.top` 这类二级子域——泛域名证书不覆盖二层，得另签 `*.iam.nohowlab.top`。
 
-### 4. 下载证书（Nginx 格式）
+### 4. 下载证书（选对格式）
 
-SSL 证书控制台 → 目标证书 → 下载 → **Nginx**。解压得到 `<域名>_bundle.crt` 与 `<域名>_bundle.key`
-（文件名随控制台版本略有差异），留在本地，阶段 3 上传。
+SSL 证书详情 → 证书下载，只选**一项**：
 
-### 5. 核对证书覆盖范围
+| 选项 | 结论 |
+|---|---|
+| **Nginx（适用大部分场景）（pem / crt / key）** | ✅ 选这个，就是给 nginx 用的 |
+| Apache（crt 文件、key 文件） | 可用，但腾讯云会把站点证书与中间证书拆成两个文件（`_public.crt` + `_chain.crt`），要自己 `cat` 合并 |
+| Tomcat（pfx / JKS） | Java 用，nginx 读不了 |
+| IIS（pfx） | Windows 用 |
+| 腾讯云宝塔面板 | 宝塔专用，本项目不用 |
+| 根证书下载（crt） | ❌ 不要。根证书在客户端信任库，单独装没有意义 |
+
+解压后包里是这样（文件名随域名走）：
+
+```
+nohowlab.top.csr            ← 申请时的 CSR，部署用不到，可删
+nohowlab.top_bundle.crt     ← 证书链（站点证书 + 中间 CA）→ ssl_certificate
+nohowlab.top_bundle.pem     ← 与 _bundle.crt 逐字节一致（PEM 就是 base64 的 crt）
+nohowlab.top.key            ← 私钥 → ssl_certificate_key
+```
+
+对应本项目的两个文件名：
+
+```nginx
+ssl_certificate     /etc/nginx/certs/fullchain.pem;   # ← _bundle.crt（或 .pem）
+ssl_certificate_key /etc/nginx/certs/privkey.pem;     # ← .key
+```
+
+两个要点：
+
+- 必须用 **bundle** 那个。只装不带中间证书的单张 `.crt`，Chrome / curl 可能正常，但安卓 App、
+  旧版 Java 客户端会报「证书链不完整」；
+- 链里出现 **3 张是正常的**（站点证书 + 中间 CA + 交叉签名根），交叉签名根是给不信任新根的老客户端
+  用的，不要删。
+
+### 5. 核对证书覆盖范围（这一步是卡点，先过再往下走）
 
 ```bash
 # 🖥 本地
-openssl x509 -in <域名>_bundle.crt -noout -text | grep -A1 "Subject Alternative Name"
+openssl x509 -in nohowlab.top_bundle.crt -noout -subject -dates -ext subjectAltName
+grep -c "BEGIN CERTIFICATE" nohowlab.top_bundle.crt      # 期望 ≥ 2（含中间证书）
 ```
 
-必须同时出现 `DNS:nohowlab.top` 与 `DNS:*.nohowlab.top`。`iam.nohowlab.top`、`iam-platform.nohowlab.top`、
-`iam-tenant.nohowlab.top` 都是一层子域，被 `*.nohowlab.top` 覆盖；裸域那两条（301 跳转）需要
-`DNS:nohowlab.top` 本身——泛域名**不含**裸域。腾讯云二级泛域名证书按文档会一并覆盖裸域，
-但仍以这条命令的输出为准：裸域缺了，`https://nohowlab.top` 会证书不匹配。
+**期望**：SAN 里有 `DNS:*.nohowlab.top` 与 `DNS:nohowlab.top` 两条。前者覆盖
+`iam.` / `iam-platform.` / `iam-tenant.` 三个一层子域；后者是裸域 301 用的——泛域名**不含**裸域。
+
+**如果 SAN 只有 `DNS:nohowlab.top, DNS:www.nohowlab.top`**：这是腾讯云**免费单域名 DV 证书**
+（90 天、不支持泛域名），三个业务 Host 一个都用不了，`https://iam.nohowlab.top` 会直接证书不匹配。
+两条出路：
+
+**A. 买一张泛域名 DV（最省事）**
+
+```
+SSL 证书控制台 → 申请证书 → 付费证书 → 域名类型选「泛域名」→ *.nohowlab.top
+```
+
+几分钟签发，之后按上面第 4 步下载即可。注意有效期到期的续期仍需手工重签并覆盖两个文件。
+
+**B. Let's Encrypt 泛域名 + 自动续期（不花钱，一次配好长期不用管）**
+
+DNS-01 验证需要 DNSPod Token（DNSPod 控制台 → 密钥管理 → **DNSPod Token**，
+不是腾讯云 API 密钥）：
+
+```bash
+# ☁ 服务器
+curl https://get.acme.sh | sh -s email=<你的邮箱>
+export DP_Id="<DNSPod Token ID>"
+export DP_Key="<DNSPod Token>"
+
+~/.acme.sh/acme.sh --issue --dns dns_dp -d nohowlab.top -d '*.nohowlab.top'
+
+~/.acme.sh/acme.sh --install-cert -d nohowlab.top \
+  --key-file       /opt/ark-iam/certs/privkey.pem \
+  --fullchain-file /opt/ark-iam/certs/fullchain.pem \
+  --reloadcmd      "docker compose -f /opt/ark-iam/deploy/docker-compose.yml exec -T nginx nginx -s reload"
+```
+
+`--install-cert` 会把路径和 reload 命令记进续期配置，acme.sh 自带的 cron（每 60 天）续期后会自动
+覆盖这两个文件并 reload nginx。免费证书 90 天到期本身不可怕，可怕的是手工续期忘掉——B 方案的价值
+就是把续期和 reload 一起自动化。
+
+> 还有一种凑法：三张免费单域名证书各挂一个 Host（nginx 用 SNI 分别配置）。不推荐——每 90 天要
+> 续三张，漏一张就是某个控制台证书过期。
 
 ---
 

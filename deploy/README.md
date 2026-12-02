@@ -57,6 +57,9 @@ gateway:8100 ──> PostgreSQL / Redis     （已有实例，或 compose 自带
    ⚠️ `*.nohowlab.top` 只覆盖**一层**子域：`iam.` / `iam-platform.` / `iam-tenant.` 都在覆盖范围内，
    但**不覆盖裸域** `nohowlab.top`（301 那个 Host 需要它）。证书 SAN 应同时包含
    `nohowlab.top` 与 `*.nohowlab.top`。
+   ⚠️ 腾讯云的**免费证书是单域名、90 天**（SAN 只有 `nohowlab.top` + `www`），三个子域一个都不覆盖——
+   拿到证书先跑下面这条命令，没看到 `DNS:*.nohowlab.top` 就先解决证书再往下走（见
+   [tencent-cloud.md](tencent-cloud.md) §5 的两条出路）。
    核对：`openssl x509 -in fullchain.pem -noout -text | grep -A1 "Subject Alternative Name"`
 
 ---
