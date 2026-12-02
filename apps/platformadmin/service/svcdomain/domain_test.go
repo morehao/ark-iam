@@ -13,6 +13,7 @@ import (
 	"github.com/morehao/ark-iam/pkg/dao"
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/model"
+	"github.com/stretchr/testify/require"
 	"github.com/morehao/golib/biz/gcontext"
 	"github.com/morehao/golib/biz/gcontext/gincontext"
 	"gorm.io/driver/sqlite"
@@ -270,6 +271,12 @@ func TestActivateCreatesDedicatedConsoleClientAndBackfillsBinding(t *testing.T) 
 	if client.AppID != app.ID {
 		t.Fatalf("client app_id = %q, want %q", client.AppID, app.ID)
 	}
+	// 授权回调含 /auth/callback（前端实际用）；登出回跳含 /login（否则 end_session 被拒）。
+	ru := client.RedirectURIs.Strings()
+	require.Contains(t, ru, "https://d.acme.com/auth/callback")
+	require.Contains(t, ru, "https://d.acme.com/admin/callback")
+	require.Contains(t, client.PostLogoutRedirectURIs.Strings(), "https://d.acme.com/login",
+		"tenant_console 必须写登出回跳白名单，否则 D 域登出报 post_logout_redirect_uri invalid")
 
 	// binding 已回填。
 	var got model.ConsoleBindingEntity
