@@ -103,8 +103,8 @@ flowchart LR
 | 角色 | 全称 | 在本系统中的对应 |
 |---|---|---|
 | **End User** | 终端用户 | 自然人（person），跨租户的全局身份 |
-| **OP / IdP** | OpenID Provider / Identity Provider | `auth` 应用的 `/oidc` 服务（OIDC Provider） |
-| **RP / Client** | Relying Party | 业务应用前端/后端，如 platform-admin-web、tenant-admin-web（其 client_id 分别是 `platform_admin_web`、`tenant_admin_web`） |
+| **OP / IdP** | OpenID Provider / Identity Provider | `auth` 域的 OIDC Provider（`/oidc`）：分体部署时在 `auth` 进程，聚合部署时随 `gateway` 挂载。同一个 OP 可按请求 Host 以多个 issuer 身份出现（见 §3.7） |
+| **RP / Client** | Relying Party | 业务应用前端/后端，如 platform-admin-web、tenant-admin-web（client_id 分别是 `platform_admin_web`、`tenant_admin_web`）；D 租户控制台的 client_id 是 `tenant_console`。RP 在 OP 侧的身份是 `(issuer, code)`，详见 §3.2 |
 | **Resource Server** | 资源服务器 | 业务应用后端 API（platformadmin / tenantadmin 等） |
 | **Authorization Server** | 授权服务器 | 同 OP，负责认证用户并签发令牌 |
 
@@ -114,7 +114,8 @@ RP 接入前必须在 OP 注册一个 **OAuth Client**，核心注册字段（�
 
 | 字段 | 说明 | 本系统默认值 |
 |---|---|---|
-| `client_id` | 客户端唯一标识 | 如 `platform_admin_web` |
+| `client_id` | 客户端唯一标识（在所属 issuer 内唯一） | 如 `platform_admin_web` |
+| `issuer` | 该客户端所属的 OP issuer：中央 issuer 或某个 D 租户 issuer（见 §3.7） | 平台/内置客户端 = 平台 issuer；D 控制台客户端 = 该租户 issuer |
 | `client_secret` | 客户端密钥（仅机密客户端需要，库中只存哈希；**要不要发见 §3.6** 的集中判据） | - |
 | `redirect_uris` | 授权码回调地址（**必须白名单精确匹配**） | 如 `http://localhost:4001/auth/callback` |
 | `grant_types` | 允许的授权类型 | `["authorization_code"]` |
@@ -126,24 +127,28 @@ RP 接入前必须在 OP 注册一个 **OAuth Client**，核心注册字段（�
 | `default_scopes` | 默认授权 scope | 列默认 `["openid","profile"]`；两个内置客户端由首次初始化引导写入 `["openid","profile","email"]` |
 | `access_token_ttl` / `refresh_token_ttl` | 令牌有效期（秒） | 900 / 2592000 |
 
-> **`client_id` 在库中的落位与命名**：本系统存在 `application_client.code` 列，它就是这里的 `client_id`（唯一索引），
+> **`client_id` 在库中的落位与命名**：本系统存在 `application_client.code` 列，它就是这里的 `client_id`，
+> 与 `application_client.issuer` 组成唯一键 **`(issuer, code)`**——同一编码可在不同 issuer 下各有一行（各自的回调白名单、PKCE 策略、aud）。
 > 中文名统一叫**客户端编码**（与 API 字段名 `code` 同构，控制台列表/详情即用此列名）。
 > **创建时由调用方填写**（`ApplicationClientCreateReq.code` 必填，控制台表单「客户端编码」），
 > **用户自建客户端创建后可改**（`ApplicationClientUpdateReq.code`）；
 > **内置客户端只读**——它是网关 aud 白名单与前端 `VITE_OIDC_CLIENT_ID` 的取值来源，
 > 从控制台改名会当场把该控制台锁死且界面无法自救（见 [system-design.md](system-design.md) §4.5）。
+> **`issuer` 创建后不可变**：写入值为创建请求所在 issuer（服务端取请求上下文的值，不接受 body 传入），更新接口不写该列。
 > 应用编码同理：**自建应用可改，内置应用只读**——控制台菜单入口仍按 `platform_admin` / `tenant_admin` 定位，
 > 改名会让对应控制台侧边栏失联（`100749`）。
 > 内置客户端由首次初始化引导写入可读值（`platform_admin_web` / `tenant_admin_web`，
-> 常量在 `model.SeedBuiltinClientPlatformAdminWeb` / `model.SeedBuiltinClientTenantAdminWeb`）。
+> 常量在 `model.SeedBuiltinClientPlatformAdminWeb` / `model.SeedBuiltinClientTenantAdminWeb`）；
+> D 租户控制台客户端（编码 `tenant_console`，常量 `model.SeedDedicatedConsoleClientCode`）
+> 在该租户 primary 域名 activate 时自动创建，issuer 绑该租户 issuer。
 > **两套「编码」规则刻意不同**：`application.code`（应用编码）受 `model.AppCodePattern` 约束
 > （`^[a-z][a-z0-9_]*$`，允许数字）；客户端编码受 `model.ClientCodePattern` 约束
 > （`^[a-z][a-z_]*$`：小写字母开头，**仅小写字母与下划线，不允许数字，禁连字符**）。
 > 两者都**前后端各校验一份**（前端表单 `pattern` + 后端 service 入口 `IsValidAppCode` / `IsValidClientCode`，
 > 非法值返回领域错误码），正则跨语言无法共享，改一处必须同步另一处。
 > 注意 `client_id` 同时是**令牌 audience**：`platformadmin` / `tenantadmin` 的 aud 白名单、
-> back-channel logout 的客户端识别、前端 `VITE_OIDC_CLIENT_ID` 默认值都必须与它一致，改名时四处同步
-> （前两处已改为引用 `pkg/model` 的种子身份常量，不会再漂移）。
+> 反向通道登出的客户端识别、前端 `VITE_OIDC_CLIENT_ID` 默认值都必须与它一致，改名时四处同步
+> （前两处引用 `pkg/model` 的种子身份常量，不会漂移）。
 > 它也与 `application_client.id`（控制台内部主键，`application_client_secret` / `refresh_token` 等以其为外键）不是一回事。
 
 ### 3.3 授权类型（Grant Types）
@@ -177,6 +182,7 @@ flowchart TB
 | Claim | 来源 | 含义 |
 |---|---|---|
 | `sub` | 标准 | 主体标识：人登录为 `person:<personID>`；API Key 机器令牌为 `<keyPrefix>` |
+| `iss` | 标准 | 签发该令牌的 issuer：中央 issuer 或某个 D 租户 issuer（见 §3.7）。RP 必须按 `iss` 精确匹配、并按 `iss` 取对应 JWKS |
 | `client_id` | 标准（zitadel 写入） | 签发该令牌的 OAuth Client |
 | `tenant_id` | 私有 | 用户当前所在的租户（人登录令牌） |
 | `sid` | 私有 | 中心会话 ID（有 SSO 会话时写入，用于反向通道登出定位） |
@@ -190,7 +196,7 @@ flowchart TB
 > 1. **RP 侧绑定全部失效**：外部应用按 `sub` 保存的账号关联（Gitea 的 `external_login_user`、RustFS 的 OIDC 绑定等）指向旧 personID，重建后 RP 会重新建号，或落到「关联账号/绑定已有账号」流程；
 > 2. **userinfo 静默降级**：重建前建立的中心会话仍指向旧 personID，`SetUserinfoFromToken` 查不到 person 时只写入 `sub` 并返回（不报错），下游会收到"缺少 email/preferred_username"这类**间接**错误——排查时不要误判为 scope 或 client secret 问题，先核对会话里的 personID 是否还存在。
 >
-> **待确认**：若将来需要在数据库重建/迁移后保持 RP 侧绑定，需要引入独立于主键的稳定 subject 标识（例如独立的 subject 列或 person 级不可变标识）；当前设计没有这一层。
+> 系统没有独立于主键的稳定 subject 标识：`sub` 就是 person 主键本身。需要跨库重建保持 RP 绑定时，只能在 RP 侧按其它稳定属性（如 email）重新关联。
 
 ### 3.5 Scope 与 Claims
 
@@ -209,10 +215,10 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-    Q["客户端代码 / 配置<br/>用户能拿到吗？"] -->|"不能<br/>（服务端进程）"| C["机密客户端 confidential<br/>token_endpoint_auth_method<br/>= client_secret_basic / client_secret_post"]
-    Q -->|"能<br/>（浏览器 / 移动端 App）"| P["公共客户端 public<br/>token_endpoint_auth_method = none<br/>+ 强制 PKCE + redirect_uri 精确白名单"]
-    C --> C2["发放 client_secret<br/>（库中只存哈希）"]
-    P --> P2["不发 client_secret<br/>（发了也无效，且违反规范）"]
+    Q["客户端代码 / 配置<br/>用户能拿到吗？"] -->|"不能<br/>（服务端进程）"| CONF["机密客户端 confidential<br/>token_endpoint_auth_method<br/>= client_secret_basic / client_secret_post"]
+    Q -->|"能<br/>（浏览器 / 移动端 App）"| PUB["公共客户端 public<br/>token_endpoint_auth_method = none<br/>+ 强制 PKCE + redirect_uri 精确白名单"]
+    CONF --> CONF2["发放 client_secret<br/>（库中只存哈希）"]
+    PUB --> PUB2["不发 client_secret<br/>（发了也无效，且违反规范）"]
 ```
 
 #### 3.6.1 决策表
@@ -271,22 +277,22 @@ flowchart TB
 > ⚠️ **改内置客户端的认证方式是"自锁"操作**：两个控制台前端只传 `clientID`、不传 `clientSecret`。
 > 一旦把内置客户端改成 `client_secret_basic`，token 端点要求客户端认证而前端无法提供 → 登录与静默续期
 > 全部 `invalid_client`，**而修复入口恰在该控制台内部**。`require_pkce` 同理不能关：公共客户端不强制 PKCE，
-> 等于放弃唯一的替代保护。因此这两项对内置客户端应当是**只读**的——当前控制台尚未拦住（见 §3.6.5）。
+> 等于放弃唯一的替代保护。因此这两项对内置客户端**只读**（见 §3.6.5）。
 
-#### 3.6.5 本系统的执行现状
+#### 3.6.5 本系统的强制执行点
 
-| 不变式 | 落地 | 位置 |
+| 不变式 | 强制点 | 位置 |
 |---|---|---|
-| 内置客户端 `code`（= `client_id`）只读 | ✅ service 拒写（报 `100823`）+ 矩阵 `immutable` | `svcapplicationclient.Update` |
-| 内置客户端 `source` 只读 | ✅ 无控制台写入入口 + 矩阵 `immutable` | `pkg/model/seed_authority.go` |
-| 内置客户端 `token_endpoint_auth_method` 必须为 `none` | ✅ service 拒写（报 `100825`）+ 矩阵 `immutable`；种子测试断言 `none`；控制台下拉对内置客户端置灰 | `application_client.go` / `seed_authority.go` / `golden_manifest_test.go` / `oauthClient/index.tsx` |
-| 内置客户端 `require_pkce` 必须为 `enable` | ✅ 同上（拒写、矩阵、控制台开关置灰） | 同上 |
-| 公共客户端不得签发密钥 | ✅ `CreateSecret` 按机密客户端白名单 fail-closed（报 `100826`）；控制台对 `none` 客户端隐藏「新建密钥」入口并给出说明 | `application_client.go` / `oauthClient/Detail.tsx` |
-| `token_endpoint_auth_method` 留空语义 | ✅ 留空 = **保持存量**（原先该列被无条件全量写入，任何省略它的 PUT 都会把存量刷成空串，使客户端在 oidcop 侧落到 fail-closed 的 `private_key_jwt` 分支而静默不可用） | `application_client.go` |
+| 内置客户端 `code`（= `client_id`）只读 | service 拒写（报 `100823`）+ 字段权威矩阵 `immutable` | `svcapplicationclient.Update` |
+| 内置客户端 `source` 只读 | 无控制台写入入口 + 矩阵 `immutable` | `pkg/model/seed_authority.go` |
+| 内置客户端 `token_endpoint_auth_method` 必须为 `none` | service 拒写（报 `100825`）+ 矩阵 `immutable`；种子测试断言 `none`；控制台下拉对内置客户端置灰 | `application_client.go` / `seed_authority.go` / `golden_manifest_test.go` / `oauthClient/index.tsx` |
+| 内置客户端 `require_pkce` 必须为 `enable` | 同上（拒写、矩阵、控制台开关置灰） | 同上 |
+| 公共客户端不得签发密钥 | `CreateSecret` 按机密客户端白名单 fail-closed（报 `100826`）；控制台对 `none` 客户端隐藏「新建密钥」入口并给出说明 | `application_client.go` / `oauthClient/Detail.tsx` |
+| `token_endpoint_auth_method` 留空语义 | 留空 = **保持存量**（该列按「有值才写」处理；若写成空串，客户端会落到 fail-closed 的 `private_key_jwt` 分支而静默不可用） | `application_client.go` |
 
-> **拒写点是"拒绝变更"，不是"纠正存量"**：若某个内置行已处于 `client_secret_basic`（历史误配），
-> 控制台**不会**自动改回，也**不会**因此拒绝改名字。按本项目的"全新库维护、不写迁移"口径，
-> 存量修正走删库重建（见 [run-and-deploy.md](run-and-deploy.md) §2.3）或直接改库，不在代码里留兼容分支。
+> **拒写点是「拒绝变更」，不是「纠正存量」**：内置行若因直接改库而处于 `client_secret_basic`，
+> 控制台不会自动改回，也不会因此拒绝改名。按本项目「全新库维护、不写迁移」口径，
+> 存量修正走删库重建（见 [run-and-deploy.md](run-and-deploy.md) §2.3）或直接改库，代码里不留兼容分支。
 
 #### 3.6.6 常见误区
 
@@ -298,15 +304,50 @@ flowchart TB
 | "用内置客户端的 `client_credentials` 调业务 API" | 该令牌既非人令牌也非机器令牌，业务中间件直接 401；应改用 API Key（§5.3） |
 | "public 客户端没有 secret，所以不安全" | 它由 PKCE + redirect_uri 白名单 + 短 TTL + refresh 轮换保护，正是 RFC 9700 / RFC 10017 的推荐形态 |
 
+### 3.7 issuer：同一个 OP 的多个身份来源
+
+**issuer 是 OP 的身份标识**：OIDC 用 `iss` 声明标识「谁签发了这个令牌」。一个 issuer 界定了三件事——discovery 元数据里的端点基址、JWKS 的归属、令牌校验时的精确匹配对象。RP 必须按 `iss` 匹配并按 `iss` 取公钥：拿 A 的公钥集验 B 签发的令牌属于无效校验。
+
+本系统由**同一个 OP、同一套签名密钥**对外提供两种形态的 issuer：
+
+| 维度 | 中央（平台）issuer | D（专属）租户 issuer |
+|---|---|---|
+| 取值 | 配置项 `oidc.issuer`，如 `http://localhost:8100/oidc`（允许 http、允许带端口、允许带挂载前缀） | `https://<归一化域名>/oidc`（固定 https、**无端口、无路径**；域名取 primary 域名的小写 / punycode 归一化形式） |
+| 来源 | 部署配置 | 该租户 primary 域名 activate 时按域名派生，写入 `iam_tenant.issuer`；域名行（`iam_domain`）是事实源，租户列是其派生缓存 |
+| 服务对象 | 平台控制台（`platform_admin_web`）、平台 API、目录 API、M2M 凭证 | 该租户域名下的登录与 D 租户控制台（`tenant_console`） |
+| 端点 / JWKS | `{issuer}/.well-known/openid-configuration`、`{issuer}/keys` | 同一规则，落在该租户域名下；返回的是与中央 issuer **同一组公钥** |
+
+```mermaid
+flowchart LR
+    REQ["请求（带 Host）"] --> RESOLVE["入口中间件按 Host 解析<br/>console binding / domain"]
+    RESOLVE -->|"命中 binding"| ISS["请求级 issuer<br/>写入请求上下文"]
+    RESOLVE -->|"未命中"| STATIC["回退启动期静态 issuer<br/>（中央 issuer）"]
+    ISS --> OP["OP 协议栈<br/>authorize / token / keys / discovery"]
+    STATIC --> OP
+    OP --> NS1["client 按 (issuer, code) 定位"]
+    OP --> NS2["授权码与已消费标记的键<br/>按 issuer 划分命名空间"]
+    OP --> NS3["SSO 会话 / refresh 记录 issuer<br/>并按 issuer 校验与撤销"]
+```
+
+**一个 OP 服务多个 issuer 的四个层面**：
+
+1. **请求级 issuer**：入口中间件按请求 Host 解析 `iam_console_binding`（已启用的绑定）/ `iam_domain`（域名状态），把本次请求的 issuer 写入请求上下文（`pkg/oidcctx`）。OP 的 `IssuerFromRequest` 优先读该值，未命中则回退启动期静态 issuer。因此 authorize / token / userinfo / end_session / keys / discovery 在同一个进程里按请求 Host 给出各自的 issuer 与端点地址。
+   是否启用 Host 解析由 `oidc.enableHostBinding` 决定（**默认 `false`**）：关闭时不做任何 Host 解析，全系统恒为配置的静态 issuer；开启后未知 Host 一律 404、不回退中央。
+2. **client 按 `(issuer, code)` 定位**：`application_client` 的 `issuer` 列 + 唯一键 `(issuer, code)`。同一 `code` 可在不同 issuer 下各有一行（各自的 `redirect_uris` 白名单、PKCE 策略、aud）。协议栈内的客户端查询一律带 issuer，跨 issuer 拿同一 `client_id` 串用不成立。
+3. **授权码按 issuer 命名空间隔离**：授权码与「已消费」标记的存储键带 issuer——`iam:oidc:auth_code:{issuer}:{code}`、`iam:oidc:auth_code:spent:{issuer}:{code}`。A issuer 签发的 code，在 B issuer 的换令牌请求里既定位不到、也无法重复消费。授权请求本身（`iam:oidc:auth_req:{id}`）仍是全局键，靠创建时记录的状态与 code 命名空间串联。
+4. **会话与令牌记录 issuer**：SSO 会话记录所属 issuer，校验时与请求 issuer 比对（不同 issuer 的会话不可复用）；`refresh_token` 与 `session` 审计表带 `issuer` 列，按 `(issuer, token)` / `(issuer, session_id)` 定位与撤销。
+
+> **边界**：签发侧的公钥集与 issuer 无关——所有 issuer 都由同一套签名密钥签发，因此任一域名上的 `{issuer}/keys` 返回同一组公钥。隔离体现在命名空间（client、授权码、会话、令牌 `iss`），不在密钥。
+
 ---
 
 ## 4. 协议端点
 
-OIDC 端点基于 **issuer（签发者标识）** 派生，本系统 issuer 默认为 `http://localhost:8081/oidc`。客户端可访问 `GET {issuer}/.well-known/openid-configuration` 发现全部端点（Discovery）。
+OIDC 端点基于 **issuer（签发者标识）** 派生。本系统的 issuer 有两种：中央 issuer（配置项 `oidc.issuer`，如 `http://localhost:8081/oidc`）与每个 D 租户自己的 issuer（`https://<域名>/oidc`，见 §3.7）。客户端访问 `GET {issuer}/.well-known/openid-configuration` 即可发现该 issuer 下的全部端点（Discovery）——同一进程对不同 issuer 给出各自的元数据。
 
 ```mermaid
 flowchart LR
-    subgraph OP["OP（auth 应用 :8081）"]
+    subgraph OP["OP（/oidc；独立部署在 auth :8081，聚合部署在 gateway :8100）"]
         D["GET /oidc/.well-known/openid-configuration<br/>（Discovery 元数据）"]
         A["GET /oidc/authorize<br/>（认证 + 授权端点，仅 GET）"]
         T["POST /oidc/oauth/token<br/>（令牌端点）"]
@@ -385,18 +426,18 @@ sequenceDiagram
 sequenceDiagram
     autonumber
     actor U as 用户
-    participant RP1 as 应用 A (已登录)
-    participant RP2 as 应用 B (待登录)
+    participant RPA as 应用 A (已登录)
+    participant RPB as 应用 B (待登录)
     participant OP as 认证中心 (OP)
 
-    Note over U,RP1: 用户已登录应用 A<br/>浏览器持有 iam_sso_session Cookie
-    U->>RP2: 访问应用 B
-    RP2->>OP: GET /oidc/authorize<br/>（prompt=none 或 sso-login）
-    OP->>OP: 校验 SSO 会话 Cookie<br/>（Redis 查询 iam:oidc:sso_session:*）
-    OP-->>RP2: 302 回调<br/>redirect_uri?code=...（免密直接发码）
-    RP2->>OP: POST /oidc/oauth/token
-    OP-->>RP2: id_token + access_token
-    RP2-->>U: 直接进入应用 B<br/>（全程无密码输入）
+    Note over U,RPA: 用户已登录应用 A<br/>浏览器持有 iam_sso_session Cookie
+    U->>RPB: 访问应用 B
+    RPB->>OP: GET /oidc/authorize<br/>（prompt=none 或 sso-login）
+    OP->>OP: 校验 SSO 会话 Cookie<br/>（Redis 查询 iam:oidc:sso_session:*）<br/>并比对会话 issuer 与请求 issuer
+    OP-->>RPB: 302 回调<br/>redirect_uri?code=...（免密直接发码）
+    RPB->>OP: POST /oidc/oauth/token
+    OP-->>RPB: id_token + access_token
+    RPB-->>U: 直接进入应用 B<br/>（全程无密码输入）
 ```
 
 ### 5.3 client_credentials（机器凭证）
@@ -441,8 +482,9 @@ stateDiagram-v2
     Active --> Active: 刷新令牌轮换<br/>（旧令牌作废）
     Active --> Expired: 超过 TTL<br/>（access 900s / id 10min / refresh 30d）
     Active --> Revoked: 主动吊销（/revoke）
-    Active --> Revoked: 用户登出（logout / logoutAll）
-    Active --> Revoked: 全局登出<br/>（SLO：撤销 SSO 会话<br/>+ 全部 refresh token）
+    Active --> Revoked: 自然人级登出<br/>（/v1/auth/logout：全部 issuer）
+    Active --> Revoked: RP 发起登出<br/>（/oidc/end_session：按请求 issuer）
+    Active --> Revoked: 反向通道登出<br/>（SLO：撤销 SSO 会话 + refresh）
     Expired --> [*]
     Revoked --> [*]
 ```
@@ -466,13 +508,13 @@ flowchart TB
         A --> C["反向通道登出<br/>Back-Channel Logout<br/>（服务端到服务端通知）"]
     end
     B --> D["清理本地令牌"]
-    C --> E["OP 撤销 SSO 会话<br/>+ 全部 Refresh Token"]
+    C --> E["OP 撤销 SSO 会话<br/>+ 对应的 Refresh Token"]
     E --> F["异步通知各 RP 的<br/>back_channel_logout_uri"]
     F --> G["各 RP 按 sid 作废本地会话"]
 ```
 
-- **前端登出（Front-Channel）**：用户在应用 A 点击登出 → 调用 OP 登出端点 → OP 清除 SSO 会话 Cookie 与全部 Refresh Token → 其他应用下次请求因会话已撤销而被拒绝（请求粒度即时生效）。
-- **反向通道登出（Back-Channel Logout，又称"背信道登出"，标准 SLO）**：认证中心**不经用户浏览器、直接在服务端**向所有"登记过令牌"的 RP 的 `back_channel_logout_uri` 异步发送签名的 **logout_token**，RP 校验后按 `sid` 作废本地会话——**即使其他应用页面未刷新也能被登出**。
+- **前端登出（Front-Channel）**：用户在应用 A 点击登出 → 调用 OP 登出端点 → OP 清除 SSO 会话 Cookie 并撤销中心会话与令牌（撤销范围由入口决定，见 §7.3）→ 其他应用下次请求因会话已撤销而被拒绝（请求粒度即时生效）。
+- **反向通道登出（Back-Channel Logout，又称"背信道登出"，标准 SLO）**：认证中心**不经用户浏览器、直接在服务端**向所有「登记过令牌」的 RP 的 `back_channel_logout_uri` 异步发送签名的 **logout_token**，RP 校验后按 `sid` 作废本地会话——**即使其他应用页面未刷新也能被登出**。
 
 ### 7.2 反向通道登出时序
 
@@ -480,23 +522,48 @@ flowchart TB
 sequenceDiagram
     autonumber
     actor U as 用户
-    participant RP1 as 应用 A（OP 已登记其令牌）
+    participant RPA as 应用 A（OP 已登记其令牌）
     participant OP as 认证中心 (OP)
     participant Q as Redis 登出队列<br/>iam:oidc:slo_queue
     participant W as logoutWorker（OP 进程内）
-    participant RP2 as 应用 B
+    participant RPB as 应用 B
 
-    U->>RP1: 点击"退出登录"
-    RP1->>OP: 调用登出端点<br/>（携带 id_token_hint 或会话）
-    OP->>OP: 撤销 SSO 会话<br/>（iam:oidc:sso_session:*）<br/>吊销该 person 全部 refresh_token
+    U->>RPA: 点击"退出登录"
+    RPA->>OP: 调用登出端点<br/>（携带 id_token_hint 或会话）
+    OP->>OP: 撤销 SSO 会话<br/>（iam:oidc:sso_session:*）<br/>并吊销对应的 refresh_token
     OP->>Q: 入队 back-channel 通知任务<br/>（含 client_id、sid、通知地址）
     Q->>W: 消费任务
-    W->>RP2: POST {back_channel_logout_uri}<br/>（Body: logout_token，RS256 签名）
-    RP2->>RP2: 校验 logout_token（iss/aud/sid）<br/>→ 作废本地会话
+    W->>RPB: POST {back_channel_logout_uri}<br/>（Body: logout_token，RS256 签名）
+    RPB->>RPB: 校验 logout_token（iss/aud/sid）<br/>→ 作废本地会话
     W-->>OP: 通知成功 → 删除登记（幂等）
-    U->>RP2: 刷新应用 B
-    RP2-->>U: 已被登出，跳转登录页
+    U->>RPB: 刷新应用 B
+    RPB-->>U: 已被登出，跳转登录页
 ```
+
+> `logout_token` 的 `iss` 是 **OP 的静态（中央）issuer**，与用户从哪个租户域登录无关；接收端用静态 issuer 校验（见 §7.3）。
+
+### 7.3 登出与 issuer：撤销范围由入口决定
+
+```mermaid
+flowchart TB
+    L["用户登出"] --> L1["POST /v1/auth/logout<br/>自然人级：跨全部 issuer / 租户"]
+    L --> L2["POST /v1/auth/logoutAll<br/>D 租户域拒绝（业务码 110017）"]
+    L --> L3["/oidc/end_session<br/>按请求 issuer 收敛"]
+    L1 --> R["服务端撤销 SSO 会话 + refresh token<br/>并入队反向通道登出通知"]
+    L2 --> R
+    L3 --> R
+    R --> BC["反向通道登出<br/>POST /oidc/bc-logout/platform 或 /tenant<br/>logout_token.iss = 静态 issuer"]
+```
+
+| 入口 | 撤销范围 | 在 D 租户域上 |
+|---|---|---|
+| `POST /v1/auth/logout` | **自然人级**：跨该 person 的全部 issuer / 租户撤销 refresh token + SSO 会话，并按登记入队反向通道登出通知 | 允许，不做 issuer 限制 |
+| `POST /v1/auth/logoutAll` | 请求 issuer 非空且不等于配置的中央 issuer 时**拒绝**（业务码 `110017`，HTTP 200）；否则等同 `logout` | **拒绝**，返回 `110017` |
+| `GET/POST /oidc/end_session` | RP 发起的协议登出：**按请求 issuer** 收敛——只撤该 issuer 的 SSO 会话与该 issuer 的 refresh；请求 issuer 为空（中央 / 未解析）时退化为自然人级 | 允许，只影响该租户域 |
+
+- **`110017` 是业务错误码**（HTTP 200 + 信封 `code`），不是 HTTP 410。语义是「D 租户域不承担跨 issuer 的全局登出」。
+- **跨域登录态不共享**：`iam_sso_session` cookie 在不配置 `oidc.cookieDomain` 时是 **host-only**，平台域与各 D 域各自持有自己的会话 cookie；即便 cookie 出现在别的域，会话记录的 issuer 与请求 issuer 不一致也会被拒绝。所以「一处登出、处处登出」靠**服务端撤销 + 请求粒度会话活性校验 + 反向通道登出通知**，不靠共享 cookie。
+- **反向通道登出按 client 分两条接收路由，不按 issuer 分发**：OP 侧内置应用注册的接收端是 `POST /oidc/bc-logout/platform` 与 `POST /oidc/bc-logout/tenant`，分别对应内置 client `platform_admin_web` 与 `tenant_admin_web`；两条路由校验的期望 `iss` 恒为配置的静态（中央）issuer。发送端签发 `logout_token` 用的也是该静态 issuer——通知里的 issuer 不随「用户从哪个租户域登录」变化。RP 自建接收端时，`WithIssuer` 填**自己注册 client 时用的那个 issuer**。
 
 ---
 
@@ -512,6 +579,7 @@ flowchart LR
     S6["密钥 fail-closed：生产必须显式配置"] --> S
     S7["令牌/密钥库中只存哈希"] --> S
     S8["Cookie Secure + SameSite 策略"] --> S
+    S9["issuer 隔离：client / 授权码 / 会话按 issuer 划命名空间"] --> S
 ```
 
 | 措施 | 说明 | 本系统落地 |
@@ -521,7 +589,9 @@ flowchart LR
 | state / nonce | 防 CSRF / 防令牌重放 | 前端 OIDC SDK 自动生成 |
 | PKCE | S256 挑战码，杜绝授权码拦截 | 协议层 `CodeMethodS256: true`，客户端可强制 |
 | 签名算法白名单 | 拒绝 HS256 等对称算法混淆 | 校验仅允许 `RS256` |
-| iss / aud 校验 | 防止跨 issuer / 跨客户端串用令牌 | RP 中间件 `WithOIDCIssuer` / `WithOIDCAudiences` |
+| iss / aud 校验 | 防止跨 issuer / 跨客户端串用令牌 | RP 中间件 `WithOIDCIssuer` / `WithOIDCAudiences`；多 issuer 时按 `iss` 取对应 JWKS（见 §3.7） |
+| issuer 命名空间隔离 | 同一 OP 多 issuer 时，client、授权码、会话互不串用 | 唯一键 `(issuer, code)`、授权码键 `iam:oidc:auth_code:{issuer}:{code}`、会话记录并比对 issuer |
+| 会话 cookie 作用域 | 跨域不共享登录态 | `iam_sso_session` 默认 host-only（未配 `oidc.cookieDomain`），各域各自登录 |
 | 密钥管理 | 非开发环境未配置密钥直接启动失败 | 签名/加密密钥 fail-closed |
 | 令牌存储 | 刷新令牌、客户端密钥只存 SHA-256 哈希 | `pkg/credential.HashSecret` |
 
@@ -548,5 +618,8 @@ flowchart LR
 | 发现端点 | Discovery | `.well-known/openid-configuration` 元数据 |
 | 反向通道登出（又称背信道登出） | Back-Channel Logout | 认证中心在服务端直接通知各 RP 登出的机制 |
 | 会话标识 | sid | SSO 会话 ID，用于登出关联 |
+| 签发者标识 | issuer / `iss` | 令牌的签发者标识，决定端点基址、JWKS 归属与精确匹配对象；本系统有中央 issuer 与每租户 D issuer 两种 |
+| 中央（平台）issuer | central issuer | 配置项 `oidc.issuer` 的取值，服务平台控制台、平台 API、目录 API 与 M2M |
+| D 租户 issuer | dedicated issuer | `https://<归一化域名>/oidc`，由租户 primary 域名派生，服务该租户域下的登录与 D 控制台 |
 
 > 更多与本系统强相关的术语（租户、自然人、应用、OAuth 客户端、连接器、API Key 等）见 [glossary.md](glossary.md)。

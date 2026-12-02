@@ -1,7 +1,7 @@
 # RustFS 接入实战：存量第三方应用的 OIDC 接入案例
 
 > 本文是 [application-integration-guide.md](application-integration-guide.md) 的**配套实战案例**。通用步骤以该指南为准，
-> 本文只记录**案例特有的判断、实测值与坑**——尤其是「不走 IAM SDK、自带权限模型、只实现一半 SLO」这类存量应用。
+> 本文给出该形态（不走 IAM SDK、自带权限模型、只实现一半 SLO）的**关键约束与已知坑**。
 >
 > 案例对象：**RustFS**（S3 兼容对象存储，Rust 实现，自带 canned policy 权限模型，控制台为本体的一部分）。
 
@@ -11,14 +11,14 @@
 
 1. [为什么单独成文](#1-为什么单独成文)
 2. [案例约束](#2-案例约束)
-3. [目标与非目标](#3-目标与非目标)
+3. [适用场景与边界](#3-适用场景与边界)
 4. [端到端方案](#4-端到端方案)
 5. [接入步骤](#5-接入步骤)
 6. [三个必须知道的坑](#6-三个必须知道的坑)
 7. [登出与 SLO 边界](#7-登出与-slo-边界)
-8. [验收结果](#8-验收结果)
+8. [接入检查结果](#8-接入检查结果)
 9. [复用清单](#9-复用清单)
-10. [开放问题](#10-开放问题)
+10. [接入决策与取舍](#10-接入决策与取舍)
 
 ---
 
@@ -34,7 +34,7 @@ RustFS 是另一类形态——**存量第三方应用**，三个特征让接入
 | **只实现一半 SLO**（有 RP 发起登出，无反向通道登出） | 登出只能做到单向，"一起登出"需要显式决策而不是默认成立 |
 
 结论先行：**这类应用的核心工作不是"把 OIDC 调通"，而是"两侧语义对齐 + 明确登出边界"。**
-协议部分按通用指南走即可，真正耗时的是第 5.1 节的契约设计与第 7 节的登出决策。
+协议部分按通用指南走即可；关键只有两处：第 5.1 节的契约设计与第 7 节的登出决策。
 
 ---
 
@@ -42,14 +42,14 @@ RustFS 是另一类形态——**存量第三方应用**，三个特征让接入
 
 以下事实决定了方案空间，均已核对源码（RustFS v1.0.1，`crates/` 与 `rustfs/` 路径相对其仓库根）：
 
-| # | 约束 | 出处 / 实测 |
+| # | 约束 | 出处 / 依据 |
 |---|---|---|
 | C1 | **策略名 = `claim_prefix` + `groups` 值**，纯字符串拼接，下游**没有"角色→策略"映射表** | `crates/iam/src/oidc.rs:1508` |
 | C2 | `role_policy` 与 claim 映射**互斥**：设了它，`groups` 只作组上下文、不再映射成策略名 | `crates/iam/src/oidc.rs:1489-1492` |
 | C3 | 策略解析是**硬校验**：选中集合为空，或其中**任一条**解析不到，整次登录被拒 | `rustfs/src/admin/service/federated_identity.rs:38`，报错见 `:280` |
 | C4 | 策略是**全局命名实体**（一条策略全租户共用） | 下游无租户维度的策略隔离 |
 | C5 | **不支持反向通道登出**：无接收 `logout_token` 的端点；其内部 `logout_token` 是自签的一次性跳转票据 | `crates/iam/src/oidc.rs:1425/1446` |
-| C6 | **STS 凭证即会话**，无独立会话存储；会话默认 **3600s 且不可配** | `rustfs/src/admin/handlers/idp_compat.rs:195`；时长实测 `exp − now = 3600`，`IDENTITY_OPENID_KEYS` 18 个键无时长项 |
+| C6 | **STS 凭证即会话**，无独立会话存储；会话默认 **3600s 且不可配** | `rustfs/src/admin/handlers/idp_compat.rs:195`；`exp − now` 恒为 `3600`，`IDENTITY_OPENID_KEYS` 18 个键无时长项 |
 | C7 | 登出时把**控制台登录页**作为 `post_logout_redirect_uri` 原样发出 | `rustfs/src/admin/handlers/oidc.rs:839`（`CONSOLE_LOGIN_SUFFIX = "/auth/login"`，见 `:59`） |
 | C8 | 一组 OIDC env 中 `config_url` 为空 → **整组被丢弃**；`redirect_uri_dynamic` 为空 → 默认**开** | `crates/iam/src/oidc.rs:1815`、`:1836` |
 
@@ -58,23 +58,23 @@ RustFS 是另一类形态——**存量第三方应用**，三个特征让接入
 
 ---
 
-## 3. 目标与非目标
+## 3. 适用场景与边界
 
-**目标**
+**适用场景**（本案例覆盖的形态与要达成的目标）
 
 1. RustFS 控制台（`http://localhost:9011/rustfs/console/`）出现统一登录入口，用 Ark IAM 账号登录。
 2. RustFS 与其它已接入应用共享 SSO 会话：**登录一次即可相互免密**。
 3. IAM 侧的角色授权**决定**用户在存储侧的实际权限（不是只决定"能不能进"）。
 4. 密钥、编码等契约值集中管理，不在部署文件里散落硬编码。
 
-**非目标**（明确超出本次范畴的用例）
+**边界外**（不在本案例覆盖范围，按对应章节处理）
 
-| 超出范畴 | 原因 |
+| 不在本案例范围 | 原因 |
 |---|---|
-| S3 API 的程序化 STS 发放 | 本次只解决控制台（人）的登录；SDK 侧接入涉及长期凭证分发策略，单独议题 |
-| 反向通道登出（中心登出 → RustFS 立即失效） | 对方无接收端；见第 7 节的三种处置与取舍 |
+| S3 API 的程序化 STS 发放 | 本案例只覆盖控制台（人）的登录；SDK 侧接入涉及长期凭证分发策略，属另一议题 |
+| 反向通道登出（中心登出 → RustFS 立即失效） | 对方无接收端；处置见第 7 节的三种方案与取舍 |
 | RustFS 多节点 / 纠删码部署 | 与接入无关的部署议题 |
-| 修改 RustFS 源码 | 发行版直接使用，这是本案例的前提（也是约束 C5 的来源） |
+| 修改 RustFS 源码 | 使用发行版直接接入是前提（约束 C5 也由此而来） |
 
 ---
 
@@ -136,9 +136,9 @@ flowchart LR
 >
 > 裁剪的动因值得记住：下游**无从分辨编码来源**，若按租户把所有应用的编码一起下发，
 > 在任意无关应用里造一个同码角色即可命中你的策略（跨应用越权）。
-> 实现见 `apps/auth/internal/core/oidcop/persistent_store.go:183`（`ClaimGroups` 的注释，含越权动因）
-> 与 `:217-218`（`appendRoleGroupClaims`：客户端/应用解析出错或角色读取失败时 fail-closed 拒绝签发；
-> 而 `appID` 解析为空的处理是"不产出声明"，两者不同）。
+> 实现见 `apps/auth/core/oidcop/persistent_store.go` 的 `appendRoleGroupClaims`（注释里写明越权动因）：
+> 客户端/应用解析出错或角色读取失败时 **fail-closed 拒绝签发**；
+> 而 `appID` 解析为空的处理是"不产出声明"，两者不同。
 
 ---
 
@@ -204,7 +204,7 @@ curl -X PUT http://localhost:8100/v1/platform/applications/{appID} \
 | `responseTypes` | `["code"]` | |
 | `tokenEndpointAuthMethod` | `client_secret_basic` | 与 5.1 的决策一致 |
 | `requirePKCE` | `disable` | 下游自行发 `code_challenge`；此处不强制 |
-| `defaultScopes` | `["openid", "profile", "email"]` | **必须含 `profile`**：无 `profile` 时 `appendRoleGroupClaims` 直接返回、根本不产出 `groups`（`apps/auth/internal/core/oidcop/persistent_store.go:218`）。漏配的表现是"登录成功但下游报策略未解析" |
+| `defaultScopes` | `["openid", "profile", "email"]` | **必须含 `profile`**：无 `profile` 时 `appendRoleGroupClaims` 直接返回、根本不产出 `groups`（`apps/auth/core/oidcop/persistent_store.go` 的同名函数开头即此判断）。漏配的表现是"登录成功但下游报策略未解析" |
 
 创建密钥后，明文只显示一次，落到下游的密钥载体（本案例为 `.env`，已 gitignore），
 部署文件里用 `${VAR:?}` **fail-fast**，避免"忘了填"表现为"登录按钮点不动"。
@@ -214,11 +214,11 @@ curl -X PUT http://localhost:8100/v1/platform/applications/{appID} \
 1. 把应用开通到目标租户 —— 角色模板此时物化为该租户内的角色。
 2. 在租户控制台把角色授权给成员。
 3. **成员授权是"人"的授权，不是"应用"的**：同一成员在不同应用下的角色集合互相独立，
-   最终进 `groups` 的只有本次登录客户端所属应用的那部分。
+   最终进 `groups` 的只有当前登录所用客户端所属应用的那部分。
 
-### 5.6 验收
+### 5.6 接入检查结果
 
-见[第 8 节](#8-验收结果)。
+见[第 8 节](#8-接入检查结果)。
 
 ---
 
@@ -271,7 +271,7 @@ RustFS 用的是自签 STS 凭证当会话（C6），时长硬编码 3600s，**�
 
 ### 7.1 方向不对称（本案例最重要的结论）
 
-| 方向 | 机制 | 支持 | 实测结果 |
+| 方向 | 机制 | 支持 | 行为结论 |
 |---|---|---|---|
 | RustFS → 中心 | RP-Initiated Logout | ✅ | 控制台登出 → `/v3/oidc/logout` → `/oidc/end_session` → **中心会话被清除**，随后其它应用的 authorize 不再免密，落地登录页 |
 | 中心 → RustFS | Back-Channel Logout | ❌ | 源码无接收端（C5）。**在别的应用登出，RustFS 控制台会话不受影响**，最长再存活到 STS 到期（1 小时） |
@@ -279,7 +279,7 @@ RustFS 用的是自签 STS 凭证当会话（C6），时长硬编码 3600s，**�
 也就是说：**"一起登录"完全成立；"一起登出"只成立一半**，且不成立的那一半是框架性的，不是配置问题。
 
 > 这不是 RustFS 的孤例。多数自托管 RP（含 Gitea）都只做前者。本系统作为 OP **具备**反向通道能力
-> （`application_client.back_channel_logout_uri` + `apps/auth/internal/core/oidcop/logout_worker.go:112` 实际 POST），
+> （`application_client.back_channel_logout_uri` + `apps/auth/core/oidcop/logout_worker.go:112` 实际 POST），
 > 两个自有控制台即用此实现强一致 SLO；缺的始终是**对方那一侧的接收端**（通用指南 §7.2 给了接收端写法）。
 
 ### 7.2 三种处置与取舍
@@ -290,7 +290,7 @@ RustFS 用的是自签 STS 凭证当会话（C6），时长硬编码 3600s，**�
 | **B. 外部吊销**（`revoke-tokens`） | 调用后该用户**全部** STS 凭证当场失效 | 需要一个**触发方**；运维须持有下游 admin 凭证；粒度粗 | 有合规要求、且能接受新增一个极薄组件 |
 | **C. 对方实现接收端** | 标准 SLO，粒度可到会话 | **要改下游代码**，与"存量第三方应用"前提冲突 | 下游是自有应用时最正的做法 |
 
-方案 B 的实测契约（RustFS 侧**零改动**）：
+方案 B 的调用契约（RustFS 侧**零改动**）：
 
 ```text
 POST /rustfs/admin/v3/revoke-tokens/builtin?user=<oidc_virtual_parent>&fullRevoke=true
@@ -302,18 +302,18 @@ POST /rustfs/admin/v3/revoke-tokens/builtin?user=<oidc_virtual_parent>&fullRevok
   parent = base64url_nopad(sha256("openid:" + u64be(len(sub)) + sub + u64be(len(iss)) + iss))
   ```
 
-  实测：以 `sub=person:01a0b461-…`、`iss=http://localhost:8100/oidc` 计算，与下游实际使用的
+  例：以 `sub=person:01a0b461-…`、`iss=http://localhost:8100/oidc` 计算，与下游实际使用的
   parent **逐字节一致**——即该映射是**纯函数**，触发方无需共享状态或查库。
-- ⚠ **provider 段填 `builtin`，不是 `openid`**：实测填 `openid` 返回 `revoked:0`。
+- ⚠ **provider 段填 `builtin`，不是 `openid`**：填 `openid` 返回 `revoked:0`。
   原因是 OIDC 的 STS 凭证落库时未持久化 claims，下游只能按
   `classify_provider_from_claims`（`rustfs/src/admin/access_key_identity.rs:303`）回落为 `builtin`。
-  这与参数名暗示的语义相悖，**接入时必须以实测为准**。
-- 实测效果：`{"revoked":16,...}`，调用后此前累积的 16 个会话凭证全部失效（S3 调用由 200 变 403）。
+  这与参数名暗示的语义相悖，**接入时必须以下游真实行为为准**。
+- 实际效果：`{"revoked":16,...}`，调用后此前累积的 16 个会话凭证全部失效（S3 调用由 200 变 403）。
 
-### 7.3 触发方是什么（供决策，不在本次范畴）
+### 7.3 触发方是什么（供决策，本案例不实现）
 
 把中心登出通知翻译成上面那次调用，需要一个极薄的桥接组件。本系统已提供**输入侧**的现成能力：
-配置 `back_channel_logout_uri` 后，OP 会向它 POST 一个标准 `logout_token`。实测其声明为：
+配置 `back_channel_logout_uri` 后，OP 会向它 POST 一个标准 `logout_token`，其声明形如：
 
 ```json
 {
@@ -331,25 +331,26 @@ POST /rustfs/admin/v3/revoke-tokens/builtin?user=<oidc_virtual_parent>&fullRevok
 若采用方案 B，桥接组件**必须**完成的校验（缺一即是"任意踢人"的公开接口）：
 RS256 验签（JWKS：`GET {issuer}/keys`）、`aud` 等于本客户端、`events` 含反向通道登出事件、`exp` 未过期。
 
-**本次决策：不实现。** 记录于此供后续按合规要求取舍。
+**本案例的取舍：不实现。** 桥接组件是额外的运维面（还要保管下游 admin 凭证），当前无合规硬要求即不引入；
+确有合规要求时，按上一条的校验清单实现。
 
 ---
 
-## 8. 验收结果
+## 8. 接入检查结果
 
-均为本地实测（issuer `http://localhost:8100/oidc`，控制台 `http://localhost:9011/rustfs/console/`）：
+检查口径：issuer `http://localhost:8100/oidc`，控制台 `http://localhost:9011/rustfs/console/`。下表是**关键配置事实与结论**，接入后可按项对照：
 
-| # | 验收项 | 结果 |
+| # | 检查项 | 配置事实与结论 |
 |---|---|---|
 | 1 | RustFS 已加载 IAM 提供方 | `GET /rustfs/admin/v3/oidc/providers` → `[{"provider_id":"default","display_name":"Ark IAM"}]` |
-| 2 | 授权码登录走通 | 下游 authorize → IAM 登录 → 回调，**无** `InvalidRequest` |
+| 2 | 授权码登录 | 下游 authorize → IAM 登录 → 回调，**无** `InvalidRequest` |
 | 3 | `groups` 按应用裁剪 | ID token `groups = ["console_admin","readonly"]`，`aud = ["rustfs_console"]` |
 | 4 | 映射到下游策略 | 会话凭证 `policy = "iam_console_admin,iam_readonly"`，与 `groups` 逐条对应 |
-| 5 | 与其它应用共享 SSO | 仅从 RustFS 登录一次后，另一个已接入应用的 authorize 直接下发授权码（免密） |
+| 5 | 与其它应用共享 SSO | 从 RustFS 登录一次后，另一个已接入应用的 authorize 直接下发授权码（免密） |
 | 6 | 登出传导到中心 | RustFS 登出后 `iam_sso_session` 被清除，其它应用的 authorize 落地登录页 |
 | 7 | 密钥未入库 | 真实 `client_secret` 仅在部署方 `.env`（gitignore）；库中只有哈希 |
-| 8 | 未改任何一方源码 | RustFS 与 IAM 均为发行版 / 未改代码 |
-| 9 | 会话时长 | 实测 `exp − now = 3600s`（与 C6 一致） |
+| 8 | 接入前提：双方均未改代码 | RustFS 用发行版镜像，IAM 未改代码 |
+| 9 | 会话时长 | `exp − now = 3600s`（与 C6 一致，且无可配开关） |
 
 ---
 
@@ -368,19 +369,19 @@ RS256 验签（JWKS：`GET {issuer}/keys`）、`aud` 等于本客户端、`event
    —— 不要假设"接了 OIDC 就有 SLO"
 ⑤ 从对方源码或真实请求里取回跳 / 登出回跳的精确值，不要凭直觉填
    —— 两端都是精确匹配，差一个斜杠就是硬错误
-⑥ 按本文第 5 节的 5.2 → 5.3 → 5.4 → 5.5 顺序落地，用第 8 节的表验收
+⑥ 按本文第 5 节的 5.2 → 5.3 → 5.4 → 5.5 顺序落地，用第 8 节的表逐项核对
 ```
 
 ---
 
-## 10. 开放问题
+## 10. 接入决策与取舍
 
-| # | 问题 | 默认倾向 |
+| # | 议题 | 结论 |
 |---|---|---|
-| Q1 | 是否需要为 RustFS 补反向通道登出（第 7.2 节方案 B）？ | **暂不实现**。当前无合规硬要求；真要上，先评估桥接组件的运维成本与 admin 凭证的存放方式 |
-| Q2 | `revoke-tokens` 的 provider 语义（`builtin` vs `openid`）是上游缺陷还是刻意兼容？ | 按**上游行为**处理（填 `builtin`），并在注释里记明依据；若上游修复需回归 |
-| Q3 | 生产环境的 issuer / 回跳地址如何取值？ | 必须换成正式域名 + HTTPS；本案例的 `localhost` 取值仅适用于开发环境（SSO 依赖同主机 Cookie 域） |
-| Q4 | 下游策略是否需要按租户二次隔离？ | 当前不需要（单租户）。多租户场景下策略是全局命名实体（C4），需改为编码内嵌租户维度或改用桶策略 |
+| D1 | 是否为 RustFS 补反向通道登出（第 7.2 节方案 B） | **不做**：当前无合规硬要求；要做的成本在桥接组件的运维面与 admin 凭证的存放方式 |
+| D2 | `revoke-tokens` 的 provider 语义（`builtin` vs `openid`） | 按**上游行为**处理（填 `builtin`），并在注释里记明依据；上游若改语义，需回归本结论 |
+| D3 | 生产环境的 issuer / 回跳地址 | 必须换成正式域名 + HTTPS；`localhost` 取值仅适用于开发环境（SSO 依赖同主机 Cookie 域） |
+| D4 | 下游策略是否需要按租户二次隔离 | 当前不需要（单租户）。多租户场景下策略是全局命名实体（C4），需改为编码内嵌租户维度或改用桶策略 |
 
 ---
 

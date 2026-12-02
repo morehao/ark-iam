@@ -78,6 +78,11 @@ func New(cfg Config) (*App, error) {
 		if err := validateNonDevSecurityConfig(cfg.Raw, cfg.Env); err != nil {
 			return nil, err
 		}
+		// 内置控制台部署地址校验（入口/回调同源、https、/auth/callback 存在）。
+		// 与 dev/prod 无关：配错在任何环境都表现为"控制台登不进"，越早炸越好。
+		if err := cfg.Raw.ValidateConsoles(); err != nil {
+			return nil, err
+		}
 	}
 
 	if !appActive.CompareAndSwap(false, true) {

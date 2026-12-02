@@ -58,7 +58,7 @@ describe('getInstallStatus', () => {
 })
 
 describe('initializeInstall', () => {
-  it('令牌只走 X-Bootstrap-Token 头，响应取 loginURL/adminUsername', async () => {
+  it('令牌只走 X-Bootstrap-Token 头，响应取 consoles/adminUsername', async () => {
     let seen: InternalAxiosRequestConfig | undefined
     installApiAdapter(async (config: InternalAxiosRequestConfig) => {
       seen = config
@@ -66,7 +66,7 @@ describe('initializeInstall', () => {
         data: {
           report: { tenantId: 't_platform', changes: [{ entity: 'tenant', key: 't_platform', action: 'created' }] },
           adminUsername: 'admin',
-          loginURL: 'http://localhost:4001/login',
+          consoles: { platformAdminWeb: 'https://iam-platform.example.com' },
         },
         status: 200,
         statusText: 'OK',
@@ -77,7 +77,7 @@ describe('initializeInstall', () => {
 
     const resp = await initializeInstall(INIT_REQUEST, 'bootstrap-token-value')
     expect(resp.adminUsername).toBe('admin')
-    expect(resp.loginURL).toBe('http://localhost:4001/login')
+    expect(resp.consoles?.platformAdminWeb).toBe('https://iam-platform.example.com')
     expect(seen?.method?.toLowerCase()).toBe('post')
     expect(readHeader(seen!, 'X-Bootstrap-Token')).toBe('bootstrap-token-value')
     expect(JSON.stringify(seen?.data)).not.toContain('bootstrap-token-value')
@@ -88,7 +88,7 @@ describe('initializeInstall', () => {
     installApiAdapter(async (config: InternalAxiosRequestConfig) => {
       seen = config
       return {
-        data: { report: { tenantId: 't', changes: [] }, adminUsername: 'admin', loginURL: '/login' },
+        data: { report: { tenantId: 't', changes: [] }, adminUsername: 'admin', consoles: {} },
         status: 200,
         statusText: 'OK',
         headers: {},

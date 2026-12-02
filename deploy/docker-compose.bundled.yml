@@ -1,0 +1,71 @@
+# Ark IAM 单机生产部署——叠加文件：自带数据层
+#
+# 仅在 .env 里设置下面这行时才会用到（否则 compose 只读基础文件、连你自己的现有实例）：
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.bundled.yml
+#
+# 启用后：
+#   - 新增 postgres / redis 两个容器（不映射宿主端口，只在 compose 内部网络可达）；
+#   - gateway 等它们 healthy 再启动（避免首启时连接被拒绝后反复重启）；
+#   - config.yaml 里的主机名要写成 postgres:5432 与 redis:6379。
+#
+# 数据卷 pgdata / redisdata 在这里声明；`docker compose down` 不会删它们，
+# 要连数据一起清掉用 `docker compose down -v`（不可逆）。
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: iam
+      POSTGRES_USER: iam
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (bundled 模式必填)}
+      TZ: Asia/Shanghai
+      PGTZ: Asia/Shanghai
+    mem_limit: 1g
+    memswap_limit: 1g
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U iam -d iam"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks: [iam]
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # AOF 打开：SSO 会话 / 授权码 / SLO 队列都在这里，重启不能丢
+    # 内存上限 + noeviction：宁可写入报错，也不能静默 LRU 淘汰 —— 这里存的是 SSO 会话
+    # 与授权码，静默淘汰的表现是"用户随机被登出"，比写入失败难查得多。
+    mem_limit: 256m
+    memswap_limit: 256m
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (bundled 模式必填)}", "--appendonly", "yes", "--maxmemory", "200mb", "--maxmemory-policy", "noeviction"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (bundled 模式必填)}
+      TZ: Asia/Shanghai
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks: [iam]
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
+
+  gateway:
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  redisdata:

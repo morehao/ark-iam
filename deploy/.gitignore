@@ -1,0 +1,7 @@
+# 真实密钥与站点内容不入库
+.env
+config/config.yaml
+secrets/
+certs/
+web/
+logs/

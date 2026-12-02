@@ -17,7 +17,6 @@ import type { InstallInitializeResp } from '@ark-iam/install'
 const result: InstallInitializeResp = {
   report: { tenantId: 't-1', changes: [] },
   adminUsername: 'opsadmin',
-  loginURL: 'http://localhost:4001/login',
   consoles: { platformAdminWeb: 'https://admin.example.com', tenantAdminWeb: 'https://tenant.example.com' },
 }
 
@@ -28,11 +27,14 @@ function render(resp: InstallInitializeResp, fallbackConsoles?: InstallInitializ
   return renderToStaticMarkup(createElement(CompletionScreen, { result: resp, consoles }))
 }
 
-/** 取出「控制台入口」区块里的 href，避免把"前往登录"那个链接也算进来。 */
+/**
+ * 取出页面里所有链接 href（去重）。
+ *
+ * 完成页既有"前往管理控制台"主按钮（= platformAdminWeb），也有「控制台入口」列表，
+ * 两者的地址必然重复，去重后仍能验证"页面没有自己拼地址"。
+ */
 function consoleHrefs(html: string): string[] {
-  return [...html.matchAll(/<a href="([^"]+)"[^>]*>[\s\S]*?<\/a>/g)]
-    .map((m) => m[1])
-    .filter((href) => href !== result.loginURL)
+  return [...new Set([...html.matchAll(/<a href="([^"]+)"[^>]*>[\s\S]*?<\/a>/g)].map((m) => m[1]))]
 }
 
 describe('AC-12：第③步回显的控制台地址来自服务端', () => {
@@ -53,7 +55,6 @@ describe('AC-12：第③步回显的控制台地址来自服务端', () => {
     const hrefs = consoleHrefs(other)
     expect(hrefs).toEqual(['https://a.internal:8443/console', 'http://b.internal'])
     // 关键：既不是上一组值，也不含任何 localhost 默认值。
-    // 注意只对 console 链接断言——登录入口（loginURL）本来就可能指向 localhost。
     for (const href of hrefs) {
       expect(href).not.toContain('admin.example.com')
       expect(href).not.toContain('localhost')
@@ -89,10 +90,14 @@ describe('AC-12：第③步回显的控制台地址来自服务端', () => {
     expect(consoleHrefs(html)).toEqual([])
   })
 
-  it('管理员账号与登录入口同样来自响应', () => {
+  // 回归（2026-12-02）：完成页的主按钮曾是"前往登录"→ oidc.frontendLoginURL（`/login`），
+  // 而那个地址单独打开缺 authRequestID 是死路。现在必须指向控制台入口（initiateLoginURI）。
+  it('主按钮指向控制台入口而不是 /login', () => {
     const html = render(result)
     expect(html).toContain('opsadmin')
-    expect(html).toContain(`href="${result.loginURL}"`)
+    expect(html).toContain('前往管理控制台')
+    expect(html).toContain(`href="${result.consoles!.platformAdminWeb}"`)
+    expect(html).not.toContain('前往登录')
   })
 })
 

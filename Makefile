@@ -260,7 +260,7 @@ swag:
 	@swag init \
 		--parseDependency \
 		--parseInternal \
-		-g app.go \
+		-g app/app.go \
 		--dir apps/$(APP) \
 		--output apps/$(APP)/docs \
 		--outputTypes go \

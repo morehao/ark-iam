@@ -2,11 +2,11 @@ package svcinstall
 
 import (
 	"context"
-	"net/url"
 	"strings"
 
 	"github.com/morehao/ark-iam/apps/auth/config"
 	"github.com/morehao/ark-iam/apps/auth/dto/dtoinstall"
+	pkconfig "github.com/morehao/ark-iam/pkg/config"
 	"github.com/morehao/ark-iam/pkg/credential"
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/loginsetting"
@@ -108,7 +108,6 @@ func (svc *installSvc) Initialize(ctx context.Context, req *dtoinstall.Installat
 	return &dtoinstall.InstallationInitializeResp{
 		Report:        dtoinstall.InstallationReport{TenantID: rep.TenantID, Changes: changes},
 		AdminUsername: req.AdminUsername,
-		LoginURL:      config.Conf.OIDC.FrontendLoginURL,
 		Consoles:      consolesFromConfigForStatus(),
 	}, nil
 }
@@ -190,16 +189,10 @@ func consolesFromConfigForStatus() dtoinstall.InstallationConsoles {
 
 // consoleEntry 取控制台登出回跳地址（= 登录页）作为入口；缺失时回落到回调地址的 origin。
 func consoleEntry(c seed.ConsoleRedirects) string {
-	if len(c.PostLogoutRedirectURIs) > 0 {
-		return c.PostLogoutRedirectURIs[0]
-	}
-	if len(c.RedirectURIs) > 0 {
-		if u, err := url.Parse(c.RedirectURIs[0]); err == nil && u.Scheme != "" && u.Host != "" {
-			return u.Scheme + "://" + u.Host + "/login"
-		}
-		return c.RedirectURIs[0]
-	}
-	return ""
+	return pkconfig.ConsoleDeployConfig{
+		RedirectURIs:           c.RedirectURIs,
+		PostLogoutRedirectURIs: c.PostLogoutRedirectURIs,
+	}.EffectiveInitiateLoginURI()
 }
 
 // validateInitializeReq 校验页面输入。

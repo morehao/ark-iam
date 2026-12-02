@@ -1,0 +1,198 @@
+# Ark IAM 生产配置（gateway 单体聚合）
+#
+# 用法：复制到宿主机 /opt/ark-iam/config/config.yaml（chmod 600），
+#       容器内路径固定为 /app/config.yaml（compose 挂载）。
+#
+# 必须替换的占位符（搜索 CHANGE_ME）：
+#   - 数据层：db_configs[0].dsn 与 redis_config
+#       · 使用已有 PG/Redis → 填实际主机、端口、库名、口令（口令特殊字符要 URL 编码）
+#       · 使用 deploy 自带容器 → 主机写 postgres:5432 / redis:6379
+#   - oidc.encryptionKey                ← openssl rand -hex 32
+#   - jwt.signKey                       ← openssl rand -hex 32
+#   - 三处域名（oidc.issuer / consoles.*）← 必须是最终对外域名，初始化写库后改配置不回写
+#
+# 注意：server.env: prod 会触发 fail-closed 校验——cookieSecure 必须 true、
+#       allowInsecure 必须 false、签名私钥与 encryptionKey 必须显式配置，缺一即启动失败。
+
+server:
+  name: gateway
+  port: 8100
+  env: prod
+  # nginx 在 compose 的 bridge 网段里；不配则 gin 直接取 RemoteAddr（所有请求都是 nginx 的 IP），
+  # 按 IP 的登录限流/锁定会退化成「全站共用一个桶」。
+  trustedProxies:
+    - 127.0.0.1/32
+    - 172.16.0.0/12
+
+db:
+  auto_migrate: true
+
+log:
+  default:
+    service: gateway
+    module: default
+    level: info
+    logger_type: zap
+    writers:
+      - type: console
+      - type: file
+        dir: /var/log/ark-iam
+        # 轮转：lumberjack 按 100MB 切片，只保留 5 份、30 天，压缩
+        # （不配 max_backups/max_age 时只切不删，磁盘会慢性增长）
+        max_size: 100
+        max_backups: 5
+        max_age: 30
+        compress: true
+    enable_otel_trace: false
+    extra_keys:
+      - requestID
+  gorm:
+    service: gateway
+    module: gorm
+    level: warn
+    logger_type: zap
+    writers:
+      - type: console
+      - type: file
+        dir: /var/log/ark-iam
+        # 轮转：lumberjack 按 100MB 切片，只保留 5 份、30 天，压缩
+        # （不配 max_backups/max_age 时只切不删，磁盘会慢性增长）
+        max_size: 100
+        max_backups: 5
+        max_age: 30
+        compress: true
+    enable_otel_trace: false
+    extra_keys:
+      - requestID
+  redis:
+    service: gateway
+    module: redis
+    level: warn
+    logger_type: zap
+    writers:
+      - type: console
+      - type: file
+        dir: /var/log/ark-iam
+        # 轮转：lumberjack 按 100MB 切片，只保留 5 份、30 天，压缩
+        # （不配 max_backups/max_age 时只切不删，磁盘会慢性增长）
+        max_size: 100
+        max_backups: 5
+        max_age: 30
+        compress: true
+    enable_otel_trace: false
+    extra_keys:
+      - requestID
+
+# 单机部署没有 OTel Collector：保持 false，否则会持续往 127.0.0.1:4317 打空包刷错误日志
+trace:
+  enable: false
+
+# 首次初始化令牌：生产只用环境变量 BOOTSTRAP_TOKEN（compose 里注入），本字段留空
+install:
+  bootstrapToken: ""
+
+db_configs:
+  # 数据层两种模式（见 deploy/README.md §2），对应 compose 的 COMPOSE_FILE 开关：
+  #
+  # A. 使用已有 PostgreSQL（默认）——把主机/端口/库名/口令填成实际值：
+  #      - 云 RDS 一般强制 SSL：sslmode=require（自建内网库用 disable）
+  #      - PG 跑在宿主机本机：主机写 host.docker.internal（compose 已加 host-gateway）
+  #      - 口令含 @ : / ? # 等字符时必须 URL 编码（否则 DSN 解析错位）
+  # B. 用 deploy 自带的 postgres 容器：主机写 postgres，端口 5432
+  #
+  # service 必须保持 iam（appassembly 按它挑连接）。
+  - dsn: "postgres://iam:CHANGE_ME_DB_PASSWORD@CHANGE_ME_DB_HOST:5432/iam?sslmode=disable&TimeZone=Asia/Shanghai"
+    service: iam
+  # 自带容器时改成：
+  # - dsn: "postgres://iam:CHANGE_ME_DB_PASSWORD@postgres:5432/iam?sslmode=disable&TimeZone=Asia/Shanghai"
+  #   service: iam
+
+redis_config:
+  service: iam
+  # A. 已有 Redis（默认）：host.docker.internal:6379（宿主机）或 10.0.0.12:6379（远端）
+  # B. 自带容器：redis:6379
+  addr: "CHANGE_ME_REDIS_HOST:6379"
+  # 只支持「无认证 / 密码认证（AUTH）」；若你的实例用 ACL 用户名或 TLS(rediss://)，
+  # 当前版本读不到 username/tls 字段，需要改 pkg/appassembly 的 RedisConfig 才能接。
+  password: "CHANGE_ME_REDIS_PASSWORD"   # 无口令时留空 ""
+  # 共用同一个 Redis 实例即可（本项目键名带 iam: 前缀，如 iam:oidc:*）；
+  # 想进一步隔离可以换 db 索引，但同一部署的所有组件必须用同一个 db。
+  db: 0
+  dial_timeout: 5s
+  read_timeout: 3s
+  write_timeout: 3s
+
+security:
+  login:
+    maxFailures: 5
+    windowSec: 300
+    lockSec: 900
+
+jwt:
+  signKey: "CHANGE_ME_JWT_SIGN_KEY"
+
+oidc:
+  # OIDC issuer：必须与最终访问入口一致（客户端拿到的 iss 就是这个字符串）
+  issuer: "https://iam.nohowlab.top/oidc"
+  frontendLoginURL: "https://iam.nohowlab.top/login"
+
+  # 内置控制台地址。**初始化时写进内置 OIDC 客户端的回调白名单，之后改配置不回写**，
+  # 所以要改只能在初始化前定好；初始化后再改须到「OAuth 客户端」页手工改 redirect_uris。
+  consoles:
+    platformAdminWeb:
+      # 浏览器入口（RFC 7591 initiate_login_uri）：运维/初始化页给出的"从哪登录"就是这个地址。
+      # 打开即由 SPA 发起授权；省略时会按 redirectURIs[0] 的 origin 兜底（启动期不报错但不推荐）。
+      initiateLoginURI: "https://iam-platform.nohowlab.top"
+      redirectURIs:
+        - "https://iam-platform.nohowlab.top/auth/callback"
+      postLogoutRedirectURIs:
+        - "https://iam-platform.nohowlab.top/login"
+    tenantAdminWeb:
+      initiateLoginURI: "https://iam-tenant.nohowlab.top"
+      redirectURIs:
+        - "https://iam-tenant.nohowlab.top/auth/callback"
+      postLogoutRedirectURIs:
+        - "https://iam-tenant.nohowlab.top/login"
+
+  # 签名密钥：私钥文件由 compose 挂到 /app/secrets/oidc-key.pem（只读）
+  signingKeyID: "prod-oidc-key-1"
+  signingPrivateKeyPath: "/app/secrets/oidc-key.pem"
+  signingPrivateKeyPEM: ""
+
+  # 授权码加密密钥：任意长随机串（openssl rand -hex 32）。prod 缺失即启动失败。
+  encryptionKey: "CHANGE_ME_OIDC_ENCRYPTION_KEY"
+  encryptionKeyID: "prod-enc-key-1"
+
+  allowInsecure: false
+  cookieSecure: true
+  # 三个 Host 同属 nohowlab.top（same-site），lax 即可；跨注册域才需要 none
+  cookieSameSite: lax
+  # 留空 = host-only Cookie（issuer 域独享）。需要跨子域共享 SSO 会话时才设 .nohowlab.top
+  cookieDomain: ""
+
+  authRequestTTL: 600
+  authCodeTTL: 300
+  spentCodeTTL: 86400
+  sessionTTL: 86400
+
+  # gateway 聚合部署四域共享同一认证 Redis：请求粒度校验 SSO 活性，实现一处登出处处登出
+  enableSSOSessionValidation: true
+  # 单 issuer 部署（只有平台域 + 内置租户控制台）保持 false；
+  # 要支持「租户绑自定义域名」再按 docs/design/configuration-reference.md §8.5 开启
+  enableHostBinding: false
+  # 应用准入门禁：先保持 false 铺数据，确认后再开（见 run-and-deploy.md §2.5）
+  enforceAppAccess: false
+
+  # 目录域（/v1/rp/directory/*）的 aud 白名单，gateway 聚合了该域就必须声明
+  audiences:
+    - "rpapi"
+
+  # /oidc/* 跨源白名单：两个控制台的 origin 在 issuer 之外，必须列出（含协议与端口，不带路径）
+  corsAllowOrigins:
+    - "https://iam-platform.nohowlab.top"
+    - "https://iam-tenant.nohowlab.top"
+
+# 临时凭据投递通道：出厂关闭。要发临时密码邮件/短信再按 configuration-reference.md 开
+notify:
+  enabled: false
+  requireDelivery: true

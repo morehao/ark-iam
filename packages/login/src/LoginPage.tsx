@@ -36,7 +36,7 @@ import {
   oidcSelectTenant,
   registerPerson,
 } from './api'
-import { appPath, ensureRuntimeConfig, setAppBase } from './config'
+import { appPath, ensureRuntimeConfig, getRuntimeConfig, setAppBase } from './config'
 import type { TenantSelectionItem } from './types'
 
 const { Title, Text, Paragraph } = Typography
@@ -220,7 +220,15 @@ export function LoginPage({ title, subtitle, basePath, onLoggedIn }: LoginPagePr
       await ensureRuntimeConfig()
       if (!mountedRef.current) return
       if (!authRequestID) {
-        setError('缺少认证请求 ID，请从应用重新发起登录')
+        // 登录页只能被 OIDC 授权请求带着 authRequestID 打开：直接访问时把用户送回控制台入口，
+        // 由控制台 SPA 发起 signinRedirect（入口地址来自 /config.json 的 consoles，唯一来源）。
+        const entry = getRuntimeConfig()?.consoles?.platformAdminWeb
+        if (entry) {
+          window.location.replace(entry)
+          return
+        }
+        // 未下发控制台入口（内嵌/异常部署）：给一句人能看懂的说明，不再弹两条自相矛盾的红框。
+        setError('登录需要由应用发起授权请求，请从管理控制台重新进入')
         return
       }
       try {
@@ -532,7 +540,12 @@ export function LoginPage({ title, subtitle, basePath, onLoggedIn }: LoginPagePr
           {tenants.length > 0 ? (
             <TenantSelection tenants={tenants} loading={loading} onSelect={handleSelectTenant} />
           ) : !authRequestID ? (
-            <Alert type="error" showIcon message="认证请求无效，请重新发起登录" />
+            <Alert
+              type="info"
+              showIcon
+              message="正在前往管理控制台…"
+              description="本页需要由应用发起 OIDC 授权请求后才能登录；若没有自动跳转，请直接打开控制台地址。"
+            />
           ) : mode === 'register' ? (
             <Form layout="vertical" onFinish={handleRegister} requiredMark={false}>
               <Form.Item label="用户名（可选）">

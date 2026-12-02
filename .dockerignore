@@ -1,7 +1,25 @@
 .idea
+
 .DS_Store
 .git
 
 internal/apps/internal/genCode/*
 internal/apps/internal/resource/*
 log/*
+
+# 依赖与构建产物：不进构建上下文（否则 docker build 要传几百 MB）
+**/node_modules
+apps/*/dist
+packages/*/dist
+output
+e2e
+.dsh
+.tmp
+
+# 部署目录里的真实密钥与站点内容
+deploy/.env
+deploy/config/config.yaml
+deploy/secrets
+deploy/certs
+deploy/web
+deploy/logs

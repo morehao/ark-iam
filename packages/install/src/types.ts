@@ -56,9 +56,12 @@ export interface InstallReport {
 export interface InstallInitializeResp {
   report: InstallReport
   adminUsername: string
-  /** 管理端登录入口（页面回显；缺失时回退到本页登录路由） */
-  loginURL: string
-  /** 与 GET /install/status 同源的控制台地址（dtoinstall.InstallationInitializeResp 也回传） */
+  /**
+   * 两个控制台的浏览器入口（与 GET /install/status 同源，来自 oidc.consoles.*.initiateLoginURI）。
+   *
+   * 完成页的"下一步"按钮用它。历史响应里有个 loginURL（= frontendLoginURL）指向 `/login`，
+   * 那个地址单独打开缺 authRequestID 是死路，已删除——入口只保留这一份数据。
+   */
   consoles?: InstallConsoles
 }
 

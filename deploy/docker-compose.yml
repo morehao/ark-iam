@@ -1,0 +1,65 @@
+# Ark IAM 单机生产部署（Docker Compose）——基础文件：应用层
+#
+# 本文件只起「应用层」：gateway。
+# nginx 反代有两种形态（详见 README §0）：
+#   - 复用宿主机 nginx（本机现状）：不需要 compose 起 nginx，**本文件就是全部**；
+#   - compose 自带 nginx：追加 docker-compose.nginx.yml（COMPOSE_FILE 里加一段）。
+# 数据层（PostgreSQL / Redis）**默认使用你已有的实例**，连接信息写在
+# ${IAM_CONFIG} 指向的 config.yaml 里（db_configs[0].dsn / redis_config）。
+#
+# 想让 compose 顺带起一套 PG + Redis 容器：在 .env 里取消注释
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.bundled.yml
+# 然后再 up -d（叠加文件会补上 postgres/redis 与 gateway 的启动依赖）。
+#
+# 两种模式都只有 nginx 对公网暴露；gateway 只绑 127.0.0.1，便于 SSH 隧道打开 /install。
+
+name: ark-iam
+
+services:
+  gateway:
+    build:
+      # 源码目录：默认取 compose 文件的上层（仓库内直接跑时即仓库根）；
+      # 服务器上把仓库 rsync 到 /opt/ark-iam/src，并在 .env 里设 SRC_DIR=/opt/ark-iam/src
+      context: ${SRC_DIR:-..}
+      dockerfile: apps/gateway/scripts/Dockerfile
+    image: ark-iam-gateway:${IMAGE_TAG:-local}
+    restart: unless-stopped
+    # 单容器内存上限：超限只 kill 自己并重启，不再把宿主 swap 打满拖死整机
+    # （2026-12-02 在 4 GiB 机器上裸跑 go build 触发过整机卡死）。
+    # memswap 等于 mem：不给 swap 留后路，宁可被 OOM kill 也别让宿主抖动。
+    mem_limit: 1g
+    memswap_limit: 1g
+    pids_limit: 512
+    environment:
+      APP_CONFIG_PATH: /app/config.yaml
+      # Go 软内存上限：GC 提前触发，避免先撞硬限被 kill（运行时约 10 MiB，1 GiB 是 100 倍余量）
+      GOMEMLIMIT: 800MiB
+      # 只在「首次初始化那一次」设置；初始化完成后注释掉并 up -d 重建容器
+      BOOTSTRAP_TOKEN: ${BOOTSTRAP_TOKEN:-}
+      # golib 运行时配置中心的 AES-256 密钥（加密 core_setting 里的敏感项）
+      GOLIB_AES_KEY: ${GOLIB_AES_KEY:?set GOLIB_AES_KEY in .env}
+      TZ: Asia/Shanghai
+    volumes:
+      - ${IAM_CONFIG:-/opt/ark-iam/config/config.yaml}:/app/config.yaml:ro
+      - ${IAM_SIGNING_KEY:-/opt/ark-iam/secrets/oidc-key.pem}:/app/secrets/oidc-key.pem:ro
+      - ${LOG_DIR:-/opt/ark-iam/logs}:/var/log/ark-iam
+    extra_hosts:
+      # 已有 PG/Redis 就跑在宿主机上时，config.yaml 里写 host.docker.internal
+      - "host.docker.internal:host-gateway"
+    ports:
+      # 只绑本机：公网流量一律经 nginx。需要打开 /install 时用 SSH 端口转发。
+      - "127.0.0.1:8100:8100"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8100/oidc/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks: [iam]
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
+
+networks:
+  iam:
+    driver: bridge

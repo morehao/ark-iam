@@ -1,17 +1,17 @@
 # API 参考（API Reference）
 
-> 本文给出 Ark IAM 的 API 总览：**初始化引导端点**（`/install/*`）、**OIDC 协议端点**（`/oidc/*`）、**认证端点**（`/v1/auth/*`）、**平台管理端点**（`/v1/platform/*`）、**租户自服务端点**（`/v1/tenant/*`）、**应用目录端点**（`/v1/rp/directory/*`），以及认证方式、通用响应信封、路由规范摘要。
+> 本文给出 Ark IAM 的 API 总览：**初始化引导端点**（`/install/*`）、**OIDC 协议端点**（`/oidc/*`）、**认证端点**（`/v1/auth/*`）、**平台管理端点**（`/v1/platform/*`）、**租户自服务端点**（`/v1/tenant/*`）、**应用目录端点**（`/v1/rp/directory/*`），以及**运行时配置端点**（`/config.json`）、认证与 Host 路由、通用响应信封、路由规范摘要。
 >
 > 开发环境 Swagger（redoc）：`http://localhost:{port}/{appName}/redocs`（如 `http://localhost:8081/auth/redocs`）。
 >
-> **多 app 装配形态（形态 2，内部）**：ark-iam 自身用内部 `pkg/appassembly`（原 `sdk/server` 门面内部化而来，不对外发布）把各域装配进同一进程时，下列所有前缀会挂在 `App.Mount(rg)` 传入的路由组下——例如 `engine.Group("/iam")` 时端点变为 `/iam/v1/platform/*`、`/iam/oidc/*`、`/iam/install`。路由与鉴权语义不变，见 [application-integration-guide.md](application-integration-guide.md) §11。
+> **多 app 装配形态**：ark-iam 自身用内部 `pkg/appassembly` 把各域装配进同一进程时，下列所有前缀会挂在 `App.Mount(rg)` 传入的路由组下——例如 `engine.Group("/iam")` 时端点变为 `/iam/v1/platform/*`、`/iam/oidc/*`、`/iam/install`。路由与鉴权语义不变，见 [application-integration-guide.md](application-integration-guide.md) §11。
 
 ---
 
 ## 目录
 
 1. [通用约定](#1-通用约定)
-2. [认证与鉴权方式](#2-认证与鉴权方式)
+2. [认证、鉴权与 Host 路由](#2-认证鉴权与-host-路由)
 3. [OIDC 协议端点](#3-oidc-协议端点oidc)
 4. [认证端点（/v1/auth/*）](#4-认证端点v1auth)
 5. [平台管理端点（/v1/platform/*）](#5-平台管理端点v1platform)
@@ -19,6 +19,7 @@
 7. [路由规范摘要](#7-路由规范摘要)
 8. [应用目录端点（/v1/rp/directory/*）](#8-应用目录端点v1rpdirectory)
 9. [初始化引导端点（/install/*）](#9-初始化引导端点install)
+10. [运行时配置端点（/config.json）](#10-运行时配置端点configjson)
 
 ---
 
@@ -31,13 +32,15 @@
 | auth | `auth` | 8081 | 8100 |
 | platformadmin | `platform` | 8082 | 8100 |
 | tenantadmin | `tenant` | 8083 | 8100 |
-| 目录域（`pkg/appassembly` 的 `DomainDirectory`，原 rpapi） | `rp` | —（不在独立进程暴露） | 8100 |
+| 目录域（`pkg/appassembly` 的 `DomainDirectory`） | `rp` | —（无独立进程） | 8100 |
 
-> 只读目录 API（`/v1/rp/directory/*`）原为独立应用 `rpapi`（:8084），现已并入 `pkg/appassembly` 的 `DomainDirectory` 域；`gateway` 单体部署时经 `app.MountDirectory` 按 `rp` 前缀挂到 :8100（见 §8），不再有独立 `rpapi` 进程。
+> 只读目录 API（`/v1/rp/directory/*`）由 `pkg/appassembly` 的 `DomainDirectory` 域实现，不单独起进程；装配方（只读目录需 `ProcessAll` + `DomainDirectory` 域）经 `app.MountDirectory` 按 `rp` 前缀挂出，gateway 单体部署时即 `/v1/rp/directory/*`（见 §8）。
+>
+> 服务标识段即路径第一段：auth → `/v1/auth`、platformadmin → `/v1/platform`、tenantadmin → `/v1/tenant`、目录域 → `/v1/rp`。资源名可跨应用复用，由服务标识段区分归属。
 
 ### 1.2 响应信封
 
-所有业务接口统一返回 `{code, requestID, msg, data}`：
+业务接口统一返回 `{code, requestID, msg, data}`：
 
 ```json
 {
@@ -49,15 +52,16 @@
 ```
 
 - `code=0` 表示成功；非 0 为业务错误码（`pkg/code` 统一维护）；
-- **业务错误仍以 HTTP 200 返回**（`gincontext.Fail/Abort`），调用方必须以 `code` 判定成败，不能依赖 HTTP 状态码；
+- **业务错误一律以 HTTP 200 返回**（`gincontext.Fail/Abort` 固定 `http.StatusOK`）：租户/域名/客户端等业务拒绝**没有** 403/410/409 之类的 HTTP 语义，调用方必须以信封 `code` 判定成败，不能依赖 HTTP 状态码；
 - `requestID` 为链路追踪 ID，便于按请求排查日志；
-- 仅鉴权中间件短路时返回 HTTP 401：`{"code": 401, "msg": "invalid token"}`；
-- **例外：`/install/*` 的失败响应使用真实 HTTP 状态码**（`gincontext.FailWithStatus` 按 `InstallErrorHTTPStatus` 映射，如已初始化 409 / 令牌不匹配 401 / 未配置令牌 503），成功仍是标准信封；未初始化时业务端点还会被守卫短路成 HTTP 409（`107004`）。详见 §9；
-- **例外：`/v1/rp/directory/*` 成功响应返回裸 DTO，不套本信封**（原因见 §8.3）。
+- 鉴权中间件（`OIDCAuth`）短路时返回 HTTP 401：`{"code": 401, "msg": "invalid token"}`；
+- **例外一：Host 路由层有真实 HTTP 状态码**（只有这一层用状态码表达路由结果）——active alias 302（仅 GET/HEAD，其它方法 405）、未知或未启用 Host 404、D 租户 Host 访问平台专属前缀 404。见 §2.3；
+- **例外二：`/install/*` 的失败响应使用真实 HTTP 状态码**（`gincontext.FailWithStatus` 按 `InstallErrorHTTPStatus` 映射，如已初始化 409 / 令牌不匹配 401 / 未配置令牌 503），成功仍是标准信封；未初始化时业务端点还会被守卫短路成 HTTP 409（`107004`）。详见 §9；
+- **例外三：`/v1/rp/directory/*` 成功响应返回裸 DTO，不套本信封**（原因见 §8.3）。
 
 ### 1.3 路径参数命名
 
-路径参数一律 `{xxxID}` 全大写（`{userID}`、`{roleID}`、`{appID}`、`{connectorID}`…），与 DTO JSON tag 及 Swagger 注解同步；**path 是 ID 的唯一来源**，不可被 body/query 覆盖。
+路径参数一律 `{xxxID}` 全大写（`{userID}`、`{roleID}`、`{appID}`、`{connectorID}`、`{tenantID}`、`{domainID}`、`{bindingID}`…），与 DTO JSON tag 及 Swagger 注解同步；**path 是 ID 的唯一来源**，不可被 body/query 覆盖（DTO 上对应字段恒为 `json:"-" uri:"xxxID"`）。
 
 ### 1.4 列表时间字段
 
@@ -69,7 +73,9 @@
 
 ---
 
-## 2. 认证与鉴权方式
+## 2. 认证、鉴权与 Host 路由
+
+### 2.1 鉴权通道
 
 ```mermaid
 flowchart LR
@@ -82,13 +88,14 @@ flowchart LR
 
 | 通道 | 使用方 | 说明 |
 |---|---|---|
-| `Authorization: Bearer <access_token>` | 登录用户（前端）/ M2M 应用 | OIDC JWT，`sub=person:<id>`，私有声明 `tenant_id`/`user_id`/`person_id`/`sid`/`client_id`/`token_usage`/`scope`/`act`（口径见 §2.1） |
+| `Authorization: Bearer <access_token>` | 登录用户（前端）/ M2M 应用 | OIDC JWT，`sub=person:<id>`，私有声明 `tenant_id`/`user_id`/`person_id`/`sid`/`client_id`/`token_usage`/`scope`/`act`（口径见 §2.2） |
 | `x-api-key: <64 位 hex 明文>` | 机器/服务 | 明文为 32 字节随机数的 64 位小写 hex，**无 `ak_` 之类前缀**；列表展示用 `keyPrefix`（前 7 位）。也可放进 `Authorization: Bearer`，与 `x-api-key` 二选一，任一通过即可 |
 
 免鉴权路径（跳过业务鉴权中间件）：`/v1/auth/connectors/callback`（Connector 回调）。**全部 `/oidc/*` 端点直接挂在 engine 上、不经业务鉴权**（鉴权中间件只作用于 `/v1/*`），由协议自身校验（token 端点校验 client 凭据，bc-logout 校验 `logout_token` JWT）。**`/install/*` 同样不经业务鉴权**：`GET /install/status` 公开只读，`POST /install/initialize` 只认请求头 `X-Bootstrap-Token`（与部署侧令牌比对：环境变量 `BOOTSTRAP_TOKEN` 优先、配置项 `install.bootstrapToken` 回落，见 §9）。
-> 说明：`/v1/auth/register` 端点已下线，自助注册收口到 `/oidc/registerPerson` + `/oidc/createTenant`（见 §3.2）。
 
-### 2.1 Access Token 私有声明
+> 自助注册不在业务路由：注册与建租户收口在 `/oidc/registerPerson` + `/oidc/createTenant`（见 §3.2）。
+
+### 2.2 Access Token 私有声明
 
 声明契约的**双端单一事实源**是 `contract` 独立 module（`github.com/morehao/ark-iam/contract`，签发侧 OP 与校验侧 RP 共享同一份定义），字段口径如下：
 
@@ -98,19 +105,49 @@ flowchart LR
 | `user_id` | **审计操作者的唯一口径**。人令牌 = `user.id`（与 IAM 自身 `created_by`/`updated_by` 同口径）；API Key / client_credentials 机器令牌 = 机器主体（`api_key.owner_user_id`），创建者另在 `act.sub` |
 | `person_id` | 自然人 ID（与 `sub` 的 `person:` 前缀同源，便于下游无库访问识别主体） |
 | `sid` | SSO 中心会话标识，用于按会话作废与 back-channel 登出匹配 |
-| `tenant_id` | 租户作用域。**不是令牌有效性条件**：签发侧在「自然人 → 租户映射不唯一」时**不写**该 claim，验签照常通过、身份里的租户为空。需要租户的接口必须自行判定并返回 **403**，不得让 `dbclient.ErrTenantScopeMissing` 冒成 500 |
+| `tenant_id` | 租户作用域。**不是令牌有效性条件**：签发侧在「自然人 → 租户映射不唯一」时**不写**该 claim，验签照常通过、身份里的租户为空。需要租户作用域的下游接口必须自行判定并返回自己的业务错误码，不得让 `dbclient.ErrTenantScopeMissing` 冒成 500 |
 | `client_id` | 令牌所属客户端 |
 | `token_usage` | `machine` 表示机器凭证（API Key / client_credentials）；缺省为自然人令牌 |
 | `scope` | 标准 OAuth scope（空格分隔，RFC 6749 §3.3）；目录 API 等 M2M 权限据此判定 |
 | `act` | 代操作声明，wire 形态 `{"act":{"sub":"<user.id>"}}`（机器凭证代表某人操作时承载原操作者） |
 
+### 2.3 Host 路由与多 issuer
+
+issuer 有两种形态，互不混用：
+
+| 场景 | issuer 形态 | 来源 |
+|---|---|---|
+| 平台租户 / 中央（共享）租户 | 取配置项 `oidc.issuer`，**可以是 http、可以带端口**（如 `http://localhost:8100/oidc`） | 静态配置 |
+| D（dedicated）租户 | 恒为 `https://<归一化域名>/oidc`：**固定 https、无端口、无额外的路径前缀** | `iam_domain` 的 active primary host 派生 |
+
+Host → issuer/client/audience 的解析由 `oidc.enableHostBinding` 控制，**默认 `false`**，且**只有 gateway 组合根读取该开关**（auth / platformadmin / tenantadmin 独立进程不读它、其配置也不声明该键）：
+
+- **关闭时**：不做任何 Host 解析，一律静态 `oidc.issuer`；`/config.json` 回退静态 issuer，`/v1/auth`、`/v1/tenant`、`/v1/platform` 按静态 issuer/aud 验签。
+- **开启后**（每请求解析一次，结果写入 `pkg/oidcctx` 供 `/config.json`、鉴权、`/oidc/*` 协议栈共用）：
+
+| Host 命中情况 | 行为 |
+|---|---|
+| `iam_console_binding` 有该 host 且 `status=enable` 的行（`kind` = `platform` / `tenant` / `central`） | 采用该行的 `issuer`/`client_id`/`audience`；`/config.json` 的 issuer/clientId 也以它为准 |
+| 无启用 binding，`iam_domain` 为 `alias` 且 `status=active` | **302** 到 `https://<target primary host><原始 path+query>`；仅 GET/HEAD，其它方法 **405** |
+| 无启用 binding，`iam_domain` 为 `primary` 且 `status=active` | **404**（primary 缺启用 binding 属配置缺失，不回退中央 issuer） |
+| `iam_domain` 存在但状态为 `draft`/`verified`/`tls_ready`/`disabled`/`retired`/`released` | **404** |
+| 完全未知 Host | **404**，不回退中央 issuer |
+
+- **平台专属路径前缀**：`/v1/platform/`、`/v1/rp/`、`/install/`。当前 Host 的 binding `kind` 既非 `platform` 也非 `central`（即 D 租户 Host）时一律 **404**；平台/中央 Host 放行。
+- Host 归一化沿用请求 `Host` 头：小写、去端口、去末尾点。因此「平台 Host 带端口」与「D 域名裸 host」在 binding 表里是不同的 host 值。
+- 解析不到 issuer 时下游必须 fail-closed，不得回退中央 issuer。
+
+> 平台专属前缀的 404 是**路由层**行为（`HostResolveMiddleware`），与 §1.2 的业务错误信封无关。
+
 ---
 
 ## 3. OIDC 协议端点（/oidc/*）
 
-> 部署于 auth 应用（:8081）与 gateway（:8100）。issuer 随部署形态切换：auth 独立部署为 `http://localhost:8081/oidc`，gateway 聚合部署为 `http://localhost:8100/oidc`。
+> 部署于 auth 应用（:8081）与 gateway（:8100）。issuer 形态见 §2.3：平台/中央取 `oidc.issuer`（可 http、可含端口），D 租户恒 `https://<归一化域名>/oidc`。
 >
-> 下表路径均相对 `/oidc`（即 `/.well-known/openid-configuration` 的完整路径是 `/oidc/.well-known/openid-configuration`）。
+> 下表列出完整路径（均以 `/oidc` 开头）。发现端点的完整路径是 `/oidc/.well-known/openid-configuration`。
+>
+> `/oidc/*` 统一挂 CORS 中间件（`oidcCORS`）：显式下发 `Access-Control-Allow-Credentials: true`，配置了 `oidc.corsAllowOrigins` 时回显白名单内 Origin，否则动态回显请求 Origin——协议端点要读写 SSO 会话 Cookie，跨站拓扑下必须允许携带凭证。
 >
 > 同为 R3 专用前缀的 `/install/*`（系统首次引导）**不属于 OIDC 协议**，单独见 §9。
 
@@ -118,24 +155,24 @@ flowchart LR
 
 | 端点 | 方法 | 说明 |
 |---|---|---|
-| `/.well-known/openid-configuration` | GET | 服务发现元数据 |
-| `/authorize` | GET | 认证与授权端点（返回授权码）；按 OIDC Core §3.1.2.1 **仅 GET**，POST 会 404 |
-| `/authorize/callback` | GET/POST | 授权回调 |
-| `/oauth/token` | POST | 令牌端点（授权码/刷新/客户端凭证） |
-| `/oauth/introspect` | POST | Access Token 检查（RFC 7662） |
-| `/userinfo` | GET | 用户信息（按 scope 裁剪） |
-| `/revoke` | POST | 吊销 Refresh Token |
-| `/end_session` | GET/POST | RP-Initiated Logout |
-| `/keys` | GET | JWKS 公钥集 |
-| `/healthz`、`/ready` | GET | 健康检查 |
+| `/oidc/.well-known/openid-configuration` | GET | 服务发现元数据 |
+| `/oidc/authorize` | GET | 认证与授权端点（返回授权码）；按 OIDC Core §3.1.2.1 **仅 GET**，POST 会 404。挂 `TenantHint` 与静默登录校验（校验跳转目标确为该 client 注册的回调地址） |
+| `/oidc/authorize/callback` | GET/POST | 授权回调 |
+| `/oidc/oauth/token` | POST | 令牌端点（授权码/刷新/客户端凭证）；读取 RFC 8707 `resource` 参数（`ResourceHint`）决定 access token 的 `aud` |
+| `/oidc/oauth/introspect` | POST | Access Token 检查（RFC 7662） |
+| `/oidc/userinfo` | GET | 用户信息（按 scope 裁剪） |
+| `/oidc/revoke` | POST | 吊销 Refresh Token |
+| `/oidc/end_session` | GET/POST | RP-Initiated Logout（先清 SSO Cookie，再交协议处理器） |
+| `/oidc/keys` | GET | JWKS 公钥集 |
+| `/oidc/healthz`、`/oidc/ready` | GET | 健康检查 |
 
-> `/authorize/callback`、`/oauth/token`、`/oauth/introspect`、`/userinfo`、`/revoke`、`/end_session`、`/keys`、`/healthz`、`/ready` 在实现中注册为 `Any`（接受任意方法），上表列的是协议约定方法。
+> `/oidc/authorize/callback`、`/oidc/oauth/token`、`/oidc/oauth/introspect`、`/oidc/userinfo`、`/oidc/revoke`、`/oidc/end_session`、`/oidc/keys`、`/oidc/healthz`、`/oidc/ready` 在实现中注册为 `Any`（接受任意方法），上表列的是协议约定方法。
 
 ### 3.2 本系统扩展端点（OIDC 规范外，用于登录 UI 与 SSO）
 
 | 端点 | 方法 | 说明 |
 |---|---|---|
-| `/oidc/login` | POST | 登录页提交凭证（identifier + password + authRequestID） |
+| `/oidc/login` | POST | 登录页提交凭证（identifier + password + authRequestID）；按 IP 限流 |
 | `/oidc/login/selectTenant` | POST | 多租户用户选择租户（authRequestID + tenantID）；SSO 会话在此步建立 |
 | `/oidc/login-config` | POST | 登录页前置策略查询（authRequestID）：返回该应用是否允许自助注册 / 自助建租户 |
 | `/oidc/registerPerson` | POST | **自助注册自然人**（用户名/邮箱/手机号、密码、姓名）：person find-or-create，返回 `personID` |
@@ -143,8 +180,10 @@ flowchart LR
 | `/oidc/login/changePassword` | POST | **首次登录强制改密**（authRequestID + currentPassword + newPassword）：`/oidc/login` 对持临时密码的账号返回 `requiresPasswordChange=true` 且不完成授权，改密成功后需重新登录（会话已全局撤销） |
 | `/oidc/sso-login` | GET | SSO 免密续登（携带 `iam_sso_session` Cookie，`?authRequestID=`） |
 | `/oidc/logged-out` | GET | 登出落地页（清除 SSO Cookie 后跳前端登录页） |
-| `/bc-logout/platform`、`/bc-logout/tenant` | POST | **反向通道登出接收端**（RP 侧接收端，实现在 `pkg/oidckit`）：仅 platformadmin 挂 `/oidc/bc-logout/platform`、tenantadmin 挂 `/oidc/bc-logout/tenant`，**auth 不挂载**；gateway 聚合时两者都在 `:8100` |
-| `/bc-logout/platform/recent`、`/bc-logout/tenant/recent` | GET | 最近接收记录（调试 / e2e 断言用） |
+| `/oidc/bc-logout/platform`、`/oidc/bc-logout/tenant` | POST | **反向通道登出接收端**（接收端实现在 `pkg/oidckit`）：两条**固定路由按内置 client 区分**（platform → `platform_admin_web`、tenant → `tenant_admin_web`），**不按 issuer 分发**；期望的 `logout_token.iss` 恒为静态配置的 `oidc.issuer`。gateway 聚合时两条都在 `:8100` |
+| `/oidc/bc-logout/platform/recent`、`/oidc/bc-logout/tenant/recent` | GET | 最近接收记录（调试 / e2e 断言用） |
+
+> back-channel 接收端的挂载点是「平台域/租户域是否被装配」：装配 platform 域时挂 `/oidc/bc-logout/platform`、装配 tenant 域时挂 `/oidc/bc-logout/tenant`，只装配 auth 域时两条都不挂。
 
 ### 3.3 令牌端点示例
 
@@ -174,7 +213,7 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/v1/auth/me` | 当前自然人详情 |
-| POST | `/v1/auth/me/changePassword` | 修改密码 |
+| POST | `/v1/auth/me/changePassword` | 修改密码（按 IP 限流） |
 | GET | `/v1/auth/me/tenants` | 我的租户列表 |
 | GET | `/v1/auth/me/sessions` | 我的会话列表 |
 | DELETE | `/v1/auth/me/sessions` | 撤销全部会话 |
@@ -185,14 +224,16 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | POST | `/v1/auth/joinTenant` | 凭邀请码加入已有租户（通道 B）。门禁：① 应用级 `application.allow_join_by_invite`（枚举 `enable`/`disable`，NULL≡`disable`）——按 access token 的 `client_id` 解析应用后判定，解析不出应用或未配置一律拒绝（fail-closed）；② 邀请本身有效、未过期、未使用。入参只有 `inviteCode`，**不接受 `tenantID`**（落哪个租户由邀请码决定） |
-| POST | `/v1/auth/logout` | 登出（撤销全部 Refresh Token + SSO 会话 + 触发 SLO） |
-| POST | `/v1/auth/logoutAll` | 全端登出（同 logout） |
+| POST | `/v1/auth/logout` | **自然人级登出**：跨该自然人**全部 issuer / 全部租户**撤销 refresh token、撤销 SSO 会话，并入队 back-channel 登出任务。D Host 上不受限制 |
+| POST | `/v1/auth/logoutAll` | 全局登出：仅当「请求 issuer 非空 **且** 不等于配置的中央 issuer `oidc.issuer`」时拒绝，返回业务码 **`110017`**（`AuthLogoutAllDisabledError`，「D 租户不支持全局登出」，**HTTP 200**）；否则等价于 `logout`（自然人级全撤） |
 | GET | `/v1/auth/userinfo` | 当前用户信息（personInfo + userInfo） |
+
+> `logoutAll` 的判定条件是「请求 issuer 非空且 ≠ `oidc.issuer`」，因此在 `enableHostBinding` 关闭（无请求级 issuer）或请求落在中央 issuer 时它照常执行，行为与 `logout` 一致。登出链路细节见 [system-design.md](system-design.md) §5.5。
 
 ### 4.3 Connector（外部身份源，运行时）
 
-> 连接器是**平台级全局对象**：管理面（CRUD/工厂/测试）归平台管理端 `/v1/platform/connectors*`（见 §5.6），
-> auth 域**只保留登录运行时链路**（授权跳转、回调换取身份并签发会话）。
+> 连接器是**平台级全局对象**：管理面（CRUD/工厂）归平台管理端 `/v1/platform/connectors*`（见 §5.8），
+> auth 域只保留登录运行时链路（授权跳转、回调换取身份并签发会话）。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -205,18 +246,17 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 
 > 前缀 `platform`：`/v1/platform/...`。全部需 Bearer 令牌（平台管理员）。
 >
-> **控制台准入闸口（L1，P0-0）**：本节的 `/v1/platform/*` 业务端点在鉴权之后、进入业务之前统一判定应用准入，判据是三层全部 enable——`application.status` ∧ `tenant_application.status`（按令牌 `tenant_id`）∧ `user_application.status`（按令牌 `tenant_id` + `user_id`）。任一不满足返回 `110016`（`AuthAppAccessDeniedError`）；底层查询报错按系统错误上抛，不伪装成 `110016`。闸口在版本组中间件（`VersionGroup.Middlewares`）统一注入，位于 `OIDCAuth` 之后，同组新增路由自动被覆盖、无需逐条声明（见 `app.go`）。`/v1/tenant/*` 为同一口径（成员准入，见 §6）。
+> **控制台准入闸口**：本节的 `/v1/platform/*` 业务端点在鉴权之后、进入业务之前统一判定应用准入，判据是三层全部 enable——`application.status` ∧ `tenant_application.status`（按令牌 `tenant_id`）∧ `user_application.status`（按令牌 `tenant_id` + `user_id`）。任一不满足返回 `110016`（`AuthAppAccessDeniedError`，HTTP 200）；底层查询报错按系统错误上抛，不伪装成 `110016`。闸口在版本组中间件（`VersionGroup.Middlewares`）统一注入，位于 `OIDCAuth` 之后，同组新增路由自动被覆盖、无需逐条声明。`/v1/tenant/*` 为同一口径（成员准入，见 §6）。
 
 ### 5.1 用户与身份
 
 > **平台端不提供用户接口**：用户按租户归属，列表/详情/挂起恢复/重置密码/第三方身份/登录日志全部在 `/v1/tenant/users/*`（见 §6）。
-> 平台端只保留租户级"监督/干预"能力：租户状态（挂起/恢复）见 §5.3。
+> 平台端只保留租户级"监督/干预"能力：租户状态见 §5.3。
 
 ### 5.2 角色与权限
 
 > 平台端不提供角色接口：角色按租户归属，CRUD 与授权（成员/菜单）全部在 `/v1/tenant/roles/*`（见 §6）。
-> 原 `GET /v1/platform/roles/{roleID}/users` 缺少租户校验、返回跨租户成员，已随平台角色路由一并删除。
-> **平台端菜单接口只读**（菜单写已下放到归属租户，见 §6 `/v1/tenant/applications/{appID}/menus`）。平台管理员维护内置应用菜单时，以「平台租户（`t_platform`）管理员」身份登录租户控制台操作：
+> **平台端菜单接口只读**（菜单写归应用归属租户，见 §6 `/v1/tenant/applications/{appID}/menus`）。平台管理员维护内置应用菜单时，以「平台租户（`t_platform`）管理员」身份登录租户控制台操作：
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -225,60 +265,126 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 | GET | `/v1/platform/menus/tree` | 菜单树（只读审计） |
 | GET | `/v1/platform/menus/{menuID}` | 菜单详情（只读） |
 
-> **菜单写已从平台端移除**（`POST /v1/platform/menus`、`PUT/DELETE /v1/platform/menus/{menuID}` 已删除，无兼容别名）。菜单归属由 `application.owner_type`+`owner_tenant_id` 决定：只有应用归属租户能维护其菜单，见 §6 与 `system-design.md` §4.5。
+> 菜单归属由 `application.owner_type`+`owner_tenant_id` 决定：只有应用归属租户能维护其菜单，见 §6 与 [system-design.md](system-design.md) §4.5。
+> 平台端不提供权限点 / 资源字典接口（IAM 的授权粒度到「角色—菜单」，见 [glossary.md](glossary.md) §六）。
 
-> 权限点 / 资源字典（`/v1/platform/scopes`、`/v1/platform/resources`）随资源级授权一并下线（见 `system-design.md` §4.3），平台端不提供接口。
-
-### 5.3 租户与部门
+### 5.3 租户
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/v1/platform/tenants` | 创建租户（**必带 `admin`**：同事务建根部门 + 内置管理员 user + 租户管理员角色授权；响应 `adminInitialPassword` 为一次性临时密码） |
-| GET | `/v1/platform/tenants` | 租户分页 |
-| GET/PUT/DELETE | `/v1/platform/tenants/{tenantID}` | 租户详情/更新/删除（**平台自运营租户 `t_platform` 禁删**，删除报 `100212`：它是平台控制台自身所在租户，删除即整栈失联且无恢复路径；判定按首次引导写入的固定编码 `t_platform`（`model.SeedPlatformTenantCode`）而非 `type`——控制台可建 `type=platform` 的普通租户） |
-| POST | `/v1/platform/tenants/{tenantID}/builtin-admin/reset-password` | 重置租户内置管理员密码（仅 `source=builtin`，即建租户时由平台创建的管理员；返回一次性临时密码并撤销其会话） |
-| POST | `/v1/platform/tenant-applications` | 开通租户-应用（**必带 `tenantID`** 指定归属租户；同租户同应用重复订阅报 `100747`，租户不存在报 `100205`，应用不存在报 `100735`） |
-| GET | `/v1/platform/tenant-applications` | 租户应用分页（`tenantID` 按归属租户筛选、留空＝全部租户；`status` 筛选状态；返回 `tenantName`/`appName`/`appSource` 便于回显与判定内置订阅，以及 `grantedUserCount`（int64，该租户下已准入本应用且 `user_application.status=enable` 的成员数：订阅一旦停用/删除这些成员即失去访问，故作为「停用/删除订阅」确认文案回显影响人数）） |
-| GET/PUT/DELETE | `/v1/platform/tenant-applications/{tenantAppID}` | 详情/更新/删除（平台侧跨租户运维：归属租户来自 `tenantID`/资源本身，不校验 ctx 租户，与 `/v1/platform/tenants` 同一信任模型；订阅不存在报 `100745`；**订阅的是内置应用（`appSource=builtin`）时禁删报 `100756`**——首次引导与 `ProvisionTenantAdmin` 系统开通的订阅删除后对应控制台会失去菜单，下线请改 `status=disable`） |
+| POST | `/v1/platform/tenants` | 创建租户（**必带 `admin`**，邮箱/手机至少一个，缺联系方式报 `100521`）。`isolationMode=dedicated` 时必须带 `primaryDomain`（缺失报 `101200`），同事务建 `provisioning` 租户 + primary（`draft`）+ console binding（`draft`），**请求里的 `status` 被忽略、恒为 `provisioning`**；`shared` 时 `status` 归一后落库（空值与非法值一律归一为 `active`）。同事务建根部门 + 内置管理员 user + 租户管理员角色授权；响应 `{tenantID, adminUserID, adminInitialPassword, delivered}` |
+| GET | `/v1/platform/tenants` | 租户分页。`name` 按租户名模糊搜索；`status` 按状态精确筛选，合法值 `provisioning`/`active`/`suspended`，留空不筛选、非法值报 `100209`；回传 `createdAt`/`updatedAt` |
+| GET | `/v1/platform/tenants/{tenantID}` | 租户详情（含 `code`、`type`、`status`、`isolationMode`、`issuer`——D 租户的派生缓存，S/平台为空串） |
+| PUT | `/v1/platform/tenants/{tenantID}` | 更新租户（`name`/`tag`/`dbUser`/`type`/`status`）。**D 租户守卫**：试图改 `isolationMode`（非空且与原值不同）报 `100202`；`status` 归一后与原值不同报 `101212`（D 的状态只由 primary activate / offboard 维护）。通用守卫：挂起当前操作者所在租户报 `100208`；挂起平台租户 `t_platform` 报 `100211` |
+| DELETE | `/v1/platform/tenants/{tenantID}` | 删除租户。平台租户（固定编码 `t_platform`）与 `isolationMode=dedicated` 的 D 租户**一律报 `100212`**——前者删掉即整栈控制台失联且无恢复路径，后者停用只能走 offboard |
+| POST | `/v1/platform/tenants/{tenantID}/offboard` | **D 租户唯一停用入口**（见下） |
+| POST | `/v1/platform/tenants/{tenantID}/builtin-admin/reset-password` | 重置租户内置管理员密码（仅 `source=builtin`，即建租户时由平台创建的管理员；响应 `{userID, initialPassword, delivered}` 并撤销其会话，失败报 `100210`） |
 
-> 租户编码 `code` 由服务端自动生成（规则 `t_<12 位随机 hex>`，如 `t_3f7a9c1d2e4b`，平台租户固定 `t_platform`），创建/更新入参无需传 `code`，创建后不可修改；列表支持 `GET /v1/platform/tenants?name=<关键词>&status=<active|suspended>`（`name` 按租户名模糊搜索，`status` 按状态精确筛选、留空不筛选、非法值报 `100209`），并返回 `createdAt`/`updatedAt`（秒级时间戳）。
->
-> 租户状态 `status`（`active` 正常 / `suspended` 已挂起）：非法值/缺省归一为 `active`；`suspended` 会撤销该租户成员的 refresh token 与 SSO 会话，非 active 租户的成员无法登录、令牌不签发；`PUT /v1/platform/tenants/{tenantID}` 拒绝挂起操作者自己所在的租户（`100208`）；重置内置管理员密码失败报 `100210`。
->
-> **建租户的管理员约定**（D2/D3/D6）：`admin` 必填且邮箱/手机至少一个（缺联系方式报 `100521`）；管理员在同事务内创建为 `user.source=builtin`、`owner_type=owner`，并绑定根部门与内置「租户管理员」角色（`source=builtin`、`admin_type=admin`，该角色随租户开通 `tenant-admin` 应用订阅；应用/菜单缺失会整体回滚并报 `100200`）。`adminInitialPassword` 只在**新建自然人**时非空——命中已存在自然人时沿用其原密码、不回显凭据（可改用重置内置管理员密码接口兜底）。该管理员首次登录强制改密：`/oidc/login` 返回 `requiresPasswordChange=true`，改完（`/oidc/login/changePassword`）须重新登录。详见 `system-design.md` §5.8。
+**offboard 语义**（接受 `provisioning`/`active`，其它状态报 `101212`；非 D 租户报 `101208`；租户不存在报 `100205`）：
 
-### 5.4 应用与客户端（OIDC 配置）
+- 同事务：`tenant → suspended`；active primary → `disabled` 并级联其 alias → `disabled`；未上线域名（`draft`/`verified`/`tls_ready`）→ `released`；清空 `issuer`；`domain_epoch + 1`；该租户全部 console binding `disable` + 软删；D 控制台 client（`tenant_console`）`disable` + 软删；
+- 事务提交后：按 `(tenant, issuer)` 收敛撤销 refresh token 与 SSO 会话并入队 back-channel 登出（失败只记日志，不阻断 offboard）；
+- offboard **不**退役/释放域名：primary 停在 `disabled`，之后的 `retire`（要求租户已 `suspended`）与 `release`（满 90 天 + 审批单）是独立动作（见 §5.7）。
+
+**租户编码与状态**：
+
+- 编码 `code` 由服务端生成（`t_<12 位随机小写 hex>`，如 `t_3f7a9c1d2e4b`；平台租户固定 `t_platform`），创建/更新入参无需传，创建后不可修改，仅在出参回显；
+- `status` 三值：`provisioning`（D 建租中，尚无 active primary，不可签发）/ `active`（正常）/ `suspended`（offboard 后）。**仅 `active`** 允许该租户成员登录与令牌签发/轮换；转入 `suspended` 时立即撤销该租户成员的 refresh token 与 SSO 会话；
+- `isolationMode` 二值：`dedicated`（专属：自定义域 + 独立 D issuer）/ `shared`（共享：走中央 issuer）。创建时写入，控制台不可改（写报 `100202`）；
+- D 租户的 `PUT` 对**空 `status`** 也会被判为变更：空值先归一为 `active`，因此对 `suspended` 的 D 租户提交空 `status` 同样报 `101212`。
+
+> **建租户的管理员约定**：`admin` 必填且邮箱/手机至少一个；管理员在同事务内创建为 `user.source=builtin`、`owner_type=owner`，绑定根部门与内置「租户管理员」角色（`source=builtin`、`admin_type=admin`；应用/菜单缺失整体回滚并报 `100200`）。`adminInitialPassword` 只在**新建自然人**时可能非空：投递通道启用且投递成功时该字段为空、由 `delivered=true` 表达；通道未启用/投递失败时回退为回显明文。命中已存在自然人时沿用其原密码、不回显凭据（可改用重置内置管理员密码接口兜底）。该管理员首次登录强制改密：`/oidc/login` 返回 `requiresPasswordChange=true`。详见 [system-design.md](system-design.md) §5.8。
+
+### 5.4 控制台 Host 绑定（console-bindings）
+
+`iam_console_binding` 是 Host → 租户/issuer/client/audience/redirect 的**路由事实源**，`/config.json`、`/v1/auth`、`/v1/tenant`、back-channel 都读同一份绑定（运行期解析见 §2.3）：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/v1/platform/console-bindings` | binding 分页。过滤 `host`/`tenantId`/`kind`/`status`；每行 `{id, host, tenantId, issuer, clientId, audience, redirectUri, kind, status, createdAt, updatedAt}` |
+| POST | `/v1/platform/console-bindings/{bindingID}/enable` | 启用 binding。前置：租户必须 `active`（否则 `101208`）、`issuer` 非空且**等于** `tenant.issuer`（否则 `101211`）、`clientId` 非空（否则 `101211`）；已启用时幂等成功。更新失败报 `101205` |
+| POST | `/v1/platform/console-bindings/{bindingID}/disable` | 停用 binding（可恢复，无前置校验）。offboard 会自动调用 |
+
+> - 没有 create / delete 接口：binding 行由初始化引导（`kind=platform`）与建租/primary activate（`kind=tenant`）产生，删除走 offboard 的 `disable` + 软删；
+> - `kind` 三值 `platform`（平台控制台）/ `tenant`（D 租户控制台）/ `central`；`status` 三值 `draft`（建租中，不对外）/ `enable`（可用）/ `disable`（停用可恢复）；
+> - 唯一性 `(host, kind)`：同一个 Host 可同时存在 platform 与 tenant 两行，用于同源双控制台；
+> - `tenantId` 是真实租户 id（平台行 = 平台租户 id，不是字面量 `platform`）；
+> - 错误码：列表失败 `101202`、读单行失败 `101206`、行不存在 `101203`、更新失败 `101205`、租户不可用 `101208`、issuer/client 不一致 `101211`。
+
+### 5.5 租户应用订阅
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/v1/platform/tenant-applications` | 开通租户-应用（**必带 `tenantID`** 指定归属租户；同租户同应用重复订阅报 `100747`，租户不存在报 `100205`，应用不存在报 `100735`），响应 `{tenantAppID}` |
+| GET | `/v1/platform/tenant-applications` | 租户应用分页（`tenantID` 按归属租户筛选、留空＝全部租户；`status` 筛选状态）。每行含 `tenantName`/`appName`/`appSource`（判定内置订阅）与 `grantedUserCount`（int64，该租户下已准入本应用且 `user_application.status=enable` 的成员数——订阅一旦停用/删除这些成员即失去访问，作为停用/删除确认文案的影响人数） |
+| GET | `/v1/platform/tenant-applications/{tenantAppID}` | 详情 |
+| PUT | `/v1/platform/tenant-applications/{tenantAppID}` | 更新（只改 `status`） |
+| DELETE | `/v1/platform/tenant-applications/{tenantAppID}` | 删除订阅（订阅不存在报 `100745`；**订阅的是内置应用（`appSource=builtin`）时禁删报 `100756`**——内置订阅删除后对应控制台失去菜单，下线请改 `status=disable`） |
+
+> 平台侧跨租户运维：归属租户来自 `tenantID`/资源本身，不校验 ctx 租户，与 `/v1/platform/tenants` 同一信任模型。
+
+### 5.6 应用与客户端（OIDC 配置）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | POST | `/v1/platform/applications` | 创建应用（`code` 为下划线连接：小写字母开头，仅含小写字母/数字/下划线，如 `my_app`；非法编码报 `100748`。可选 `roleTemplate`：**应用角色模板** `[{code,name}]`，即本应用对外的跨系统授权契约值（下游策略名取值），开通本应用的租户会自动获得这些角色；`code` 形状非法/模板内重复/名称为空或超长/占用产品锚点编码报 `100765`） |
 | GET | `/v1/platform/applications` | 应用分页 |
-| GET/PUT/DELETE | `/v1/platform/applications/{appID}` | 应用详情/更新/删除（内置应用 `source=builtin` 禁删报 `100746`：平台管理后台 / 租户管理后台由平台版本交付；其编码不可改报 `100749`：控制台菜单入口按它定位，改名即失去侧边栏。自建应用可改编码，非法值报 `100748`。`roleTemplate` 传 `null` 不修改、传 `[]` 清空、传值全量替换（全量语义见下）；形状非法报 `100765`） |
-| POST | `/v1/platform/application-clients` | 创建 OAuth 客户端 |
+| GET/PUT/DELETE | `/v1/platform/applications/{appID}` | 应用详情/更新/删除（内置应用 `source=builtin` 禁删报 `100746`；其编码只读报 `100749`——控制台菜单入口按它定位，改名即失去侧边栏。自建应用可改编码，非法值报 `100748`。`roleTemplate` 传 `null` 不修改、传 `[]` 清空、传值全量替换（全量语义见下）；形状非法报 `100765`） |
+| POST | `/v1/platform/application-clients` | 创建 OAuth 客户端（`code` 即 `client_id`，创建时必填；`issuer` 取请求上下文的 issuer、不信任 body） |
 | GET | `/v1/platform/application-clients` | 客户端分页 |
-| GET/PUT/DELETE | `/v1/platform/application-clients/{applicationClientID}` | 详情/更新/删除（内置客户端 `source=builtin` 禁删报 `100820`，其编码不可改报 `100823`：`client_id` 是网关 aud 白名单与前端构建期默认值的来源；其 `tokenEndpointAuthMethod` 与 `requirePKCE` 亦不可改报 `100825`：内置控制台是浏览器公共客户端，必须保持 `none` + 强制 PKCE，改动会当场锁死该控制台。`tokenEndpointAuthMethod` 非法值报 `100824`，**留空表示不修改**） |
-| GET/POST | `/v1/platform/application-clients/{applicationClientID}/secrets` | 密钥列表/创建（**公共客户端 `tokenEndpointAuthMethod=none` 不得创建密钥**，报 `100826`：其代码会下发给用户、无法保密凭据（[sso-oidc-concepts.md](sso-oidc-concepts.md) §3.6），且令牌端点不会向其索取认证） |
+| GET/PUT/DELETE | `/v1/platform/application-clients/{applicationClientID}` | 详情/更新/删除（内置客户端 `source=builtin`——含三个内置控制台 client——禁删报 `100820`，其编码只读报 `100823`（`client_id` 被控制台与网关按值引用）；其 `tokenEndpointAuthMethod` 与 `requirePKCE` 亦不可改，报 `100825`——内置控制台是浏览器公共客户端，必须保持 `none` + 强制 PKCE。`tokenEndpointAuthMethod` 非法值报 `100824`，**留空表示不修改**。`issuer` 在整个更新路径上都不写，事实上不可变） |
+| GET/POST | `/v1/platform/application-clients/{applicationClientID}/secrets` | 密钥列表/创建（**公共客户端 `token_endpoint_auth_method=none` 不得创建密钥**，报 `100826`：其代码会下发给用户、无法保密凭据（[sso-oidc-concepts.md](sso-oidc-concepts.md) §3.6），且令牌端点不会向其索取认证） |
 | DELETE | `/v1/platform/application-clients/{applicationClientID}/secrets/{secretID}` | 删除密钥 |
 
+> 客户端唯一键是 **`(issuer, code)`**（不是全局 `code`）：同一 `code` 可在不同 issuer 下并存（如内置 `tenant_admin_web` 绑平台 issuer，D 控制台的 `tenant_console` 绑 D issuer）。
+>
 > **`roleTemplate` 的全量语义（撤权操作）**：模板是应用契约角色的**单一事实源**，更新即全量替换——
 > 新增的编码会在**所有已开通该应用的租户**里物化出新角色（`source=builtin`、`admin_type=normal`，租户侧只读）；
 > 名称变化会同步回写；**从模板移除的编码会连同该角色在各租户的成员授权（`user_role`）与菜单授权（`role_menu`）
 > 一并删除**，且不可从控制台恢复（只能重新加回模板并要求租户重新授权）——平台控制台提交前二次确认，
-> 直接调 API 的一方需自行确认。若某租户存在同码的**自建**存量角色（历史数据），同步只告警跳过、不接管。
+> 直接调 API 的一方需自行确认。若某租户存在同码的**自建**角色，同步只告警跳过、不接管。
 > 约束：≤64 项、`code` 形状同角色编码（`^[a-z][a-z0-9_]*$`）且模板内唯一、`name` 非空且 ≤128 字符、
 > 不得使用产品锚点编码（`platform_admin`/`tenant_admin`），违反报 `100765`。
 
-### 5.5 域名
+### 5.7 域名
 
-> 平台端不提供 API Key 接口（原跨租户只读监督 `/v1/platform/api-keys/supervision` 已下线）；密钥的创建/吊销/删除等生命周期管理统一在租户自服务 `/v1/tenant/api-keys`。
+> 平台端不提供 API Key 接口；密钥的创建/吊销/删除等生命周期管理统一在租户自服务 `/v1/tenant/api-keys`（见 §6）。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/v1/platform/domains` | 创建域名 |
-| GET | `/v1/platform/domains` | 域名分页 |
-| GET/PUT/DELETE | `/v1/platform/domains/{domainID}` | 域名详情/更新/删除 |
+| POST | `/v1/platform/domains` | 创建域名（`{tenantId, domain, domainRole, domainUsage, targetDomain?, verificationMethod?}`，`tenantId`/`domain`/`domainRole`/`domainUsage` 均必填）：落库恒为 `status=draft`、`verificationMethod` 缺省 `manual`。`domainRole` 只接受 `primary`/`alias`（否则 `101213`）；`domainUsage` ∈ `login`/`email`/`both`（否则 `101212`），`primary` 不得用 `email`（否则 `101212`）；`alias` 必须带 `targetDomain` 且能解析为**同租户 primary** 行（否则 `101211`）。`domain`/`targetDomain` 传**裸 host**：入库只做 trim + 小写，不剥离 scheme/端口/路径。响应 `{id}` |
+| GET | `/v1/platform/domains` | 域名分页（`tenantId`/`domain`/`status`/`domainRole`/`domainUsage` 过滤） |
+| GET | `/v1/platform/domains/{domainID}` | 域名详情（`{id, tenantId, domain, domainRole, domainUsage, targetDomainId, status, verificationMethod, verifiedAt, tlsReadyAt, retiredAt, releasedAt, retireReason, releaseApproval, createdAt, updatedAt}`） |
+| DELETE | `/v1/platform/domains/{domainID}` | 取消/删除（`draft`/`verified`/`tls_ready` → `released`，不发审批单）；有未 `released` 的 alias 引用时拒绝（`101209`）；`active`/`disabled`/`retired` 不走此路径（alias 先 `disable`、primary 走 offboard，退役后的释放走 `release`） |
+| POST | `/v1/platform/domains/{domainID}/verify` | 域控证明 `draft → verified`（`{method?, token?}`） |
+| POST | `/v1/platform/domains/{domainID}/tls-ready` | 证书就绪 `verified → tls_ready`（`{certRef?}`） |
+| POST | `/v1/platform/domains/{domainID}/activate` | 激活（见下表三路分派） |
+| POST | `/v1/platform/domains/{domainID}/disable` | 停用（仅 alias `active → disabled`；**primary 不允许直接 disable**，只能走 offboard） |
+| POST | `/v1/platform/domains/{domainID}/enable` | 恢复（仅 alias `disabled → active`，target 必须 active） |
+| POST | `/v1/platform/domains/{domainID}/retire` | 退役（`{reason?}`，写 `retired_at`/`retire_reason`） |
+| POST | `/v1/platform/domains/{domainID}/release` | 正式释放 `retired → released`（满 90 天 + `{approvalTicket}`） |
 
-### 5.6 身份连接器（平台级全局对象）
+**动作端点的允许转移**（其余组合一律 `101212`）：
+
+| 动作 | 允许的转移 | 附加前置 |
+|---|---|---|
+| `verify` | `draft → verified` | — |
+| `tls-ready` | `verified → tls_ready` | — |
+| `activate`（primary） | `tls_ready → active` | 租户为 `provisioning`/`active`；无其它 active primary；`usage` 为 `login`/`both`；成功后同事务置租户 `active` + 写派生 issuer + `domain_epoch + 1`，并创建 D 控制台 client、回填 tenant binding |
+| `activate`（alias，`login`/`both`） | `tls_ready → active` | target 必须是同租户 active primary；`domain_epoch + 1` |
+| `activate`（alias，`email`） | `verified → active`（**跳过 `tls_ready`**） | target 必须是同租户 active primary；`domain_epoch + 1` |
+| `disable` | alias `active → disabled` | primary 一律拒绝 |
+| `enable` | alias `disabled → active` | target 必须 active |
+| `retire` | primary `disabled → retired`；alias `active`/`disabled` → `retired` | primary 退役要求租户已 `suspended`；primary 退役级联其 alias → `disabled` |
+| `release` | `retired → released` | `approvalTicket` 非空且 `retired_at` 起满 90 天；primary 还要求租户 `suspended` |
+
+> 动作端点响应为 `{domainId}`（新状态请重取详情）；`release` 的 `approvalTicket` 必填，原样写入 `release_approval`，审批结论由调用方负责。
+>
+> 域名的 `domain` / `domain_role` / `domain_usage` 创建后不可改（改名 = 退役 + 新登记），**没有通用 PUT**：状态只走动作端点。状态机 7 态：`draft`/`verified`/`tls_ready`/`active`/`disabled`/`retired`/`released`。
+>
+> **错误码**（`pkg/code` 的 `1012xx` 段）：`101200` 创建失败 / `101201` 删除失败 / `101202` 列表失败 / `101203` 域名不存在 / `101204` 域名已存在 / `101205` 更新失败 / `101206` 详情失败 / `101207` 域名格式非法（host 为空或超过 256 字符）/ `101208` 租户不存在或已挂起 / `101209` 域名保留或不可用 / `101210` 验证失败 / `101211` issuer 或 tier 不匹配（alias 缺 target 或 target 不是同租户 primary）/ `101212` 状态或用途非法 / `101213` 域名角色非法。
+
+### 5.8 身份连接器（平台级全局对象）
 
 > 连接器=「平台信任哪些外部 IdP」的全局配置，与 OAuth 客户端同层，由平台运营端统一管理，**跨租户**（服务端 `dbclient.CrossTenantContext`）。一次认证可进入多租户；`defaultTenantID` 仅表示「自动创建用户默认落租户」，非归属边界。运行时 authorize/callback 仍在 auth（见 §4.3）。
 
@@ -290,15 +396,30 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 | GET | `/v1/platform/connectors/{connectorID}` | 连接器详情（config.clientSecret 脱敏） |
 | PUT | `/v1/platform/connectors/{connectorID}` | 更新连接器（`defaultTenantID` 可改，不影响已建用户；secret 回传掩码/空串表示保留原值） |
 | DELETE | `/v1/platform/connectors/{connectorID}` | 删除连接器 |
-| POST | `/v1/platform/connectors/{connectorID}/test` | 测试连接器连通性 |
 
 错误码：`100920` 创建失败 / `100921` 删除失败 / `100922` 修改失败 / `100923` 查看详情失败 / `100924` 查看列表失败 / `100925` 连接器不存在 / `100926` 请指定有效的默认落租户。
 
-### 5.7 日志（审计）
+### 5.9 运行时设置（settings）
+
+「系统设置」页面维护**运行时可按参数**：落库单表、**保存即生效、无需重启**（限流参数下一请求内生效）。分组白名单由服务端声明（`notify` 通知渠道、`security.login` 登录安全），前端通过分组元数据接口渲染下拉与说明，新增一类运行时配置只改服务端。参数口径与投递语义见 [configuration-reference.md](configuration-reference.md) §9.3。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/v1/platform/audit-logs` | 审计日志分页（只读）。**平台视角跨租户**：`tenantID` 留空＝不限租户，非空＝只看该租户（不存在"当前租户"隐式过滤）。过滤维度 `tenantID`/`actorPersonID`/`action`/`result`/`startTime`/`endTime`（秒级时间戳；`startTime` 留空默认**近 7 天**、`endTime` 留空不设上界）；`action`/`result` 非法值报 `108002`（不静默返回空集）；`pageSize` 上限 **100**（超出按 100 截断）、缺省 20，`page<=0` 归一为 1；固定 `ORDER BY created_at DESC, id DESC`。查询失败报 `108001`。索引 `(tenant_id, created_at)`/`(created_at)`/`(actor_person_id, created_at)` 由启动期 `AutoMigrateAll` 的 `performanceIndexes` 幂等建立（`created_at` 来自内嵌 `BaseEntity`，GORM 索引 tag 对它无效，故走 DDL） |
+| POST | `/v1/platform/settings` | 创建配置项（同 `group`+`key` upsert）：`{group, key, value, valueType?, encrypted?, status?, description?}`，分组必须在白名单内 |
+| GET | `/v1/platform/settings` | 配置项分页（`group`/`key`/`valueType`/`status` 过滤） |
+| GET | `/v1/platform/settings/groups` | 分组元数据列表（`{list:[{group, description}]}`） |
+| GET | `/v1/platform/settings/{settingID}` | 配置项详情 |
+| PUT | `/v1/platform/settings/{settingID}` | 局部更新（零值字段不更新） |
+| PATCH | `/v1/platform/settings/{settingID}/status` | 启停（`{status}`：`enabled`/`disabled`） |
+| DELETE | `/v1/platform/settings/{settingID}` | 删除配置项 |
+
+> 敏感项出参 `value` 为掩码 `******`，回存该掩码表示「不修改原值」；每行还回显 `encryptionMode`（`plain`/`encrypted`）。
+
+### 5.10 审计日志
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/v1/platform/audit-logs` | 审计日志分页（只读）。**平台视角跨租户**：`tenantID` 留空＝不限租户，非空＝只看该租户。过滤维度 `tenantID`/`actorPersonID`/`action`/`result`/`startTime`/`endTime`（秒级时间戳；`startTime` 留空默认**近 7 天**、`endTime` 留空不设上界）；`action`/`result` 非法值报 `108002`（不静默返回空集）；`pageSize` 上限 **100**（超出按 100 截断）、缺省 20，`page<=0` 归一为 1；固定 `ORDER BY created_at DESC, id DESC`。查询失败报 `108001` |
 
 ---
 
@@ -315,7 +436,7 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 | POST | `/v1/tenant/users/{userID}/reset-password` | 重置密码（无入参，仅 `user_type=member`）：服务端生成临时密码写入关联 person，响应 `initialPassword` 仅此一次返回，并撤销该成员全部会话 |
 | GET | `/v1/tenant/users/{userID}/roles` | 用户已分配角色（用户侧授权入口；服务账号走 `/machine-users`） |
 | PUT | `/v1/tenant/users/{userID}/roles` | 全量替换用户角色（写角色会在同事务**自动补**该应用下的准入，`source=role`；撤销角色**不**回撤准入） |
-| GET | `/v1/tenant/users/{userID}/applications` | 成员的应用准入清单（`list[]` 含 `appID`/`code`/`name`/`appStatus`/`subscribed`/`granted`/`status`/`source`/`roleCount`/`updatedAt`；是「本租户订阅行 ∪ 该成员准入行」的并集，含未准入的订阅应用供 UI 呈现全集与选中态；需系统管理能力；查询失败报 `100785`）；明细见本节末「应用准入（准入层）端点明细」 |
+| GET | `/v1/tenant/users/{userID}/applications` | 成员的应用准入清单（`list[]` 含 `appID`/`code`/`name`/`appStatus`/`subscribed`/`granted`/`status`/`source`/`roleCount`/`updatedAt`；是「本租户订阅行 ∪ 该成员准入行」的并集；需系统管理能力；查询失败报 `100785`）；明细见本节末「应用准入（准入层）端点明细」 |
 | PUT | `/v1/tenant/users/{userID}/applications` | 全量替换成员的应用准入集合（`appIDs` 为必填指针语义，`[]`＝清空全部准入；集合外原本 `enable` 的准入置 `disable`，并在**同一事务**内级联软删该应用下的 `user_role`（不变式 I2）；未订阅报 `100786`、撤销最后一个内置管理员的准入被拒报 `100787`、其他失败报 `100784`；`data` 为字符串；需系统管理能力） |
 | GET | `/v1/tenant/users/{userID}/identities` | 用户已绑定的第三方身份列表（身份按 person 归属，借道"该 person 在本租户有 user"做可见性校验） |
 | POST | `/v1/tenant/users/{userID}/identities` | 绑定第三方身份 {issuer, identityID, detail?}（租户取自登录上下文，不传 tenantID；同 issuer+identityID 全局唯一） |
@@ -330,22 +451,22 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 | GET | `/v1/tenant/machine-users/{machineUserID}/roles` | 服务账号已分配角色 |
 | PUT | `/v1/tenant/machine-users/{machineUserID}/roles` | 全量替换服务账号角色（**禁止授予 admin_type=admin 的管理员类型角色**） |
 | GET | `/v1/tenant/api-keys` | 服务账号密钥分页（?name=&machineUserID= 指定服务账号，空=租户全部；需 super；含归属 ownerType/ownerName） |
-| POST | `/v1/tenant/api-keys` | 创建 API Key {name,machineUserID(必填:归属服务账号),expiredAt?}（需 super；明文仅此一次返回；个人密钥能力已下线） |
+| POST | `/v1/tenant/api-keys` | 创建 API Key {name,machineUserID(必填:归属服务账号),expiredAt?}（需 super；明文仅此一次返回） |
 | POST | `/v1/tenant/api-keys/{apiKeyID}/revoke` | 吊销（需 super） |
 | DELETE | `/v1/tenant/api-keys/{apiKeyID}` | 删除（需 super） |
 | POST | `/v1/tenant/invites` | 生成租户加入邀请（返回邀请码，供通道 B 使用） |
 | GET | `/v1/tenant/invites` | 邀请分页 |
 | DELETE | `/v1/tenant/invites/{inviteID}` | 撤销邀请 |
-| GET | `/v1/tenant/applications` | 当前租户订阅且启用的应用列表（角色归属 / 菜单授权 / 应用准入的应用选项，含系统内置应用；响应 `dtotenant.TenantApplicationsResp`，`list[]` 每行 `appID`/`code`/`name`）。**原 `GET /v1/tenant/apps` 已删除、无兼容别名**（前后端同仓发布） |
+| GET | `/v1/tenant/applications` | 当前租户订阅且启用的应用列表（角色归属 / 菜单授权 / 应用准入的应用选项，含系统内置应用；响应 `dtotenant.TenantApplicationsResp`，`list[]` 每行 `appID`/`code`/`name`） |
 | GET | `/v1/tenant/applications/owned` | 归属当前租户的应用列表（`owner_type=tenant` ∧ `owner_tenant_id=当前租户`，即"我拥有的应用"）——供菜单管理页的应用选择器；需系统管理能力。与上面的 `/applications`（订阅口径，供准入/角色）刻意区分 |
 | POST | `/v1/tenant/applications/{appID}/menus` | 创建归属应用菜单（`appID` 仅来自路径，body 不含；**仅应用归属租户的系统管理员**可写，非归属报 `100606`；`app_id` 落库取归属校验得到的权威值） |
 | GET | `/v1/tenant/applications/{appID}/menus/tree` | 归属应用菜单树（管理视图，非归属报 `100606`） |
 | GET/PUT/DELETE | `/v1/tenant/applications/{appID}/menus/{menuID}` | 菜单详情/更新/删除（**更新禁改 `app_id`**；**删除级联整棵子树**并在同事务内用 `CrossTenantContext` 级联解绑全租户 `role_menu`；`menuID` 必须属于 `appID`，跨应用报 `100605`；非归属报 `100606`） |
 | GET | `/v1/tenant/applications/{appID}/users` | 应用视角：被准入使用该应用的成员列表（`list[]` + `total`，仅返回该应用下 `user_application.status=enable` 的准入行；含服务账号；需系统管理能力；`appID` 不存在报 `100735`）；明细见本节末「应用准入（准入层）端点明细」 |
-| POST | `/v1/tenant/roles` | 创建角色（**appID 必选**，角色从属于已订阅应用，名称应用内唯一；**请求体不含 `code`**——跨系统授权契约值只能由应用角色模板下发，自建角色编码恒为空串、不进入 OIDC `groups` 声明，见 `system-design.md` §5.4。重名报 `100700`） |
+| POST | `/v1/tenant/roles` | 创建角色（**appID 必选**，角色从属于已订阅应用，名称应用内唯一；**请求体不含 `code`**——跨系统授权契约值只能由应用角色模板下发，自建角色编码恒为空串、不进入 OIDC `groups` 声明，见 [system-design.md](system-design.md) §5.4。重名报 `100700`） |
 | GET | `/v1/tenant/roles` | 角色分页（?appID=&keyword=&unassigned=，含成员数/菜单数/所属应用名/编码；`keyword` 同时模糊匹配名称与编码；`unassigned=true` 只查未归属应用的系统角色，供角色授权下拉按名称服务端搜索） |
 | GET | `/v1/tenant/roles/{roleID}` | 角色详情（含 `code`：模板角色/产品锚点非空，自建角色为空串） |
-| PUT | `/v1/tenant/roles/{roleID}` | 更新角色（**仅自建角色，且只改名称/描述**：重名报 `100702`；请求体同样不含 `code`。**内置角色（应用角色模板物化 + 产品锚点）整体只读**，报 `100709`——其名称与编码均由应用方定义） |
+| PUT | `/v1/tenant/roles/{roleID}` | 更新角色（**仅自建角色，且只改名称/描述**：重名报 `100702`；请求体同样不含 `code`。**内置角色（应用角色模板物化 + 产品锚点）整体只读**，报 `100709`） |
 | DELETE | `/v1/tenant/roles/{roleID}` | 删除角色（级联清理成员/菜单关联；**内置角色禁止删除**，报 `100706`） |
 | GET | `/v1/tenant/roles/{roleID}/menus` | 角色菜单授权回显（**所属应用的菜单树** + 已授权ID，角色侧授权入口） |
 | PUT | `/v1/tenant/roles/{roleID}/menus` | 全量替换角色菜单授权 |
@@ -398,7 +519,7 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 
 `appID` 不存在报 `100735`；查询失败报 `100785`。
 
-**准入相关错误码**（本文档无独立错误码表，按 `pkg/code` 的 `1007xx` 段内联给出）：`100784` 应用准入更新失败、`100785` 应用准入清单查询失败、`100786` 应用未订阅（不满足订阅上界）、`100787` 不可撤销最后一个内置管理员的准入（防自锁，不变式 I5）。
+**准入相关错误码**（`pkg/code` 的 `1007xx` 段）：`100784` 应用准入更新失败、`100785` 应用准入清单查询失败、`100786` 应用未订阅（不满足订阅上界）、`100787` 不可撤销最后一个内置管理员的准入（防自锁，不变式 I5）。
 
 ---
 
@@ -407,12 +528,12 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 规则化混合风格（REST 资源式为主 + 显式动作式补充），三条硬规则：
 
 1. **R1 资源 CRUD → REST**：`/{版本}/{服务标识}/{资源}[/{id}[/{子资源}]]`；
-2. **R2 业务动作 → 动作子路径**：`POST /资源/{id}/动作`（如 `/api-keys/{apiKeyID}/revoke`）；认证/会话类动作挂 `/v1/auth` 动作段（`joinTenant`/`logout`/`logoutAll`/`userinfo`；自助注册不在业务路由，收口在 `/oidc/registerPerson` + `/oidc/createTenant`）；
-3. **R3 标准协议 → 专用前缀**：`/oidc/*`、back-channel logout、**初始化引导 `/install/*`**（自举入口，见 §9）不走业务路由规范。
+2. **R2 业务动作 → 动作子路径**：`POST /资源/{id}/动作`（如 `/api-keys/{apiKeyID}/revoke`、`/domains/{domainID}/activate`、`/console-bindings/{bindingID}/enable`）；认证/会话类动作挂 `/v1/auth` 动作段（`joinTenant`/`logout`/`logoutAll`/`userinfo`；自助注册不在业务路由，收口在 `/oidc/registerPerson` + `/oidc/createTenant`）；
+3. **R3 标准协议 → 专用前缀**：`/oidc/*`（含 back-channel logout）、**初始化引导 `/install/*`**（自举入口，见 §9）不走业务路由规范。
 
 | 规范 | 说明 |
 |---|---|
-| 资源命名 | 复数 + kebab-case（`application-clients`、`api-keys`），禁驼峰 |
+| 资源命名 | 复数 + kebab-case（`application-clients`、`api-keys`、`console-bindings`），禁驼峰 |
 | 方法语义 | GET 查询 / POST 创建与动作 / PUT 全量更新与批量授权 / PATCH 局部更新 / DELETE 删除 |
 | 关联建模 | 从属资源用子资源（`/users/{userID}/identities`）；多对多用双端视角 + `PUT` 全量替换（`/users/{userID}/roles` ↔ `/roles/{roleID}/menus`） |
 | 层级限制 | 集合层级 ≤ 3（路径段 ≤ 6） |
@@ -422,7 +543,7 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 
 ## 8. 应用目录端点（/v1/rp/directory/*）
 
-> 由 `pkg/appassembly` 的 `DomainDirectory` 域提供（原 `rpapi` 应用并入），`gateway`（:8100）全量挂载时经 `app.MountDirectory` 按 `rp` 前缀挂出；服务标识段为 `rp`，完整前缀 `/v1/rp`。
+> 由 `pkg/appassembly` 的 `DomainDirectory` 域提供，`gateway`（:8100）全量挂载时经 `app.MountDirectory` 按 `rp` 前缀挂出；服务标识段为 `rp`，完整前缀 `/v1/rp`。
 > 这是给**外部应用（RP）**用的只读目录接口（后台展示取姓名/部门/角色），**不提供任何写操作**。
 > 客户端实现见 `sdk/rp/directory`（TTL 缓存 / ETag 304 / 批量 / single-flight），接入说明见 [sdk/README.md](../../sdk/README.md) §4。
 
@@ -430,7 +551,7 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 
 鉴权链是目录域**自己的一条**，刻意不复用 auth 的宽松链（目录 API 的鉴权缺失会直接变成越权读）：
 
-1. `OIDCAuth`：校验 issuer；并在配置了 `oidc.audiences` 时把 `aud` 收紧到 **目录应用自身的 client_id**（`gateway` 的 `config.yaml` 中 `oidc.audiences: ["rpapi"]`，沿用原 `rpapi` 的 aud 值以保持外部应用取令牌口径不变）；
+1. `OIDCAuth`：校验 issuer；并在配置了 `oidc.audiences` 时把 `aud` 收紧到 **目录应用自身的 client_id**（`gateway` 的 `config.yaml` 中 `oidc.audiences: ["rpapi"]`——外部应用取令牌时 `aud` 即该值）；
 2. `RequireDirectoryRead`：要求令牌携带 scope `directory.read` **且** `tenant_id` 非空。
 
 **租户作用域一律来自令牌的 `tenant_id`，不接受任何请求参数指定租户**；中间件据此显式声明 ctx 租户作用域，后续实体查询由租户隔离插件按此注入。
@@ -472,7 +593,7 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 
 ### 8.4 响应结构
 
-**`GET /directory/members/{userID}`** → `Member`：
+**`GET /v1/rp/directory/members/{userID}`** → `Member`：
 
 | 字段 | 类型 | 含义 |
 |---|---|---|
@@ -483,15 +604,15 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 | `userType` | string | `member` / `machine` |
 | `departmentNames` | []string | 部门名列表（有序；无部门时为空数组，不是 `null`） |
 
-**`GET /directory/members?ids=...`** → `{list:[Member],missing:[id]}`：命中进 `list`，未命中进 `missing`，个别缺项不影响整体成功（200）。**跨租户 id 与不存在的 id 在 `missing` 中不可区分**（刻意防枚举），调用方不得据此推断某 id 是否存在于其它租户。
+**`GET /v1/rp/directory/members?ids=...`** → `{list:[Member],missing:[id]}`：命中进 `list`，未命中进 `missing`，个别缺项不影响整体成功（200）。**跨租户 id 与不存在的 id 在 `missing` 中不可区分**（刻意防枚举），调用方不得据此推断某 id 是否存在于其它租户。
 
-**`GET /directory/departments/tree`** → `Department[]`：节点 `{id,parentID,name,children?}`，`children` 仅在非空时出现；父节点不可见的节点按根节点处理（不会静默丢掉整棵子树）。
+**`GET /v1/rp/directory/departments/tree`** → `Department[]`：节点 `{id,parentID,name,children?}`，`children` 仅在非空时出现；父节点不可见的节点按根节点处理（不会静默丢掉整棵子树）。
 
-**`GET /directory/roles`** → `{list:[{code,name,appID}],truncated:bool}`：补齐 ID token `groups` 只含编码的缺口；按 `appID` → `code` 排序；列表超过 500 时截断并置 `truncated=true`。
+**`GET /v1/rp/directory/roles`** → `{list:[{code,name,appID}],truncated:bool}`：补齐 ID token `groups` 只含编码的缺口；按 `appID` → `code` 排序；列表超过 500 时截断并置 `truncated=true`。
 
 ### 8.5 客户端接入
 
-外部应用用 `sdk/rp/directory` 目录客户端（缓存/批量/降级已内置，缓存 TTL 等旋钮见 `configuration-reference.md` §11）：
+外部应用用 `sdk/rp/directory` 目录客户端（缓存/批量/降级已内置，缓存 TTL 等旋钮见 [configuration-reference.md](configuration-reference.md) §11）：
 
 ```go
 client, err := directory.New(directory.Config{
@@ -519,8 +640,8 @@ roles, err := client.Roles(ctx)                          // client.RolesTruncate
 
 | 方法 | 路径 | 鉴权 | 说明 |
 |---|---|---|---|
-| GET | `/install/status` | **公开只读** | 返回 `{initialized, tokenRequired, schemaReady, consoles}`：`initialized` 以库内平台租户行为准（不是进程内缓存）；`tokenRequired` 表示服务端是否配置了引导令牌（环境变量或配置项任一非空即 true）；`schemaReady` 表示 `AutoMigrate` 是否已建出核心表（`seed.SchemaReady`）；`consoles` 回显内置控制台入口。未初始化时 login-web 的 `InstallGuard` 靠它决定是否把登录入口改道到 `/install` |
-| POST | `/install/initialize` | 请求头 `X-Bootstrap-Token` | **全系统唯一的内置数据写入口**：在**单个事务**内写入平台租户、根部门、内置应用与 OAuth 客户端、内置菜单与角色、内置管理员（person + user + 部门关系 + 角色授权）以及租户应用开通，并返回 `{report, adminUsername, loginURL, consoles}`；挂 `middleware.BootstrapRateLimit()` 限流 |
+| GET | `/install/status` | **公开只读** | 返回 `{initialized, tokenRequired, schemaReady, consoles}`：`initialized` 以库内平台租户行为准（不是进程内缓存）；`tokenRequired` 表示服务端是否配置了引导令牌（环境变量或配置项任一非空即 true）；`schemaReady` 表示 `AutoMigrate` 是否已建出核心表（`seed.SchemaReady`）；`consoles` 回显两个内置控制台的**浏览器入口**（`initiateLoginURI`，打开即由 SPA 发起授权；**不是** `/login`，后者需 `authRequestID` 才能渲染）。未初始化时 login-web 的 `InstallGuard` 靠它决定是否把登录入口改道到 `/install` |
+| POST | `/install/initialize` | 请求头 `X-Bootstrap-Token` | **全系统唯一的内置数据写入口**：在**单个事务**内写入平台租户、根部门、内置应用与 OAuth 客户端、内置菜单与角色、内置管理员（person + user + 部门关系 + 角色授权）、平台 console binding 以及租户应用开通，并返回 `{report, adminUsername, consoles}`（`consoles` 为两个控制台的**浏览器入口** = `oidc.consoles.*.initiateLoginURI`，完成页据此给「下一步」按钮；`loginURL` 字段已随 2026-12 入口修正删除——它指向 `/login`，单独打开缺 `authRequestID` 是死路）；挂 `middleware.BootstrapRateLimit()` 限流 |
 
 **状态码与错误码**：成功 200；已初始化 409（`107000`，永久自锁，重启/换副本都不解除）；令牌缺失或不匹配 401（`107001`）；服务端未配置引导令牌时端点整体不可用、返回 503（`107002`，**fail-closed**）；初始化失败 500（`107003`）；入参非法 400（`107005`）；口令强度不足 400（`107006`）。
 
@@ -531,8 +652,40 @@ roles, err := client.Roles(ctx)                          // client.RolesTruncate
 | 字段 | 约束 |
 |---|---|
 | `adminUsername` | 必填，长度 ≤128 |
-| `adminPassword` | 必填，**8–128 位且同时包含大写字母、小写字母与数字**（`credential.ValidateStrength`）；明文不落日志（`LogSafeReq` 已剥离），库中只存 bcrypt 摘要。后端**不预置任何默认口令**（历史常量 `credential.BootstrapAdminPassword` 已删除） |
+| `adminPassword` | 必填，**8–128 位且同时包含大写字母、小写字母与数字**（`credential.ValidateStrength`）；明文不落日志（`LogSafeReq` 已剥离），库中只存 bcrypt 摘要。后端**不预置任何默认口令**，安装页提交什么就是什么 |
 | `adminEmail` / `adminPhone` | **至少填一个** |
 | `adminName` / `tenantName` / `issuer` | 可空，留空回落内置默认值（平台租户「平台运营中心」、issuer `http://localhost:8100/oidc` 等，见 `pkg/seed.definition.go`） |
 
-> 安装页（login-web 的 `/install`，开发端口 4000）把上述入参拆成 3 步（租户 / 管理员 / 内置数据确认），但**只有第 3 步发这一次写请求**——后端没有分步端点，因此不会出现"第一步成功、第二步失败"的半成品库。`BOOTSTRAP_TOKEN` 是**部署期一次性机密**，初始化完成后应从运行环境移除；`/install` 只应在受信网络内可达（部署时建议用 SSH 端口转发打开，见 `run-and-deploy.md` §2.4）。e2e 通过 `global-setup` 调这两个端点完成引导（令牌 `e2e-bootstrap-token`，管理员口令 `Admin123`，见 `e2e/README.md`）；另有 `pnpm test:fresh` 在**全新库**上用浏览器真走一遍三步向导，并断言完成页回显了本次写入的 `seed.Report`（这是唯一一次内置数据写入，此后种子永久自锁，页面必须把它交代清楚——条数 + 可展开的 entity/key/action 明细）。
+> 内置数据只在此处写入一次，成功后端点永久自锁；此后不再有任何启动期写入。引导写入的 **console binding 只有一条**（`kind=platform`，host 取平台 issuer 的 host、**含端口**，client/audience 为 `platform_admin_web`），**不写任何 `kind=tenant` 的 binding**——D 租户的 binding 由建租（`draft`）与 primary activate（回填 client/issuer/audience/redirect）产生（见 §5.4、§5.7）。
+>
+> 安装页（login-web 的 `/install`，开发端口 4000）把上述入参拆成 3 步（租户 / 管理员 / 内置数据确认），但**只有第 3 步发这一次写请求**——后端没有分步端点，因此不会出现"第一步成功、第二步失败"的半成品库。`BOOTSTRAP_TOKEN` 是**部署期一次性机密**，初始化完成后应从运行环境移除；`/install` 只应在受信网络内可达（部署时建议用 SSH 端口转发打开，见 [run-and-deploy.md](run-and-deploy.md) §2.4）。e2e 通过 `global-setup` 调这两个端点完成引导（令牌 `e2e-bootstrap-token`，管理员口令 `Admin123`，见 `e2e/README.md`）；另有 `pnpm test:fresh` 在**全新库**上用浏览器真走一遍三步向导，并断言完成页回显了写入的 `seed.Report`。
+
+---
+
+## 10. 运行时配置端点（/config.json）
+
+> 由 `pkg/appassembly` 的 `App.MountConfig(engine, basePath)` 注册，路径为 `{basePath}/config.json`；auth / platformadmin / tenantadmin / gateway 四个进程都传 `basePath=""`，因此实际路径恒为 **`GET /config.json`**（内嵌到宿主时随宿主前缀变化，如 `/iam/config.json`）。
+>
+> 这是前端（登录页/两个管理台，以及独立 origin 的业务应用）启动时拉取的运行期配置来源（issuer / clientId / 各种 base），**只含公开配置、不含任何密钥**，因此放行 CORS：回显请求 `Origin` 并下发 `Vary: Origin`。
+
+| 字段 | 类型 | 含义与取值 |
+|---|---|---|
+| `issuer` | string | OP 地址（如 `http://localhost:8100/oidc`），解析顺序见下 |
+| `apiBase` | string | 业务 API 基址 = `{basePath}/v1` |
+| `oidcBase` | string | 协议端点基址 = `{basePath}/oidc` |
+| `installBase` | string | 初始化引导基址 = `{basePath}/install` |
+| `loginPath` | string | 前端登录页路径 = `{basePath}/login` |
+| `callbackPath` | string | 授权回调路径，固定 `/auth/callback`（不带 basePath，由前端拼 `window.location.origin`） |
+| `clientId` | string | 本控制台 SPA 的 OIDC `client_id`，解析顺序见下 |
+| `enabledDomains` | string[] | 本实例实际挂载的业务域集合；缺省/全量时前端视为全部域可用，据此裁剪菜单与路由入口 |
+| `consoles` | object | 两个内置控制台的浏览器入口 `{platformAdminWeb, tenantAdminWeb}`，取自 `oidc.consoles.*.initiateLoginURI`（未配置时按回调 URL 的 origin 兜底）。登录页在缺 `authRequestID` 时据此**自动整页跳转**到控制台入口 |
+
+**issuer 解析顺序**：`oidc.issuer`（配置绝对值，多源部署时即 OP 公网地址）→ 装配配置的 issuer（`appassembly.Config.Issuer`）→ 按请求派生 `{scheme}://{host}{basePath}/oidc`。派生时 scheme 由 `Request.TLS` 或 `X-Forwarded-Proto` 判定，host 用请求 `Host` 头（**带端口**）。
+
+**clientId 解析顺序**：取请求来源 origin（`Origin` 优先、其次 `Referer`，解析出 `scheme://host`）→ 命中 `oidc.consoles.tenantAdminWeb.redirectURIs` 的 origin 返回 `tenant_admin_web` → 再命中 `oidc.consoles.platformAdminWeb.redirectURIs` 返回 `platform_admin_web` → 都不命中（含无配置、无 Origin/Referer、非法 URL）回退 `platform_admin_web`。只比 `scheme://host`、忽略 path，因此同一 host 上两个控制台时优先租户控制台。
+
+**按 Host 的差异**：`oidc.enableHostBinding=true` 且本请求 Host 命中启用中的 console binding 时，`issuer` 与 `clientId` **以 binding 为准**（覆盖上面的静态/派生结果）——于是平台 Host 与 D 租户 Host 各自拿到自己的 issuer 与 `client_id`（D 为 `tenant_console`）。开关关闭或未命中 binding 时按上述静态与派生顺序取值，见 §2.3。
+
+> `/config.json` 的响应是**裸 JSON**（不是 `{code,requestID,msg,data}` 信封），前端按字段直接消费；它是公开端点，不需要鉴权，也不受控制台应用准入门禁影响。
+>
+> **`consoles` 与 `/install/status` 的 `consoles` 是同一份数据**（都来自 `oidc.consoles.*.initiateLoginURI`）：一份是登录页的「我该去哪儿」，一份是初始化页的「稍后从哪登录」。不要在任一侧重新推导入口。

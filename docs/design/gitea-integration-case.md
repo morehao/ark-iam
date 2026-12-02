@@ -1,8 +1,8 @@
 # Gitea 接入实战：存量第三方应用的 OIDC 接入案例
 
 > 本文是 [application-integration-guide.md](application-integration-guide.md) 的**配套实战案例**。通用步骤以该指南为准，
-> 本文只记录**案例特有的判断、实测值与坑**——尤其是「存量第三方应用、代码不可改、自带 role→Gitea admin/restricted 组映射、
-> 只做 RP 发起登出（无反向通道 SLO）」这类形态。
+> 本文给出该形态（存量第三方应用、代码不可改、自带 role→Gitea admin/restricted 组映射、
+> 只做 RP 发起登出（无反向通道 SLO））的**接入约束与已知坑**。
 >
 > 案例对象：**Gitea**（轻量自托管 Git 服务，Go 实现，内置 OAuth2/OIDC 客户端（基于 goth），
 > 自带「组名 → 站点管理员/受限用户」映射）。
@@ -17,14 +17,14 @@
 
 1. [为什么单独成文](#1-为什么单独成文)
 2. [案例约束](#2-案例约束)
-3. [目标与非目标](#3-目标与非目标)
+3. [适用场景与边界](#3-适用场景与边界)
 4. [端到端方案](#4-端到端方案)
 5. [接入步骤](#5-接入步骤)
 6. [必须知道的坑](#6-必须知道的坑)
 7. [登出与 SLO 边界](#7-登出与-slo-边界)
-8. [验收结果](#8-验收结果)
+8. [接入检查结果](#8-接入检查结果)
 9. [复用清单](#9-复用清单)
-10. [开放问题](#10-开放问题)
+10. [接入决策与取舍](#10-接入决策与取舍)
 
 ---
 
@@ -52,10 +52,10 @@ Gitea 是第三类——**存量第三方应用**，特征与 RustFS 同源但�
 |---|---|---|
 | C1 | **组名 = IAM 角色编码**，Gitea 按 `group_claim_name`（默认 `groups`）取出，逐项与 `admin_group` / `restricted_group` **精确字符串匹配**（无前缀、无映射表） | `gitea admin auth add-oauth --group-claim-name groups --admin-group gitea_admin --restricted-group gitea_restricted`；Gitea 侧 OIDC claims→组处理 |
 | C2 | **映射语义是 fail-safe**：未命中 `admin_group` 即非管理员、未命中 `restricted_group` 即普通用户；**不会因"认不出的组"拒绝登录** | 与 RustFS 的 fail-closed 相反，见 §2 末对照 |
-| C3 | **SSO 身份名 = `preferred_username`**（IAM 侧 = `admin`）；但 `[oauth2_client] ENABLE_AUTO_REGISTRATION` 全局项**不足以让 per-login-source 自动建号**——首登会落 `/user/link_account` 关联/注册页，需完成一次注册 | compose `GITEA__oauth2_client__*`；实测见 §6.4、§6.5 |
+| C3 | **SSO 身份名 = `preferred_username`**（IAM 侧 = `admin`）；但 `[oauth2_client] ENABLE_AUTO_REGISTRATION` 全局项**不足以让 per-login-source 自动建号**——首登会落 `/user/link_account` 关联/注册页，需完成一次注册 | compose `GITEA__oauth2_client__*`；见 §6.4、§6.5 |
 | C4 | **只做 RP 发起登出**：登出发 `end_session?client_id=…&post_logout_redirect_uri=<AppURL>/`，**无反向通道登出接收端** | Gitea `buildOIDCEndSessionURL`；无 `backchannel-logout` 端点 |
 | C5 | **goth 客户端不支持 PKCE** | 故 IAM 侧客户端 `requirePKCE=disable`（否则 Gitea 发起授权时不带 challenge，被拒） |
-| C6 | **网络可达性依赖部署形态**：Gitea 容器需能访问 IAM gateway 的 discovery（`init.sh` 容器内执行 `--auto-discover-url`） | 详见 §6.1。实测环境为 **OrbStack**（非 Docker Desktop），其 `--network host` **真正共享宿主 loopback**，容器内 `localhost:8100` 直达宿主 gateway（见 §6.1） |
+| C6 | **网络可达性依赖部署形态**：Gitea 容器需能访问 IAM gateway 的 discovery（`init.sh` 容器内执行 `--auto-discover-url`） | 详见 §6.1。能否成立由 Docker 运行时决定：**OrbStack**（非 Docker Desktop）的 `--network host` **真正共享宿主 loopback**，容器内 `localhost:8100` 直达宿主 gateway；Docker Desktop 下不成立（见 §6.1） |
 
 > **C1 + C2 对照**：RustFS 的下游"认策略名、逐条解析、缺一条即整次登录失败"（fail-closed）——
 > 因此 RustFS 的供给顺序是硬要求（策略必须先于角色模板）。Gitea **不吃这套**：认不出的组只会让某人**少一个权限**，
@@ -63,21 +63,21 @@ Gitea 是第三类——**存量第三方应用**，特征与 RustFS 同源但�
 
 ---
 
-## 3. 目标与非目标
+## 3. 适用场景与边界
 
-**目标**
+**适用场景**（本案例覆盖的形态与要达成的目标）
 
 1. Gitea（`http://localhost:3009`）登录页出现「Ark IAM」入口，用 Ark IAM 账号登录（首登完成一次注册后免密）。
 2. Gitea 与其它已接入应用（如 RustFS）共享 SSO 会话：**登录一次即可相互免密**。
 3. IAM 侧角色授权**决定**用户在 Gitea 侧的管理员/受限身份（`gitea_admin` → Gitea 站点管理员，`gitea_restricted` → 受限用户）。
 4. 密钥、编码等契约值集中管理，不在部署文件散落硬编码。
 
-**非目标**
+**边界外**（不在本案例覆盖范围，按对应章节处理）
 
-| 超出范畴 | 原因 |
+| 不在本案例范围 | 原因 |
 |---|---|
-| 反向通道登出（中心登出 → Gitea 立即失效） | 对方无接收端（C4）；见 §7 的三种处置 |
-| 修改 Gitea 源码 | 发行版直接使用（本案例前提） |
+| 反向通道登出（中心登出 → Gitea 立即失效） | 对方无接收端（C4）；处置见 §7.2 的三种方案 |
+| 修改 Gitea 源码 | 使用发行版直接接入是前提；适配全部在配置层完成（`app.ini` / 登录源） |
 | Gitea SSH / 仓库同步等 Git 功能 | 与接入无关；SSH 已禁用 |
 | 本地应急账号体系治理 | 仅用于 IAM 不可用时进后台，不在接入范畴 |
 
@@ -117,7 +117,7 @@ sequenceDiagram
     end
 ```
 
-> **实测（P1）**：本机为 OrbStack，`--network host` 真正共享宿主 loopback，容器内 `localhost:8100` 直达宿主 gateway，issuer 一致性/容器内 token_endpoint 解析在 host 网络下天然成立，**无需端口映射或 host.docker.internal 改造**（详见 §6.1）。上述时序即真实链路。
+> **部署网络前提（C6）**：在 **OrbStack** 下，`--network host` 真正共享宿主 loopback，容器内 `localhost:8100` 直达宿主 gateway，issuer 一致性/容器内 token_endpoint 解析在 host 网络下天然成立，**无需端口映射或 host.docker.internal 改造**（详见 §6.1）。该运行时下上述时序即真实链路；换成 Docker Desktop 需按 §6.1 改造。
 
 ### 4.2 映射关系
 
@@ -147,9 +147,9 @@ flowchart LR
 
 ## 5. 接入步骤
 
-### 5.0 完整操作序列（从平台到 Gitea，本次实测走通的路径）
+### 5.0 完整操作序列（从平台到 Gitea 的标准路径）
 
-先给一张**端到端操作总图**，把「谁在哪一侧、做什么、哪一步是人工、哪一步由系统自动完成」一次讲清；后续 §5.1–§5.6 是每一步的细节。本次接入即按此序列实测跑通。
+先给一张**端到端操作总图**，把「谁在哪一侧、做什么、哪一步是人工、哪一步由系统自动完成」一次讲清；§5.1–§5.6 是每一步的细节。按此序列落地即可完成接入。
 
 ```mermaid
 sequenceDiagram
@@ -193,7 +193,7 @@ sequenceDiagram
 
 **分步对照表**（★ = 必须人工决策；其余为系统幂等自动完成）：
 
-| # | 步骤 | 侧 | 人工/自动 | 产物（本次实测） |
+| # | 步骤 | 侧 | 人工/自动 | 产物（落地结果） |
 |---|---|---|---|---|
 | 1 | 建应用 + 声明 `roleTemplate` | 平台控制台 | ★ 人工一次 | `application.role_template`（契约值定义） |
 | 2 | 建 OAuth 客户端 `gitea_console` | 平台控制台 | ★ 人工 | `application_client`（code/redirect/post_logout/...） |
@@ -275,11 +275,11 @@ curl -X PUT http://localhost:8100/v1/platform/applications/{appID} \
 | `--admin-group` | `gitea_admin` | ↔ 编码 `gitea_admin` |
 | `--restricted-group` | `gitea_restricted` | ↔ 编码 `gitea_restricted` |
 
-> **网络可达性（C6）实测（P1）**：`add-oauth --auto-discover-url` 在容器内执行，容器需连到 gateway :8100。
-> 实测环境为 **OrbStack**，其 `--network host` **真正共享宿主 loopback**——容器内 `localhost:8100` 直达宿主 gateway，
-> 实测 discovery `200`、token_endpoint 可达（`400`）、jwks `200`，未监听端口 `9999` 返回 `000`（证明是真 loopback 而非误连）。
-> **故保留 `network_mode: host` 即可，无需端口映射或 host.docker.internal 改造**。备选 Docker Desktop 方案（`ports` +
-> `extra_hosts: localhost:host-gateway`）未采用。⚠ 若部署到 **Docker Desktop**（而非 OrbStack），host 网络不等于宿主 loopback，
+> **网络可达性（C6）**：`add-oauth --auto-discover-url` 在容器内执行，容器需连到 gateway :8100。
+> 在 **OrbStack** 下 `--network host` **真正共享宿主 loopback**——容器内 `localhost:8100` 直达宿主 gateway：
+> discovery `200`、token_endpoint 可达（`400`）、jwks `200`，未监听端口 `9999` 返回 `000`（这是"真 loopback 而非误连"的判据）。
+> **故 OrbStack 下保留 `network_mode: host` 即可，无需端口映射或 host.docker.internal 改造**。备选 Docker Desktop 方案（`ports` +
+> `extra_hosts: localhost:host-gateway`）本案例不采用。⚠ 若部署到 **Docker Desktop**（而非 OrbStack），host 网络不等于宿主 loopback，
 > 此假设不成立，需按 §6.1 的备选方案改造。
 
 ### 5.5 开通租户并授权成员
@@ -298,9 +298,9 @@ curl -X PUT http://localhost:8100/v1/platform/applications/{appID} \
 > - **业务角色（`gitea_admin` 等）→ 具体成员**：**必须人工授权**（本节第 2 步）。
 > 只有业务角色需要人决定"谁拥有"；前两者是"内置管理员"场景的自动绑定。
 
-### 5.6 验收
+### 5.6 接入检查结果
 
-见[第 8 节](#8-验收结果)。
+见[第 8 节](#8-接入检查结果)。
 
 ---
 
@@ -308,18 +308,18 @@ curl -X PUT http://localhost:8100/v1/platform/applications/{appID} \
 
 ### 6.1 `network_mode: host` 能否触达宿主 loopback，取决于 Docker 运行时（**环境相关，最高优先**）
 
-README / compose 断言「容器以 `network_mode: host` 运行……容器内 `localhost:8100` 即宿主机 gateway，
-issuer 统一 `http://localhost:8100/oidc`，与 rustfs 一致」。**这个断言是否成立，完全取决于本机 Docker 运行时**：
+compose 默认按「容器以 `network_mode: host` 运行……容器内 `localhost:8100` 即宿主机 gateway，
+issuer 统一 `http://localhost:8100/oidc`，与 rustfs 一致」配置。**该假设是否成立，完全取决于宿主机的 Docker 运行时**：
 
 | 运行时 | host 网络下容器内 `localhost` 指向 | 结论 |
 |---|---|---|
-| **OrbStack**（本机实测） | **宿主机 Mac 的 loopback** | 容器内 `localhost:8100` **直达**宿主 gateway ✅ |
+| **OrbStack** | **宿主机 Mac 的 loopback** | 容器内 `localhost:8100` **直达**宿主 gateway ✅ |
 | **Docker Desktop for Mac** | 容器所在 Linux VM 自身的 loopback（**不是** Mac 的 127.0.0.1） | 容器内 `localhost:8100` **连不到**宿主 gateway ❌ |
 
-**P1 实测结论（本机为 OrbStack）**：`--network host` **真正共享宿主 loopback**——容器内直接
+**OrbStack 下的结论**：`--network host` **真正共享宿主 loopback**——容器内直接
 `curl http://localhost:8100/oidc/.well-known/openid-configuration` 返回 `200`、token_endpoint 可达、jwks `200`，
-而未监听的 `9999` 端口返回 `000`（证明是**真 loopback**，不是某个错误代理）。
-**→ 本机保留 `network_mode: host` 即可，不改 compose；issuer 一致性与容器内 token_endpoint 解析天然成立。**
+而未监听的 `9999` 端口返回 `000`（这是**真 loopback** 的判据，可排除误连到某个错误代理）。
+**→ OrbStack 上保留 `network_mode: host` 即可，不改 compose；issuer 一致性与容器内 token_endpoint 解析天然成立。**
 
 **若部署到 Docker Desktop for Mac**（host 网络≠宿主 loopback），则需改造：
 - 去掉 `network_mode: host`，改 `ports: ["3009:3009"]`；
@@ -327,8 +327,8 @@ issuer 统一 `http://localhost:8100/oidc`，与 rustfs 一致」。**这个断�
   并配 `extra_hosts: localhost:host-gateway`（或等价方式）处理容器内对 `localhost` 的解析；
 - ⚠ 最难点：discovery 文档返回的 `issuer` 仍是 `http://localhost:8100/oidc`，须保证浏览器登录与容器回调用同一个 issuer 字符串（OIDC issuer 校验严格）。
 
-> 与 RustFS 案例的差异值得强调：RustFS 案例的「容器内 localhost = 宿主机」是在**其 OrbStack 环境已验证成立**的前提；
-> 换到 Docker Desktop 就不成立。**结论：本文的 host 网络配置适用于 OrbStack；换运行时必须重测，不能只凭"和 rustfs 一样"照搬。**
+> 与 RustFS 案例的差异值得强调：RustFS 案例的「容器内 localhost = 宿主机」同样只在 OrbStack 下成立；
+> 换到 Docker Desktop 就不成立。**结论：本文的 host 网络配置适用于 OrbStack；换运行时必须在目标运行时重新确认，不能只凭"和 rustfs 一样"照搬。**
 
 ### 6.2 登出回调地址必须带末尾斜杠（精确匹配）
 
@@ -344,8 +344,8 @@ Gitea 登出发 `end_session?client_id=…&post_logout_redirect_uri=<AppURL>/`�
 它**不会跳回应用**，用户停在 JSON 上。通用形态见 guide §8.1（其正是以 Gitea 为反例记录）；
 本案例补充：**取值来源要去 Gitea 源码/真实请求确认 `<AppURL>/` 的精确形态，不要凭直觉填根路径。**
 
-**P3 实测**：`postLogoutRedirectURIs=["http://localhost:3009/"]` 配置下，Gitea 退出登录 → `/oidc/end_session`
-→ **302 回 Gitea**，**不报** `invalid_request`（精确匹配命中）。
+**命中与不命中的分界**：`postLogoutRedirectURIs=["http://localhost:3009/"]` 配置下，Gitea 退出登录 → `/oidc/end_session`
+→ **302 回 Gitea**，**不报** `invalid_request`（精确匹配命中）；漏末尾斜杠即落到上面的报错。
 
 ### 6.3 本地应急账号不能叫 `admin`
 
@@ -353,24 +353,24 @@ IAM 的 `preferred_username` 就是 `admin`；Gitea `USERNAME=preferred_username
 若本地应急账号也叫 `admin`，SSO 首次登录会因与既有本地账号同名而落到「关联账号」页，而不是进入。
 故本地账号命名为 `gitea_admin`（compose/init.sh 默认）。
 
-### 6.4 JIT「自动建号」实际不生效——首登会落关联/注册页（**实测修正 README**）
+### 6.4 JIT「自动建号」不生效——首登会落关联/注册页（**已知行为，与"即时建号"的说法相悖**）
 
-README 原文称「首次点击『Ark IAM』按 `preferred_username` **即时建号（JIT）**，此后每次登录都命中该账号」。
-**P3 实测与此不符**：
+常见描述是「首次点击『Ark IAM』按 `preferred_username` **即时建号（JIT）**，此后每次登录都命中该账号」。
+**实际行为与此不符**：
 
 - 首次 SSO 登录**并未自动建号**，而是落到 `/user/link_account`「关联/注册账号」页，需**手动点『注册帐号』→『完成帐号』**走一次注册；
 - 根因：compose 里的 `GITEA__oauth2_client__ENABLE_AUTO_REGISTRATION=true` 是 **`[oauth2_client]` 全局项**，
   **不足以让 per-login-source（OAuth2 登录源）自动建号**——登录源本身需具备"自动注册"能力，全局开关不覆盖到该层。
-- 完成一次注册后，后续登录即可直进（不再落此页）。
+- 完成一次注册后，此后登录即可直进（不再落此页）。
 
-**文档口径修正**：首登描述应改为「首次 SSO 会落关联/注册页，需完成一次注册；之后免密直进」，**不要写"即时建号"**。
+**表述口径**：首登应描述为「首次 SSO 会落关联/注册页，需完成一次注册；之后免密直进」，**不要写"即时建号"**。
 
 ### 6.5 ⚠ external_id（sub）不一致会反复回关联页（**本案最大坑**）
 
 **现象**：某个 Gitea 账号的 `external_id`（= IAM 的 `sub`）与 IAM 当前签发的 `sub` 不一致时，
 **每次 SSO 登录都回 `/user/link_account`，无法直登**——即 6.4 注册时用的是一个 sub，后来 IAM 侧 sub 变了（旧账号残留 / person 重建等），此后就永远对不上。
 
-**P3 实测**：首次注册建出的账号 `external_id=person:01a0b461-...`（旧 sub），而 IAM 当前
+**典型表现**：首次注册建出的账号 `external_id=person:01a0b461-...`（旧 sub），而 IAM 当前
 `sub=person:01a1d76c-438e-7501-b209-77817b110fe5` → 不匹配 → 每次登录回关联页。
 
 **修复步骤（Gitea 侧删号重登，让 JIT 用正确 sub 重建）**：
@@ -392,15 +392,15 @@ docker exec -u git gitea gitea admin user delete --id <n> --purge
 
 ### 7.1 方向不对称（与 RustFS 同型）
 
-| 方向 | 机制 | 支持 | 实测结果 |
+| 方向 | 机制 | 支持 | 行为结论 |
 |---|---|---|---|
-| Gitea → 中心 | RP-Initiated Logout | ✅ | **P3 实测**：Gitea 退出 → `/oidc/end_session`（`post_logout_redirect_uri=http://localhost:3009/` 精确命中）→ 302 回 Gitea，中心会话被清除 |
+| Gitea → 中心 | RP-Initiated Logout | ✅ | Gitea 退出 → `/oidc/end_session`（`post_logout_redirect_uri=http://localhost:3009/` 精确命中）→ 302 回 Gitea，中心会话被清除 |
 | 中心 → Gitea | Back-Channel Logout | ❌ | Gitea 无接收端（C4）。**在别的应用登出，Gitea 会话不受影响**，最长存活到 Gitea 自身会话过期 |
 
 即：**"一起登录"完全成立；"一起登出"只成立一半**，且不成立的一半是框架性的。
 
 > 同 RustFS：本系统作为 OP **具备**反向通道能力（`application_client.back_channel_logout_uri` +
-> `apps/auth/internal/core/oidcop/logout_worker.go` 实际 POST），缺的始终是**对方那一侧的接收端**（guide §8.2 给了实现写法）。
+> `apps/auth/core/oidcop/logout_worker.go` 实际 POST），缺的始终是**对方那一侧的接收端**（guide §8.2 给了实现写法）。
 
 ### 7.2 三种处置与取舍
 
@@ -411,28 +411,28 @@ docker exec -u git gitea gitea admin user delete --id <n> --purge
 | **C. 对方实现接收端** | 标准 SLO，粒度到会话 | 要改 Gitea 代码，与"存量第三方"前提冲突 | Gitea 成为自有应用时 |
 
 > 与 RustFS 案例不同：RustFS 方案 B 有明确的 `revoke-tokens` 端点契约；Gitea 侧没有等价的"按 iss+sub 派生虚拟身份批量吊销 token"的现成契约，
-> 方案 B 需另行调研 Gitea API 能力。**本次决策：A（接受窗口），不实现 B。** 当前无合规硬要求，且 Gitea 无现成吊销契约。
+> 要走方案 B 必须先确认 Gitea API 具备等价能力。**本案例的取舍：选 A（接受窗口），不实现 B。** 当前无合规硬要求，且 Gitea 无现成吊销契约。
 
 ---
 
-## 8. 验收结果
+## 8. 接入检查结果
 
-均为本地实测（issuer `http://localhost:8100/oidc`，Gitea `http://localhost:3009`，运行时 OrbStack）：
+检查口径：issuer `http://localhost:8100/oidc`，Gitea `http://localhost:3009`，容器运行时 OrbStack。下表是**关键配置事实与结论**，接入后可按项对照：
 
-| # | 验收项 | 结果 |
+| # | 检查项 | 配置事实与结论 |
 |---|---|---|
-| 1 | discovery 可达（容器内 `localhost:8100`） | ✅ `200`；token_endpoint 可达（`400`）、jwks `200`、未监听 9999=`000`（真 loopback，见 §6.1） |
-| 2 | Gitea 已创建 Ark IAM 登录源 | `gitea admin auth list` → `ark-iam`（OAuth2，true） |
-| 3 | 授权码登录走通 | ✅ SSO 登录成功；**首登落 `/user/link_account` 需完成一次注册**（非即时 JIT，见 §6.4） |
-| 4 | `groups` 按应用裁剪 | `groups` 含 `gitea_admin`（授权 admin 成员），`aud = ["gitea_console"]` |
-| 5 | `gitea_admin` → Gitea 站点管理员 | ✅ 登录为 Gitea 用户 `admin`，`is_admin=1`，`external_id=person:01a1d76c-438e-7501-b209-77817b110fe5`（= IAM admin person id） |
-| 6 | 与其它应用共享 SSO | ✅ host 网络下与其它接入应用共用 `iam_sso_session`，登录一次相互免密 |
-| 7 | 登出不报 invalid_request、302 回 Gitea | ✅ `post_logout_redirect_uri=http://localhost:3009/` 精确命中，302 回 Gitea，中心会话清除 |
-| 8 | 密钥未入库 | 真实 `client_secret` 仅在部署方 `.env`（gitignore）；库中仅哈希；最终 secret 已经 `update-oauth` 与 `.env` 对齐 |
-| 9 | 未改任何一方源码 | ✅ Gitea 与 IAM 均为发行版 / 未改代码 |
+| 1 | discovery 可达（容器内 `localhost:8100`） | `200`；token_endpoint 可达（`400`）、jwks `200`、未监听 9999=`000`（真 loopback 判据，见 §6.1） |
+| 2 | Ark IAM 登录源存在 | `gitea admin auth list` → `ark-iam`（OAuth2，true） |
+| 3 | 授权码登录 | SSO 登录成功；**首登落 `/user/link_account` 需完成一次注册**（非即时 JIT，见 §6.4） |
+| 4 | `groups` 按应用裁剪 | `groups` 含 `gitea_admin`（已授权 admin 的成员），`aud = ["gitea_console"]` |
+| 5 | `gitea_admin` → Gitea 站点管理员 | Gitea 用户 `admin`，`is_admin=1`，`external_id=person:01a1d76c-438e-7501-b209-77817b110fe5`（= IAM admin person id，即 ID token 的 `sub`） |
+| 6 | 与其它应用共享 SSO | host 网络下与其它接入应用共用 `iam_sso_session`，登录一次相互免密 |
+| 7 | 登出不报 `invalid_request`、302 回 Gitea | `post_logout_redirect_uri=http://localhost:3009/` 精确命中，302 回 Gitea，中心会话清除 |
+| 8 | 密钥未入库 | 真实 `client_secret` 仅在部署方 `.env`（gitignore）；库中仅哈希；`update-oauth` 与 `.env` 对齐 |
+| 9 | 接入前提：双方均未改代码 | Gitea 用发行版镜像，IAM 未改代码 |
 
-> 补充实测事实：容器 Up，`:3009=200`，`/api/v1/version=28.3.0`。
-> ⚠ 易踩坑（已记 §6.4 / §6.5）：JIT 非即时建号（首登需完成注册）；`external_id(sub)` 不一致会反复回关联页，需删号重登。
+> 补充事实：容器 Up，`:3009=200`，`/api/v1/version=28.3.0`。
+> ⚠ 易踩坑（详见 §6.4 / §6.5）：JIT 非即时建号（首登需完成注册）；`external_id(sub)` 不一致会反复回关联页，需删号重登。
 
 ---
 
@@ -451,20 +451,20 @@ docker exec -u git gitea gitea admin user delete --id <n> --purge
 ④ 确认对方登出的两个方向各自支持到哪一步，再决定 §7.2 选 A/B/C；不要假设"接了 OIDC 就有 SLO"
 ⑤ 从对方源码/真实请求取回收/登出回跳的精确值（尤其末尾斜杠），两端都是精确匹配
 ⑥ 最难、最容易翻车的是【部署网络可达性】：
-   容器要拉到宿主机 gateway 的 discovery 时，macOS Docker Desktop 下 host 网络 ≠ 宿主 loopback，必须实测
-⑦ 按 §5 顺序落地（5.2 声明模板 → 5.3 建客户端 → 5.4 建登录源 → 5.5 授权），用 §8 表验收
+   容器要拉到宿主机 gateway 的 discovery 时，macOS Docker Desktop 下 host 网络 ≠ 宿主 loopback，必须在目标运行时逐个确认
+⑦ 按 §5 顺序落地（5.2 声明模板 → 5.3 建客户端 → 5.4 建登录源 → 5.5 授权），用 §8 表逐项核对
 ```
 
 ---
 
-## 10. 开放问题
+## 10. 接入决策与取舍
 
-| # | 问题 | 默认倾向 |
+| # | 议题 | 结论 |
 |---|---|---|
-| Q1 | host 网络在不同运行时（OrbStack vs Docker Desktop）的差异如何处理？ | 本机 OrbStack 下 `--network host` 共享宿主 loopback，无需改造；部署到 Docker Desktop 需 `ports` + `extra_hosts: localhost:host-gateway` 并保证 issuer 一致（§6.1） |
-| Q2 | 是否为 Gitea 补反向通道登出（§7.2 方案 B）？ | **暂不实现**。当前无合规硬要求；Gitea 无等价 rustfs revoke-tokens 现成契约 |
-| Q3 | 生产环境 issuer / 回跳地址取值？ | 换正式域名 + HTTPS；`localhost` 仅适用于开发环境（SSO 依赖同主机 Cookie 域） |
-| Q4 | 多应用共用一个 Gitea 实例时的组名冲突？ | 组名 = 编码且 groups 按应用裁剪，天然隔离；若未来跨实例共用需在编码内嵌应用维度 |
+| D1 | host 网络下容器能否触达宿主 loopback | 由 Docker 运行时决定：OrbStack 下 `--network host` 共享宿主 loopback，可直接用；Docker Desktop 下不成立，须改 `ports` + `extra_hosts: localhost:host-gateway` 并保证 issuer 一致（§6.1） |
+| D2 | 是否为 Gitea 补反向通道登出（§7.2 方案 B） | **不做**：当前无合规硬要求，且 Gitea 无等价于 RustFS `revoke-tokens` 的现成契约；要做的前提是对方先具备等价的会话吊销能力与一个触发方 |
+| D3 | 生产环境 issuer / 回跳地址取值 | 必须换正式域名 + HTTPS；`localhost` 仅适用于开发环境（SSO 依赖同主机 Cookie 域） |
+| D4 | 多应用共用一个 Gitea 实例时的组名冲突 | 不冲突：组名 = 编码且 `groups` 按应用裁剪，天然隔离；跨实例共用时需把应用维度内嵌进编码 |
 
 ---
 

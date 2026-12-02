@@ -27,6 +27,16 @@ export interface RuntimeConfig {
   callbackPath: string
   /** 控制台 OIDC client_id。 */
   clientId: string
+  /**
+   * 两个内置控制台的浏览器入口（后端 oidc.consoles.*.initiateLoginURI）。
+   *
+   * 缺 authRequestID 时登录页据此自动跳转——`/login` 只有被授权请求带着 authRequestID
+   * 打开才有意义，直接访问是死路。
+   */
+  consoles?: {
+    platformAdminWeb?: string
+    tenantAdminWeb?: string
+  }
 }
 
 /**
@@ -109,6 +119,7 @@ export async function loadRuntimeConfig(): Promise<RuntimeConfig> {
       loginPath: raw.loginPath || fallback.loginPath,
       callbackPath: raw.callbackPath || fallback.callbackPath,
       clientId: raw.clientId || fallback.clientId,
+      consoles: raw.consoles,
     }
   } catch {
     current = fallback

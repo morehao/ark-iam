@@ -15,11 +15,15 @@ const apiMock = vi.hoisted(() => ({
 }))
 
 vi.mock('../api', () => apiMock)
-vi.mock('../config', () => ({
+const configMock = vi.hoisted(() => ({
   ensureRuntimeConfig: vi.fn(async () => ({})),
+  // 缺 authRequestID 时 LoginPage 依据它决定跳转目标，默认不配（走"显示说明"分支）。
+  getRuntimeConfig: vi.fn((): unknown => null),
   setAppBase: vi.fn(),
   appPath: (p: string) => p,
 }))
+
+vi.mock('../config', () => configMock)
 
 /** 设置当前 URL 的查询串（authRequestID 读取来源）。 */
 function setSearch(search: string) {
@@ -32,6 +36,8 @@ beforeEach(() => {
   })
   apiMock.installRedirectForError.mockReturnValue(null)
   apiMock.getLoginConfig.mockResolvedValue({ allowPersonCreateTenant: false } as OIDCLoginConfigResp)
+  configMock.getRuntimeConfig.mockReset()
+  configMock.getRuntimeConfig.mockReturnValue(null)
 })
 
 afterEach(() => {
@@ -40,12 +46,34 @@ afterEach(() => {
 })
 
 describe('LoginPage', () => {
-  it('① 无 authRequestID 时提示「缺少认证请求 ID，请从应用重新发起登录」', async () => {
+  // ① 无 authRequestID（直接打开 /login）是**死路**，2026-12-02 修正为自动跳控制台入口。
+  // 未下发入口时给一句说明，不再同时弹"缺少 ID"和"请求无效"两条互相矛盾的红框。
+  it('①a 无 authRequestID 且未配置控制台入口 → 单条说明，不出现旧的双红框文案', async () => {
     setSearch('')
     render(<LoginPage />)
     await waitFor(() =>
-      expect(screen.getAllByText(/缺少认证请求 ID，请从应用重新发起登录/).length).toBeGreaterThan(0),
+      expect(screen.getAllByText(/登录需要由应用发起授权请求，请从管理控制台重新进入/).length).toBeGreaterThan(0),
     )
+    expect(screen.queryByText(/认证请求无效/)).toBeNull()
+    expect(screen.queryByText(/缺少认证请求 ID/)).toBeNull()
+  })
+
+  it('①b 无 authRequestID 且下发了控制台入口 → 自动整页跳转到入口', async () => {
+    setSearch('')
+    configMock.getRuntimeConfig.mockReturnValue({
+      consoles: { platformAdminWeb: 'https://iam-platform.example.com' },
+    } as never)
+    const replace = vi.fn()
+    const original = window.location
+    // jsdom 不允许直接改 location；测试用一个可写影子对象只为断言跳转目标。
+    delete (window as unknown as { location?: unknown }).location
+    window.location = { ...original, replace, search: '', pathname: '/' }
+    try {
+      render(<LoginPage />)
+      await waitFor(() => expect(replace).toHaveBeenCalledWith('https://iam-platform.example.com'))
+    } finally {
+      window.location = original
+    }
   })
 
   it('② 登录成功 → 走 onLoggedIn(continueURL)', async () => {
