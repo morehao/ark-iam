@@ -52,6 +52,9 @@ const (
 	DomainIssuerTierMismatchError = 101211 // issuer/tier 不匹配
 	DomainStatusInvalidError    = 101212 // 状态/用途非法
 	DomainRoleInvalidError      = 101213 // 角色非法
+	// C3 不可变历史归属（v3 §5.5）：曾发布 host/issuer 被他人占用 / 归属冻结。
+	DomainHostOwnedByOtherError = 101214 // 该 host/issuer 曾被其他租户发布，拒绝跨租户复用
+	DomainHostFrozenError       = 101215 // 该 host/issuer 归属冻结（历史不明/冲突），拒绝发布
 )
 
 var tenantErrorMsgMap = gerror.CodeMsgMap{
@@ -94,4 +97,6 @@ var tenantErrorMsgMap = gerror.CodeMsgMap{
 	DomainIssuerTierMismatchError:       "issuer 或 tier 不匹配",
 	DomainStatusInvalidError:            "域名状态或用途非法",
 	DomainRoleInvalidError:              "域名角色非法",
+	DomainHostOwnedByOtherError:         "该域名曾被其他租户使用，不可复用",
+	DomainHostFrozenError:               "该域名归属存在冲突或历史不明，已冻结",
 }

@@ -91,7 +91,7 @@ func (t *Tx) Activate(ctx context.Context, domainID string) ([]string, error) {
 		return nil, err
 	}
 
-	switch {
+		switch {
 	case d.DomainRole == model.DomainRolePrimary:
 		if err := assertPrimaryActivate(d); err != nil {
 			return nil, err
@@ -99,6 +99,14 @@ func (t *Tx) Activate(ctx context.Context, domainID string) ([]string, error) {
 		// tenant 必须是 provisioning/active（不能从 suspended 直接激活）。
 		if tenant.Status != model.TenantStatusProvisioning && tenant.Status != model.TenantStatusActive {
 			return nil, ErrTenantStatusInvalid
+		}
+		// C3：首次发布前按历史归属判定 host/issuer 是否允许本租户使用（曾发布给他人→拒绝）。
+		issuer := DeriveIssuer(d.Domain, t.BasePath)
+		if err := t.AssertOwnership(ctx, model.DomainOwnershipScopeHost, d.Domain); err != nil {
+			return nil, err
+		}
+		if err := t.AssertOwnership(ctx, model.DomainOwnershipScopeIssuer, issuer); err != nil {
+			return nil, err
 		}
 		// 无其他 active primary（DB 部分唯一索引也兜底）。
 		actives, err := t.domainDao().WithTx(t.DB).GetListByCond(t.scope(ctx), &dao.DomainCond{TenantID: t.TenantID, DomainRole: model.DomainRolePrimary, Status: model.DomainStatusActive})
@@ -117,8 +125,11 @@ func (t *Tx) Activate(ctx context.Context, domainID string) ([]string, error) {
 			return nil, ErrConflict
 		}
 		// tenant active + issuer=派生自本域 host。
-		issuer := DeriveIssuer(d.Domain, t.BasePath)
 		if err := t.updateTenantIssuer(ctx, issuer, model.TenantStatusActive); err != nil {
+			return nil, err
+		}
+		// C3：同事务写不可变归属（host + issuer → 本租户），与「变可路由」原子。
+		if err := t.recordPublishOwnership(ctx, d.Domain, issuer, time.Now()); err != nil {
 			return nil, err
 		}
 		return []string{d.Domain}, nil

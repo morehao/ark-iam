@@ -78,6 +78,10 @@ func mapDomainErr(err error, fallback int) error {
 		return code.GetError(code.DomainReservedError)
 	case err == tenantdomain.ErrReleaseNotDue:
 		return code.GetError(code.DomainStatusInvalidError)
+	case err == tenantdomain.ErrHostOwnedByOther:
+		return code.GetError(code.DomainHostOwnedByOtherError)
+	case err == tenantdomain.ErrHostFrozen:
+		return code.GetError(code.DomainHostFrozenError)
 	default:
 		return code.GetError(fallback)
 	}
@@ -194,6 +198,20 @@ func (svc *domainSvc) Create(ctx context.Context, req *dtodomain.DomainCreateReq
 	method := req.VerificationMethod
 	if method == "" {
 		method = model.DomainVerificationManual
+	}
+	// C3：建域即占用 host，按历史归属判定——曾发布给其他租户的 host 拒绝重登记（跨租户复用）。
+	// 归属冻结（历史不明/冲突）同样 fail-closed；从未发布则允许首次登记。
+	verdict, _, oerr := dao.NewDomainOwnershipDao(dao.WithDBGetter(svc.db)).
+		AssertOwnedBy(ctx, model.DomainOwnershipScopeHost, domain, tenantID)
+	if oerr != nil {
+		glog.Errorf(ctx, "[svcdomain.Create] ownership check fail, domain:%s, err:%v", domain, oerr)
+		return nil, code.GetError(code.DomainCreateError)
+	}
+	switch verdict {
+	case dao.OwnershipRejectedOtherTenant:
+		return nil, code.GetError(code.DomainHostOwnedByOtherError)
+	case dao.OwnershipRejectedFrozen:
+		return nil, code.GetError(code.DomainHostFrozenError)
 	}
 	entity := &model.DomainEntity{
 		TenantID:           tenantID,
