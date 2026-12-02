@@ -12,6 +12,7 @@ import (
 	"github.com/morehao/ark-iam/apps/auth/dto/dtooidc"
 	pkgconfig "github.com/morehao/ark-iam/pkg/config"
 	"github.com/morehao/ark-iam/pkg/model"
+	"github.com/morehao/ark-iam/pkg/oidcctx"
 	"github.com/morehao/ark-iam/pkg/object/objauth"
 	"github.com/morehao/ark-iam/pkg/testsetup"
 	"github.com/morehao/golib/dbaccess/gormdao"
@@ -103,5 +104,37 @@ func TestFullOIDCCodeFlow(t *testing.T) {
 	}
 	if foundReq.GetSubject() != "person:88" {
 		t.Fatalf("expected subject person:88, got %q", foundReq.GetSubject())
+	}
+}
+
+// TestBuildAuthCallbackURLUsesRequestIssuer 覆盖多 issuer 回归：continueURL 必须落在
+// 请求 Host 的 issuer（oidcctx 值），而不是进程静态 issuer。否则 D 域登录完成后回调在中央域
+// 执行，按 (issuer, code) 反查 D 的 client 报 client not found（运行态实测 bug）。
+func TestBuildAuthCallbackURLUsesRequestIssuer(t *testing.T) {
+	testsetup.Initialize(testsetup.AppNameAuth)
+	defer testsetup.Done(testsetup.AppNameAuth)
+
+	staticIssuer := "https://iam.example.com/oidc"
+	appconfig.Conf = &pkgconfig.Config{
+		JWT:  pkgconfig.JWT{SignKey: "test-sign-key"},
+		OIDC: pkgconfig.OIDC{Issuer: staticIssuer, AllowInsecure: true},
+	}
+	provider, err := SetupOIDCProvider()
+	if err != nil {
+		t.Fatalf("SetupOIDCProvider failed: %v", err)
+	}
+
+	// 请求上下文携带 D 域 issuer（模拟 Host 中间件写入 oidcctx）。
+	dIssuer := "https://tenant-a.example.com/oidc"
+	ctxD := oidcctx.WithIssuer(context.Background(), dIssuer)
+	got := provider.BuildAuthCallbackURL(ctxD, "ar-x")
+	if !strings.HasPrefix(got, dIssuer+"/authorize/callback") {
+		t.Fatalf("continueURL 应落在请求 issuer，got %q", got)
+	}
+
+	// 无 oidcctx（平台中央/未启用 binding）回退静态 issuer。
+	gotStatic := provider.BuildAuthCallbackURL(context.Background(), "ar-y")
+	if !strings.HasPrefix(gotStatic, staticIssuer+"/authorize/callback") {
+		t.Fatalf("无请求 issuer 时应回退静态 issuer，got %q", gotStatic)
 	}
 }
