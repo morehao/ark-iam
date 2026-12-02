@@ -160,6 +160,11 @@ flowchart LR
 
   完成初始化后关闭转发；不要在负载均衡 / 反向代理上长期暴露 `/install/*`。
 - **端点会永久自锁**：初始化成功后再次调用 `/install/initialize` 一律返回 HTTP 409（错误码 `107000`），重启、换副本都不会解除；`GET /install/status`（公开、只读）回 `initialized=true`，可给部署脚本或监控用来确认状态。
+- **完成后的入口是「控制台」，不是 `/login`**：登录页必须由 OIDC 授权请求带着 `authRequestID` 打开，
+  直接访问 `/login` 无法登录。因此①初始化完成页的「下一步」按钮与 `/install/status` 回显的 `consoles`
+  都是**控制台浏览器入口**（`oidc.consoles.*.initiateLoginURI`，打开后 SPA 自动 `signinRedirect`）；
+  ②登录页在缺 `authRequestID` 时会自动整页跳转到该入口，不再展示错误态。
+  入口地址必须在 `oidc.consoles` 里显式配置（见 configuration-reference.md §8.4 的启动期校验）。
 - **未初始化期间业务端点不可用是预期行为**：`pkg/middleware.BootstrapGuard` 会把业务端点拦成 HTTP 409（错误码 `107004`），只放行 `/install` 与 `/oidc` 的健康检查 / 服务发现 / 登出端点。集成方在初始化前探测收到 409，属正常引导态，不是服务故障。
 
 ### 2.5 存量库升级

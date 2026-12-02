@@ -13,7 +13,8 @@
 1. [P0 前端组件发布为 npm 包（**已完成**）](#1-p0-前端组件发布为-npm-包已完成---2026-11-06)
 2. [P2 管理台前端的内嵌/挂载](#2-p2-管理台前端的内嵌挂载)
 3. [P3 后端相关待办](#3-p3-后端相关待办)
-4. [已完成的记录](#4-已完成的记录)
+4. [生产运维与上线跟进（2026-12-02 上线后）](#4-生产运维与上线跟进2026-12-02-上线后)
+5. [已完成的记录](#5-已完成的记录)
 
 ---
 
@@ -113,7 +114,23 @@ import { createApiClient } from '@ark-iam/api'
 
 ---
 
-## 4. 已完成的记录
+## 4. 生产运维与上线跟进（2026-12-02 上线后）
+
+> 背景：`iam.nohowlab.top` 三 Host 已于 2026-12-02 上线（宿主机 nginx 形态 + compose 自带 PG/Redis +
+> Let's Encrypt 多域名证书）。当天在服务器上直接 `docker compose build` 触发内存耗尽，整机失联约 40 分钟，
+> 因此下列 P0 项优先级最高。每行的「要改的文件 / 验收标准」即执行依据，落地后把结论收敛进 `docs/design/` 并在本节移除。
+
+| # | 项 | 目标 | 要改的文件 | 验收标准 | 优先级 |
+|---|---|---|---|---|---|
+| O1 | **容器内存上限** | 单个容器内存尖峰只 kill 自己，不再拖死宿主（当日事故根因） | `deploy/docker-compose.yml`（gateway `mem_limit 1g` / `memswap_limit 1g` / `pids_limit` / `GOMEMLIMIT=800MiB`）、`deploy/docker-compose.bundled.yml`（postgres 1g、redis 256m 且保持 noeviction） | `docker inspect ark-iam-gateway-1` 显示 Memory/MemorySwap 生效；一周内 `docker events --filter event=oom` 无非预期事件 | **P0** |
+| O2 | **自动备份** | DB + 配置/密钥/证书每日备份、保留 14 天，且**可恢复** | 新增 `deploy/scripts/backup.sh`（随 deploy 目录下发）；服务器 crontab 03:20 | 手动执行一次后 `pg_restore --list` 能读出备份内容；`/opt/ark-iam/backup` 按 14 天滚动；每月一次恢复演练 | **P0** |
+| O3 | **应用日志轮转** | 文件日志按大小/份数/天数收敛，避免慢性吃盘 | `deploy/config/config.yaml.example` 三个 file writer 补 `max_size:100` / `max_backups:5` / `max_age:30` / `compress:true`，并同步服务器 `config/config.yaml` | 重建后 `ls /opt/ark-iam/logs` 命名符合预期；连续运行后旧文件不超过 5 份且已压缩 | P1 |
+| O4 | **compose 形态正式化** | 现在「复用宿主机 nginx」靠"只 `up -d gateway` + 附录说明"实现，容易误操作（`up -d` 会抢 80/443） | 拆 `docker-compose.yml`（应用层，不含 nginx）/ `docker-compose.nginx.yml`（自带 nginx）/ `docker-compose.bundled.yml`（数据层），`.env` 的 `COMPOSE_FILE` 组合选形态；同步 `deploy/README.md` §0/§6 | 形态 B 机器上 `docker compose up -d` 不会启动 nginx；`docker compose config --services` 输出与文档一致 | P1 |
+| O5 | **证书续期演练** | acme.sh 的 cron 与 `--reloadcmd "systemctl reload nginx"` 只在真实续期时才跑，未验证过 | 无需改代码；在服务器执行 `~/.acme.sh/acme.sh --renew -d nohowlab.top --force` 后检查 `ls -l /opt/ark-iam/certs/` 与 nginx 是否 reload 成功 | 证书文件时间戳更新 + `systemctl status nginx` 正常 + 浏览器证书有效期变化 | P2 |
+| O6 | **腾讯云侧告警与快照** | 事件发现速度与整盘级兜底 | 腾讯云控制台：自动快照策略（每天/留 7 天）+ 云监控告警（CPU、**内存**、磁盘使用率） | 控制台可见策略已绑定实例；手动触发一次告警验证通知可达 | P2 |
+| O7 | **业务开关决策** | 三项能力默认关闭，需业务侧决定是否启用 | `notify`（邮件/短信通道，需 SMTP/短信参数）、`oidc.enforceAppAccess`（应用准入门禁，需先铺数据）、`oidc.enableHostBinding`（租户自定义域名，需 binding enable 流程） | 每项启用后按 `docs/design/configuration-reference.md` §8.5/§10 与 `run-and-deploy.md` §2.5 完成对应验证 | P2 |
+
+## 5. 已完成的记录
 
 | 项 | 结论 | 落点 |
 |---|---|---|

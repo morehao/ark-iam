@@ -27,6 +27,30 @@
 gateway:8100 ──> PostgreSQL / Redis     （已有实例，或 compose 自带容器）
 ```
 
+**反代有两种落地形态，先确认 80/443 归谁**：
+
+| 形态 | nginx 位置 | 配置来源 | 适用 |
+|---|---|---|---|
+| **A. compose 自带 nginx** | compose 的 `nginx` 服务 | `nginx/iam.conf`（容器内路径 `/srv/*`） | 专用服务器，80/443 空闲 |
+| **B. 复用宿主机 nginx** | 宿主机的 `/etc/nginx` | `nginx/iam-host.conf`（root 指 `/opt/ark-iam/web/*`） | 80/443 已被别的站点占用（**本机现状**） |
+
+形态 B 的安装、证书与启动差异见 [tencent-cloud.md](tencent-cloud.md) 附 A1–A3。
+
+### 部署事实表（本机上线后的固定事实）
+
+| 项 | 位置 / 值 |
+|---|---|
+| 源码（镜像构建上下文） | `/opt/ark-iam/src`（宿主 nginx 形态下不参与运行） |
+| compose 与 nginx 配置 | `/opt/ark-iam/deploy`；宿主机站点 `/etc/nginx/sites-available/iam.conf` + snippets `iam-proxy.inc` |
+| 运行配置 | `/opt/ark-iam/config/config.yaml`（0600） |
+| 签名私钥 | `/opt/ark-iam/secrets/oidc-key.pem`（0600，挂到容器 `/app/secrets/`） |
+| 证书 | `/opt/ark-iam/certs/{fullchain.pem,privkey.pem}`（acme.sh 签发 + 自动续期） |
+| 前端静态 | `/opt/ark-iam/web/{login,console,tenant}` |
+| 应用日志 | 容器 `/var/log/ark-iam` → 宿主机 `/opt/ark-iam/logs`（**未配轮转**，见 TODO） |
+| 备份目录 | `/opt/ark-iam/backup`（**cron 未配**，见 TODO） |
+| 容器 | `ark-iam-gateway-1`(:8100，仅 127.0.0.1)、`ark-iam-postgres-1`、`ark-iam-redis-1` |
+| 对外端口 | 仅 80/443（宿主 nginx） |
+
 **为什么控制台必须独立 Host**：`/config.json` 按请求来源（`Referer`/`Origin`）的 `scheme://host`
 决定下发哪个 OIDC `client_id`（`pkg/appassembly/config_endpoint.go` 的 `resolveConsoleClientID`）。
 两个控制台挤在同一 Host 的不同路径下时，两者都会拿到 `platform_admin_web`，租户控制台登录必败。
@@ -53,7 +77,9 @@ gateway:8100 ──> PostgreSQL / Redis     （已有实例，或 compose 自带
    ```
    （证书是泛域名也仍需要记录名解析；`www` 可选，`iam.conf` 里 `www` 与裸域都 301 到 `iam`）
 2. **安全组 / 防火墙**：放行 `22`、`80`、`443`；**不要**放行 5432 / 6379 / 8100。
-3. **证书**：`fullchain.pem`（含中间证书）与 `privkey.pem` 放到 `/opt/ark-iam/certs/`，文件名固定。
+3. **证书**：两条路都能用，`fullchain.pem`（含中间证书）与 `privkey.pem` 放到 `/opt/ark-iam/certs/`，文件名固定。
+   - **多域名证书（HTTP-01，本机采用）**：acme.sh 一张证书覆盖 5 个名字，无需 DNS API Token，见 tencent-cloud.md 附 A2；
+   - **腾讯云签发的泛域名证书（DNS-01）**：从控制台下载 Nginx 格式后上传，见下一条。
    ⚠️ `*.nohowlab.top` 只覆盖**一层**子域：`iam.` / `iam-platform.` / `iam-tenant.` 都在覆盖范围内，
    但**不覆盖裸域** `nohowlab.top`（301 那个 Host 需要它）。证书 SAN 应同时包含
    `nohowlab.top` 与 `*.nohowlab.top`。
@@ -79,7 +105,7 @@ JSON
 sudo systemctl restart docker
 
 # 目录布局
-sudo mkdir -p /opt/ark-iam/{src,config,secrets,web/login,web/console,web/tenant,certs,logs}
+sudo mkdir -p /opt/ark-iam/{src,config,secrets,web/login,web/console,web/tenant,certs,logs,backup}
 sudo chown -R "$USER":"$USER" /opt/ark-iam
 ```
 
@@ -199,6 +225,11 @@ rsync -az --delete \
 # deploy 目录只需同步一次（之后内容相对稳定）
 rsync -az deploy/ root@<HOST>:/opt/ark-iam/deploy/
 ```
+
+
+> **首选本地构建再传镜像**（服务器不编译）：4 GiB 内存的机器跑全量 Go 编译会把宿主 swap 打满，
+> 连 sshd 一起拖死（2026-12-02 实际发生过）。命令见 [tencent-cloud.md](tencent-cloud.md) 附 B1。
+> 只有在内存 ≥ 8 GiB 的机器上才建议走下面的服务器构建。
 
 服务器上构建（首次会拉 Go 工具链镜像，几分钟）：
 

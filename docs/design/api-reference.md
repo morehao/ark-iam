@@ -640,8 +640,8 @@ roles, err := client.Roles(ctx)                          // client.RolesTruncate
 
 | 方法 | 路径 | 鉴权 | 说明 |
 |---|---|---|---|
-| GET | `/install/status` | **公开只读** | 返回 `{initialized, tokenRequired, schemaReady, consoles}`：`initialized` 以库内平台租户行为准（不是进程内缓存）；`tokenRequired` 表示服务端是否配置了引导令牌（环境变量或配置项任一非空即 true）；`schemaReady` 表示 `AutoMigrate` 是否已建出核心表（`seed.SchemaReady`）；`consoles` 回显内置控制台入口。未初始化时 login-web 的 `InstallGuard` 靠它决定是否把登录入口改道到 `/install` |
-| POST | `/install/initialize` | 请求头 `X-Bootstrap-Token` | **全系统唯一的内置数据写入口**：在**单个事务**内写入平台租户、根部门、内置应用与 OAuth 客户端、内置菜单与角色、内置管理员（person + user + 部门关系 + 角色授权）、平台 console binding 以及租户应用开通，并返回 `{report, adminUsername, loginURL, consoles}`；挂 `middleware.BootstrapRateLimit()` 限流 |
+| GET | `/install/status` | **公开只读** | 返回 `{initialized, tokenRequired, schemaReady, consoles}`：`initialized` 以库内平台租户行为准（不是进程内缓存）；`tokenRequired` 表示服务端是否配置了引导令牌（环境变量或配置项任一非空即 true）；`schemaReady` 表示 `AutoMigrate` 是否已建出核心表（`seed.SchemaReady`）；`consoles` 回显两个内置控制台的**浏览器入口**（`initiateLoginURI`，打开即由 SPA 发起授权；**不是** `/login`，后者需 `authRequestID` 才能渲染）。未初始化时 login-web 的 `InstallGuard` 靠它决定是否把登录入口改道到 `/install` |
+| POST | `/install/initialize` | 请求头 `X-Bootstrap-Token` | **全系统唯一的内置数据写入口**：在**单个事务**内写入平台租户、根部门、内置应用与 OAuth 客户端、内置菜单与角色、内置管理员（person + user + 部门关系 + 角色授权）、平台 console binding 以及租户应用开通，并返回 `{report, adminUsername, consoles}`（`consoles` 为两个控制台的**浏览器入口** = `oidc.consoles.*.initiateLoginURI`，完成页据此给「下一步」按钮；`loginURL` 字段已随 2026-12 入口修正删除——它指向 `/login`，单独打开缺 `authRequestID` 是死路）；挂 `middleware.BootstrapRateLimit()` 限流 |
 
 **状态码与错误码**：成功 200；已初始化 409（`107000`，永久自锁，重启/换副本都不解除）；令牌缺失或不匹配 401（`107001`）；服务端未配置引导令牌时端点整体不可用、返回 503（`107002`，**fail-closed**）；初始化失败 500（`107003`）；入参非法 400（`107005`）；口令强度不足 400（`107006`）。
 
@@ -678,6 +678,7 @@ roles, err := client.Roles(ctx)                          // client.RolesTruncate
 | `callbackPath` | string | 授权回调路径，固定 `/auth/callback`（不带 basePath，由前端拼 `window.location.origin`） |
 | `clientId` | string | 本控制台 SPA 的 OIDC `client_id`，解析顺序见下 |
 | `enabledDomains` | string[] | 本实例实际挂载的业务域集合；缺省/全量时前端视为全部域可用，据此裁剪菜单与路由入口 |
+| `consoles` | object | 两个内置控制台的浏览器入口 `{platformAdminWeb, tenantAdminWeb}`，取自 `oidc.consoles.*.initiateLoginURI`（未配置时按回调 URL 的 origin 兜底）。登录页在缺 `authRequestID` 时据此**自动整页跳转**到控制台入口 |
 
 **issuer 解析顺序**：`oidc.issuer`（配置绝对值，多源部署时即 OP 公网地址）→ 装配配置的 issuer（`appassembly.Config.Issuer`）→ 按请求派生 `{scheme}://{host}{basePath}/oidc`。派生时 scheme 由 `Request.TLS` 或 `X-Forwarded-Proto` 判定，host 用请求 `Host` 头（**带端口**）。
 
@@ -686,3 +687,5 @@ roles, err := client.Roles(ctx)                          // client.RolesTruncate
 **按 Host 的差异**：`oidc.enableHostBinding=true` 且本请求 Host 命中启用中的 console binding 时，`issuer` 与 `clientId` **以 binding 为准**（覆盖上面的静态/派生结果）——于是平台 Host 与 D 租户 Host 各自拿到自己的 issuer 与 `client_id`（D 为 `tenant_console`）。开关关闭或未命中 binding 时按上述静态与派生顺序取值，见 §2.3。
 
 > `/config.json` 的响应是**裸 JSON**（不是 `{code,requestID,msg,data}` 信封），前端按字段直接消费；它是公开端点，不需要鉴权，也不受控制台应用准入门禁影响。
+>
+> **`consoles` 与 `/install/status` 的 `consoles` 是同一份数据**（都来自 `oidc.consoles.*.initiateLoginURI`）：一份是登录页的「我该去哪儿」，一份是初始化页的「稍后从哪登录」。不要在任一侧重新推导入口。
