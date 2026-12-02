@@ -178,7 +178,8 @@ oidc:
   # gateway 聚合部署四域共享同一认证 Redis：请求粒度校验 SSO 活性，实现一处登出处处登出
   enableSSOSessionValidation: true
   # 单 issuer 部署（只有平台域 + 内置租户控制台）保持 false；
-  # 要支持「租户绑自定义域名」再按 docs/design/configuration-reference.md §8.5 开启
+  # 要支持「租户绑自定义域名 / 多 issuer」按 docs/design/configuration-reference.md §8.5 开启，
+  # 上线顺序与 D 租户接入见 deploy/tencent-cloud.md §11（先 false 完成初始化，再 true 重启）
   enableHostBinding: false
   # 应用准入门禁：先保持 false 铺数据，确认后再开（见 run-and-deploy.md §2.5）
   enforceAppAccess: false

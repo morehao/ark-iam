@@ -50,7 +50,9 @@ services:
       # 只绑本机：公网流量一律经 nginx。需要打开 /install 时用 SSH 端口转发。
       - "127.0.0.1:8100:8100"
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8100/oidc/healthz >/dev/null 2>&1 || exit 1"]
+      # enableHostBinding=true 时 /oidc/healthz 按 Host 路由，无 Host 头会被当未知 Host 404 → 容器恒 unhealthy。
+      # 探针带平台 Host（与 platform console binding 的 host 一致），单/多 issuer 均恒 200。
+      test: ["CMD-SHELL", "wget -qO- --header=\"Host: iam.nohowlab.top\" http://127.0.0.1:8100/oidc/healthz >/dev/null 2>&1 || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 5
