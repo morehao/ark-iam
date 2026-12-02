@@ -137,7 +137,7 @@ func targetTenant(ctx context.Context, tenantID string) string {
 }
 
 func normalizeHost(h string) string {
-	return strings.ToLower(strings.TrimSpace(h))
+	return tenantdomain.NormalizeHost(h)
 }
 
 // Create 创建 draft 域名（平台代租户）。校验角色/用途；D alias/email 必须带 target（解析为同租户 primary）。

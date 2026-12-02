@@ -112,6 +112,8 @@ func TestHostResolveAlias302(t *testing.T) {
 	if err := db.WithContext(dbclient.ExplicitTenantContext(context.Background(), "t1")).Create(a).Error; err != nil {
 		t.Fatalf("seed alias: %v", err)
 	}
+	// G2：alias target 必须有可用(enable) binding 才允许 302（active primary 提供登录必有 binding）。
+	seedBinding(t, db, "login.acme.com", model.ConsoleBindingKindTenant, model.ConsoleBindingStatusEnable, "t1", "https://login.acme.com/oidc")
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -131,3 +133,182 @@ func TestHostResolveAlias302(t *testing.T) {
 }
 
 var _ = dao.NewConsoleBindingDao
+
+// seedDomain 直接播种一条 iam_domain 行（指定租户作用域）。
+func seedDomain(t *testing.T, db *gorm.DB, dom *model.DomainEntity) {
+	t.Helper()
+	if err := db.WithContext(dbclient.ExplicitTenantContext(context.Background(), dom.TenantID)).Create(dom).Error; err != nil {
+		t.Fatalf("seed domain: %v", err)
+	}
+}
+
+// TestGetByDomainCrossTenantG1 覆盖 G1：
+//   - released 旧行不参与反查（与唯一索引 status<>'released' 对齐），新登记 active 行单独命中；
+//   - 命中多行 → 返回 ErrDomainHostAmbiguous（fail-closed），不随便挑一行。
+func TestGetByDomainCrossTenantG1(t *testing.T) {
+	_, db := newResolveTestApp(t)
+	d := dao.NewDomainDao(dao.WithDBGetter(gormdao.DBGetter(func(context.Context) *gorm.DB { return db })))
+	ctx := context.Background()
+
+	// 旧租户 released 行 + 新租户 active 行同名共存（released 释放了 host）。
+	released := &model.DomainEntity{TenantID: "old", Domain: "reuse.example.com", DomainRole: model.DomainRolePrimary, DomainUsage: model.DomainUsageLogin, Status: model.DomainStatusReleased}
+	released.ID = "old_released"
+	seedDomain(t, db, released)
+	fresh := &model.DomainEntity{TenantID: "new", Domain: "reuse.example.com", DomainRole: model.DomainRolePrimary, DomainUsage: model.DomainUsageLogin, Status: model.DomainStatusActive}
+	fresh.ID = "new_active"
+	seedDomain(t, db, fresh)
+
+	got, err := d.GetByDomainCrossTenant(ctx, "reuse.example.com")
+	if err != nil {
+		t.Fatalf("want hit fresh active row, got err %v", err)
+	}
+	if got == nil || got.ID != "new_active" || got.TenantID != "new" {
+		t.Fatalf("G1: should resolve fresh active row not released, got %+v", got)
+	}
+
+	// 构造多行未释放（绕过唯一索引直接写：模拟历史脏数据）→ 必须 fail-closed。
+	dup := &model.DomainEntity{TenantID: "t3", Domain: "dup.example.com", DomainRole: model.DomainRolePrimary, DomainUsage: model.DomainUsageLogin, Status: model.DomainStatusActive}
+	dup.ID = "dup_1"
+	seedDomain(t, db, dup)
+	dup2 := &model.DomainEntity{TenantID: "t4", Domain: "dup.example.com", DomainRole: model.DomainRoleAlias, DomainUsage: model.DomainUsageLogin, Status: model.DomainStatusDraft}
+	dup2.ID = "dup_2"
+	seedDomain(t, db, dup2)
+
+	if _, err := d.GetByDomainCrossTenant(ctx, "dup.example.com"); err != dao.ErrDomainHostAmbiguous {
+		t.Fatalf("G1: multi-row should return ErrDomainHostAmbiguous, got %v", err)
+	}
+}
+
+// TestHostResolveAliasInvalidTargetG2 覆盖 G2：alias target 非 active/跨租户/已软删 → 404（不 302）。
+func TestHostResolveAliasInvalidTargetG2(t *testing.T) {
+	cases := []struct {
+		name   string
+		target model.DomainStatus
+	}{
+		{"target_disabled", model.DomainStatusDisabled},
+		{"target_retired", model.DomainStatusRetired},
+		{"target_draft", model.DomainStatusDraft},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app, db := newResolveTestApp(t)
+			p := &model.DomainEntity{TenantID: "t1", Domain: "login.acme.com", DomainRole: model.DomainRolePrimary, DomainUsage: model.DomainUsageLogin, Status: tc.target}
+			seedDomain(t, db, p)
+			a := &model.DomainEntity{TenantID: "t1", Domain: "sso.acme.com", DomainRole: model.DomainRoleAlias, DomainUsage: model.DomainUsageLogin, TargetDomainID: p.ID, Status: model.DomainStatusActive}
+			seedDomain(t, db, a)
+
+			gin.SetMode(gin.TestMode)
+			r := gin.New()
+			r.Use(app.HostResolveMiddleware())
+			r.GET("/x", func(c *gin.Context) { c.String(200, "ok") })
+			req := httptest.NewRequest(http.MethodGet, "http://sso.acme.com/x", nil)
+			req.Host = "sso.acme.com"
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("alias to non-active primary should 404, got %d", rec.Code)
+			}
+		})
+	}
+}
+
+// TestHostResolveAliasCrossTenantG2：alias target 属别的租户 → 404（越权防护）。
+func TestHostResolveAliasCrossTenantG2(t *testing.T) {
+	app, db := newResolveTestApp(t)
+	// target 属 t2，alias 属 t1。
+	p := &model.DomainEntity{TenantID: "t2", Domain: "victim.com", DomainRole: model.DomainRolePrimary, DomainUsage: model.DomainUsageLogin, Status: model.DomainStatusActive}
+	seedDomain(t, db, p)
+	a := &model.DomainEntity{TenantID: "t1", Domain: "sso.acme.com", DomainRole: model.DomainRoleAlias, DomainUsage: model.DomainUsageLogin, TargetDomainID: p.ID, Status: model.DomainStatusActive}
+	seedDomain(t, db, a)
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(app.HostResolveMiddleware())
+	r.GET("/x", func(c *gin.Context) { c.String(200, "ok") })
+	req := httptest.NewRequest(http.MethodGet, "http://sso.acme.com/x", nil)
+	req.Host = "sso.acme.com"
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("cross-tenant alias target should 404, got %d", rec.Code)
+	}
+}
+
+// TestHostResolveAliasProtocolPathNoRedirectG2：alias 命中协议路径(/oidc/*)不 302，返回 404。
+func TestHostResolveAliasProtocolPathNoRedirectG2(t *testing.T) {
+	app, db := newResolveTestApp(t)
+	p := &model.DomainEntity{TenantID: "t1", Domain: "login.acme.com", DomainRole: model.DomainRolePrimary, DomainUsage: model.DomainUsageLogin, Status: model.DomainStatusActive}
+	seedDomain(t, db, p)
+	// target primary 有 enable binding（确保只有协议路径这一条拒绝理由）。
+	seedBinding(t, db, "login.acme.com", model.ConsoleBindingKindTenant, model.ConsoleBindingStatusEnable, "t1", "https://login.acme.com/oidc")
+	a := &model.DomainEntity{TenantID: "t1", Domain: "sso.acme.com", DomainRole: model.DomainRoleAlias, DomainUsage: model.DomainUsageLogin, TargetDomainID: p.ID, Status: model.DomainStatusActive}
+	seedDomain(t, db, a)
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(app.HostResolveMiddleware())
+	r.GET("/oidc/auth", func(c *gin.Context) { c.String(200, "ok") })
+	req := httptest.NewRequest(http.MethodGet, "http://sso.acme.com/oidc/auth", nil)
+	req.Host = "sso.acme.com"
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code == http.StatusFound {
+		t.Fatalf("protocol path on alias must not 302, got %d Location=%s", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("protocol path on alias should 404, got %d", rec.Code)
+	}
+}
+
+// TestHostResolveAliasTargetMissingBindingG2：target primary 无 enable binding → 404。
+func TestHostResolveAliasTargetMissingBindingG2(t *testing.T) {
+	app, db := newResolveTestApp(t)
+	p := &model.DomainEntity{TenantID: "t1", Domain: "login.acme.com", DomainRole: model.DomainRolePrimary, DomainUsage: model.DomainUsageLogin, Status: model.DomainStatusActive}
+	seedDomain(t, db, p) // 无 binding
+	a := &model.DomainEntity{TenantID: "t1", Domain: "sso.acme.com", DomainRole: model.DomainRoleAlias, DomainUsage: model.DomainUsageLogin, TargetDomainID: p.ID, Status: model.DomainStatusActive}
+	seedDomain(t, db, a)
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(app.HostResolveMiddleware())
+	r.GET("/x", func(c *gin.Context) { c.String(200, "ok") })
+	req := httptest.NewRequest(http.MethodGet, "http://sso.acme.com/x", nil)
+	req.Host = "sso.acme.com"
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("alias to primary without enabled binding should 404, got %d", rec.Code)
+	}
+}
+
+// TestHostResolveDHostAllowList：D Host 只放行显式清单（/v1/auth、/oidc、/v1/tenant、/config.json），
+// 其余（/v1/platform、/v1/rp、/install、未知路径）默认 404。
+func TestHostResolveDHostAllowList(t *testing.T) {
+	app, db := newResolveTestApp(t)
+	seedBinding(t, db, "login.acme.com", model.ConsoleBindingKindTenant, model.ConsoleBindingStatusEnable, "t1", "https://login.acme.com/oidc")
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(app.HostResolveMiddleware())
+	for _, p := range []string{"/v1/auth/ping", "/oidc/x", "/v1/tenant/x", "/config.json"} {
+		r.GET(p, func(c *gin.Context) { c.String(200, "ok") })
+	}
+	for _, p := range []string{"/v1/platform/ping", "/v1/rp/directory/x", "/install/initialize", "/unknown/path"} {
+		r.GET(p, func(c *gin.Context) { c.String(200, "ok") })
+	}
+	check := func(path string, want int) {
+		req := httptest.NewRequest(http.MethodGet, "http://login.acme.com"+path, nil)
+		req.Host = "login.acme.com"
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("D host %s = %d, want %d", path, rec.Code, want)
+		}
+	}
+	for _, p := range []string{"/v1/auth/ping", "/oidc/x", "/v1/tenant/x", "/config.json"} {
+		check(p, http.StatusOK)
+	}
+	for _, p := range []string{"/v1/platform/ping", "/v1/rp/directory/x", "/install/initialize", "/unknown/path"} {
+		check(p, http.StatusNotFound)
+	}
+}

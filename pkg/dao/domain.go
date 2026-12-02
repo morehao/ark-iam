@@ -129,17 +129,36 @@ func (dao *DomainDao) LockByIDWithTx(ctx context.Context, tx *gorm.DB, id string
 	return &entity, nil
 }
 
-// GetByDomainCrossTenant 按归一化 host 跨全部租户查未删除的域名行（Host 解析入口用）。
-// host 全局由 (domain) partial unique 约束（released 释放），故跨租户唯一可定位。
+// ErrDomainHostAmbiguous 表示按 host 反查 iam_domain 命中多行（数据不一致/索引缺失）。
+// Host 解析入口必须 fail-closed：多行时拒绝解析（返回 5xx），绝不 First 随便挑一行，
+// 否则可能把请求导向错误租户（越权）。
+var ErrDomainHostAmbiguous = errors.New("dao: 同一 host 命中多行 iam_domain（应被唯一索引排除）")
+
+// GetByDomainCrossTenant 按归一化 host 跨全部租户查未释放的域名行（Host 解析入口用，G1）。
+//
+// 查询口径与部分唯一索引 iam_idx_domain_host_unique 逐字对齐：
+// `deleted_at IS NULL AND status <> 'released'`（released 释放 host、可被新租户重新登记）。
+// 确定性排序：active 优先、primary 优先、新登记优先；多行 → 返回 ErrDomainHostAmbiguous
+// 由调用方 fail-closed，绝不 First 随便取一行。
 func (dao *DomainDao) GetByDomainCrossTenant(ctx context.Context, domain string) (*model.DomainEntity, error) {
-	var entity model.DomainEntity
+	var list []model.DomainEntity
 	err := dao.DB(dbclient.CrossTenantContext(ctx)).Model(&model.DomainEntity{}).
-		Where("domain = ?", domain).First(&entity).Error
+		Where("domain = ?", domain).
+		Where("deleted_at IS NULL").
+		Where("status <> ?", model.DomainStatusReleased).
+		Order("CASE WHEN status = 'active' THEN 0 ELSE 1 END").
+		Order("CASE WHEN domain_role = 'primary' THEN 0 ELSE 1 END").
+		Order("created_at DESC").
+		Find(&list).Error
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
 		return nil, err
 	}
-	return &entity, nil
+	switch len(list) {
+	case 0:
+		return nil, nil
+	case 1:
+		return &list[0], nil
+	default:
+		return nil, ErrDomainHostAmbiguous
+	}
 }

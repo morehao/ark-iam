@@ -338,8 +338,9 @@ func (t *Tx) assertAliasTargetActive(ctx context.Context, d *model.DomainEntity)
 
 // DeriveIssuer 由 primary host + basePath 派生 issuer：https://<host><basePath>/oidc。
 // basePath 为空或 "/iam"（不含 /oidc），示例用占位（部署值由运维配置）。
+// host 经 NormalizeHost 单入口归一（G3）后再拼接，避免大小写/尾点/IDN 变体派生不同 issuer。
 func DeriveIssuer(host, basePath string) string {
-	return "https://" + host + basePath + "/oidc"
+	return "https://" + NormalizeHost(host) + basePath + "/oidc"
 }
 
 // Offboard 是 primary 的**唯一**停用入口（租户 offboard）：在调用方事务内
