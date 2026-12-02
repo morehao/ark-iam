@@ -42,7 +42,13 @@ docker-compose.bundled.yml # 可选：postgres + redis
 docker-compose.nginx.yml   # 可选：nginx（80/443 必须空闲，否则端口冲突）
 ```
 
-形态 B 的安装、证书与启动差异见 [tencent-cloud.md](tencent-cloud.md) 附 A1–A3。
+> 命名口径：本节按基础设施形态叫「A=compose 自带 nginx / B=复用宿主机 nginx」；
+> [tencent-cloud.md](tencent-cloud.md) 的实操手册则把**复用宿主机 nginx（=本节 B，本机现状）**作为
+> 推荐主线 A、把 compose 自带 nginx（=本节 A）作为附录主线 B。两处是同一组形态，按「nginx 在 compose
+> 还是宿主机」对齐即可。
+>
+> 复用宿主机 nginx 的完整操作（站点安装、HTTP-01 证书、启动）见 [tencent-cloud.md](tencent-cloud.md)
+> §1.4、§5.4；compose 自带 nginx 与泛域名证书见该文「附录 A」。
 
 ### 部署事实表（本机上线后的固定事实）
 
@@ -86,14 +92,14 @@ docker-compose.nginx.yml   # 可选：nginx（80/443 必须空闲，否则端口
    （证书是泛域名也仍需要记录名解析；`www` 可选，`iam.conf` 里 `www` 与裸域都 301 到 `iam`）
 2. **安全组 / 防火墙**：放行 `22`、`80`、`443`；**不要**放行 5432 / 6379 / 8100。
 3. **证书**：两条路都能用，`fullchain.pem`（含中间证书）与 `privkey.pem` 放到 `/opt/ark-iam/certs/`，文件名固定。
-   - **多域名证书（HTTP-01，本机采用）**：acme.sh 一张证书覆盖 5 个名字，无需 DNS API Token，见 tencent-cloud.md 附 A2；
+   - **多域名证书（HTTP-01，本机采用）**：acme.sh 一张证书覆盖 5 个名字，无需 DNS API Token，见 [tencent-cloud.md](tencent-cloud.md) §1.4；
    - **腾讯云签发的泛域名证书（DNS-01）**：从控制台下载 Nginx 格式后上传，见下一条。
    ⚠️ `*.nohowlab.top` 只覆盖**一层**子域：`iam.` / `iam-platform.` / `iam-tenant.` 都在覆盖范围内，
    但**不覆盖裸域** `nohowlab.top`（301 那个 Host 需要它）。证书 SAN 应同时包含
    `nohowlab.top` 与 `*.nohowlab.top`。
    ⚠️ 腾讯云的**免费证书是单域名、90 天**（SAN 只有 `nohowlab.top` + `www`），三个子域一个都不覆盖——
    拿到证书先跑下面这条命令，没看到 `DNS:*.nohowlab.top` 就先解决证书再往下走（见
-   [tencent-cloud.md](tencent-cloud.md) §5 的两条出路）。
+   [tencent-cloud.md](tencent-cloud.md) §1.4 与附录 A.1）。
    核对：`openssl x509 -in fullchain.pem -noout -text | grep -A1 "Subject Alternative Name"`
 
 ---
@@ -236,7 +242,7 @@ rsync -az deploy/ root@<HOST>:/opt/ark-iam/deploy/
 
 
 > **首选本地构建再传镜像**（服务器不编译）：4 GiB 内存的机器跑全量 Go 编译会把宿主 swap 打满，
-> 连 sshd 一起拖死（2026-12-02 实际发生过）。命令见 [tencent-cloud.md](tencent-cloud.md) 附 B1。
+> 连 sshd 一起拖死（2026-12-02 实际发生过）。命令见 [tencent-cloud.md](tencent-cloud.md) §6.4。
 > 只有在内存 ≥ 8 GiB 的机器上才建议走下面的服务器构建。
 
 服务器上构建（首次会拉 Go 工具链镜像，几分钟）：
@@ -366,10 +372,10 @@ docker compose up -d gateway          # 重建容器，环境里不再有令牌
 
 > ⚠️ **不要在 4 G 内存的机器上跑 `docker compose build`**。7 个 Go 模块全量编译会把宿主内存打满，
 > 连 sshd 一起拖死（2026-12-02 实际发生过一次，只能从控制台强制重启）。改用「本地交叉编译 + 传镜像」，
-> 命令见 [tencent-cloud.md](tencent-cloud.md) 附 B1。
+> 命令见 [tencent-cloud.md](tencent-cloud.md) §6.4。
 
 ```bash
-# 🖥 本地：交叉编译 → 打最小镜像 → save | ssh load（见附 B1），约 30 秒
+# 🖥 本地：交叉编译 → 打最小镜像 → save | ssh load（见 [tencent-cloud.md](tencent-cloud.md) §6.4），约 30 秒
 docker save ark-iam-gateway:2026-12-15 | gzip -1 | ssh root@<IP> 'gunzip | docker load'
 
 # ☁ 服务器：切 tag 重建（不再 build）
