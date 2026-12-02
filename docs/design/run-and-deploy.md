@@ -19,7 +19,7 @@
 
 | 依赖 | 版本 | 用途 |
 |---|---|---|
-| Go | 1.26+ | 后端（根 `go.work` 与各 `go.mod` 均声明 1.26.1；Docker 构建镜像 `golang:1.26-alpine`） |
+| Go | 1.27+ | 后端（根 `go.work` 与各 `go.mod` 均声明 1.27.0；Docker 构建镜像 `golang:1.27-alpine`） |
 | Node.js | 22+ | 前端 / e2e（pnpm 11 已不支持 Node 18/19/20/21） |
 | pnpm | 11+ | 前端 monorepo 依赖管理（`package.json` 的 `packageManager` 锁定 11.1.0） |
 | PostgreSQL | 13+ | 主库（库名 `iam`），启动时由 AutoMigrate 自动建表（**只建表、不写数据**）；13+ 才能用 `DROP DATABASE ... WITH (FORCE)` |
@@ -411,7 +411,7 @@ make docker-run APP=gateway PORT=8100
 make docker-run APP=auth    PORT=8081
 ```
 
-镜像构成：Dockerfile 位于 `apps/<app>/scripts/Dockerfile`，构建上下文为仓库根 `./`；构建镜像 `golang:1.26-alpine`、运行镜像 `alpine:3.22`；容器名即 `$(APP)`（同名容器会先被删除）；`EXPOSE` 对应各应用端口。
+镜像构成：Dockerfile 位于 `apps/<app>/scripts/Dockerfile`，构建上下文为仓库根 `./`；构建镜像 `golang:1.27-alpine`、运行镜像 `alpine:3.22`；容器名即 `$(APP)`（同名容器会先被删除）；`EXPOSE` 对应各应用端口。
 
 生产容器注意：
 
