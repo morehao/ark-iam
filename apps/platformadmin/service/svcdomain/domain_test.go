@@ -288,3 +288,36 @@ func TestActivateCreatesDedicatedConsoleClientAndBackfillsBinding(t *testing.T) 
 		t.Fatalf("binding not backfilled: %+v", got)
 	}
 }
+
+// TestDiscoveryRoleConstraints 覆盖 S10 §5.8：email 只允许 discovery；discovery 禁设 target。
+func TestDiscoveryRoleConstraints(t *testing.T) {
+	db := newTestDB(t)
+	seedTenant(t, db, "t1", model.TenantStatusActive)
+	ctx := newGinCtx("t1", "u1")
+	svc := setFakeProber(NewDomainSvc(nil))
+
+	// discovery + login 用途：拒（discovery 必须 email）。
+	if _, err := svc.Create(requestCtx(ctx), &dtodomain.DomainCreateReq{
+		TenantID: "t1", Domain: "acme.com", DomainRole: model.DomainRoleDiscovery, DomainUsage: model.DomainUsageLogin, Operator: operatorOf(ctx),
+	}); err == nil {
+		t.Fatal("discovery + login should be rejected")
+	}
+	// 非 discovery 的 email 用途：拒（纯 email 只做 discovery）。
+	if _, err := svc.Create(requestCtx(ctx), &dtodomain.DomainCreateReq{
+		TenantID: "t1", Domain: "acme.com", DomainRole: model.DomainRoleAlias, DomainUsage: model.DomainUsageEmail, Operator: operatorOf(ctx),
+	}); err == nil {
+		t.Fatal("alias + email should be rejected")
+	}
+	// discovery + email + target：拒。
+	if _, err := svc.Create(requestCtx(ctx), &dtodomain.DomainCreateReq{
+		TenantID: "t1", Domain: "acme.com", DomainRole: model.DomainRoleDiscovery, DomainUsage: model.DomainUsageEmail, TargetDomain: "x.example.com", Operator: operatorOf(ctx),
+	}); err == nil {
+		t.Fatal("discovery with target should be rejected")
+	}
+	// discovery + email 无 target：通过。
+	if _, err := svc.Create(requestCtx(ctx), &dtodomain.DomainCreateReq{
+		TenantID: "t1", Domain: "acme.com", DomainRole: model.DomainRoleDiscovery, DomainUsage: model.DomainUsageEmail, Operator: operatorOf(ctx),
+	}); err != nil {
+		t.Fatalf("valid discovery create should pass, got %v", err)
+	}
+}

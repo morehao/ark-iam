@@ -170,14 +170,25 @@ func (svc *domainSvc) Create(ctx context.Context, req *dtodomain.DomainCreateReq
 	if domain == "" || len(domain) > 256 {
 		return nil, code.GetError(code.DomainFormatInvalidError)
 	}
-	if req.DomainRole != model.DomainRolePrimary && req.DomainRole != model.DomainRoleAlias {
+	if req.DomainRole != model.DomainRolePrimary && req.DomainRole != model.DomainRoleAlias && req.DomainRole != model.DomainRoleDiscovery {
 		return nil, code.GetError(code.DomainRoleInvalidError)
 	}
 	if !validUsage(req.DomainUsage) {
 		return nil, code.GetError(code.DomainStatusInvalidError)
 	}
+	// v3 §5.8：discovery（纯邮箱发现）与 usage 的约束——email 只允许 discovery；
+	// discovery 必须是 email、禁设 TargetDomainID、禁发 binding、不派生 issuer。
+	if req.DomainRole == model.DomainRoleDiscovery && req.DomainUsage != model.DomainUsageEmail {
+		return nil, code.GetError(code.DomainStatusInvalidError)
+	}
+	if req.DomainUsage == model.DomainUsageEmail && req.DomainRole != model.DomainRoleDiscovery {
+		return nil, code.GetError(code.DomainStatusInvalidError) // 纯 email 只做 discovery
+	}
 	if req.DomainRole == model.DomainRolePrimary && req.DomainUsage == model.DomainUsageEmail {
 		return nil, code.GetError(code.DomainStatusInvalidError) // primary 必须 login/both
+	}
+	if req.DomainRole == model.DomainRoleDiscovery && req.TargetDomain != "" {
+		return nil, code.GetError(code.DomainStatusInvalidError) // discovery 禁设跳转目标
 	}
 
 	// 目标租户必须存在且未删除（iam_tenant 是 skip 表，CrossTenant 查）。

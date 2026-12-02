@@ -134,6 +134,34 @@ func (t *Tx) Activate(ctx context.Context, domainID string) ([]string, error) {
 		}
 		return []string{d.Domain}, nil
 
+	case d.DomainRole == model.DomainRoleDiscovery:
+		// discovery（纯邮箱发现）：verified→active 直接启用发现，不适用证书/tls_ready、不派生 issuer、
+		// 不写 binding、不接 HTTP/302。C3：首次发布写 host 归属（不写 issuer，因不派生 issuer）。
+		if d.Status != model.DomainStatusVerified {
+			return nil, ErrInvalidTransition
+		}
+		if d.DomainUsage != model.DomainUsageEmail {
+			return nil, ErrPrimaryUsageInvalid
+		}
+		if err := t.AssertOwnership(ctx, model.DomainOwnershipScopeHost, d.Domain); err != nil {
+			return nil, err
+		}
+		ok, err := t.domainDao().CompareAndSetStatusWithTx(t.scope(ctx), t.DB, d.ID, model.DomainStatusVerified, model.DomainStatusActive,
+			map[string]any{"updated_by": t.Operator})
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, ErrConflict
+		}
+		if err := t.recordOwnership(ctx, model.DomainOwnershipScopeHost, d.Domain, time.Now()); err != nil {
+			return nil, err
+		}
+		if err := t.bumpEpochOnly(ctx); err != nil {
+			return nil, err
+		}
+		return []string{d.Domain}, nil
+
 	case d.DomainRole == model.DomainRoleAlias && d.DomainUsage == model.DomainUsageEmail:
 		if err := assertEmailAliasActivate(d); err != nil {
 			return nil, err

@@ -10,6 +10,7 @@ import (
 	"github.com/morehao/ark-iam/apps/auth/core/oidcop"
 	"github.com/morehao/ark-iam/apps/auth/dto/dtooidc"
 	"github.com/morehao/ark-iam/apps/auth/service/svcauth"
+	"github.com/morehao/ark-iam/pkg/core/persondomain"
 	"github.com/morehao/ark-iam/pkg/audit"
 	"github.com/morehao/ark-iam/pkg/code"
 	"github.com/morehao/ark-iam/pkg/model"
@@ -186,9 +187,13 @@ func (svc *oidcAuthSvc) CompleteLogin(ctx context.Context, req *dtooidc.OIDCLogi
 		if err := svc.provider.Storage.CompleteAuthRequest(ctx, req.AuthRequestID, subject, authTime, []string{"pwd"}, "", "", false); err != nil {
 			return nil, mapAuthRequestError(err)
 		}
+		// S10 邮箱域发现：只在已合法成员集合内**标记推荐**（不缩小集合、不授权、不改 issuer）。
+		// 依赖可信邮箱验证记录；无可信记录/无匹配/多命中 → 不推荐（保留原零/单/多候选判定）。
+		recommended := svc.recommendTenantByEmailDomain(ctx, personEntity, tenants)
 		return &dtooidc.OIDCLoginResp{
 			RequiresTenantSelection: true,
 			Tenants:                 tenants,
+			RecommendedTenantID:     recommended,
 		}, nil
 	}
 	// 单租户（或在多租户但 hint 命中成员租户）：自动选租户，done，发 code，并建 SSO 会话
@@ -256,6 +261,32 @@ func (svc *oidcAuthSvc) CompleteLogin(ctx context.Context, req *dtooidc.OIDCLogi
 	}
 
 	return resp, nil
+}
+
+// recommendTenantByEmailDomain 计算 S10 邮箱域发现推荐（v3 §5.8）。
+//
+// 只在「已合法成员集合 tenants」内标记推荐，不缩小集合、不授权、不改 issuer；
+// 依赖可信邮箱验证记录（persondomain.EmailTrusted 注入）；无可信记录/无匹配/多命中 → 返回空，
+// 推荐不介入原有零/单/多候选判定。PrimaryEmail 仅用于**定位待核验地址**，非控制权证明。
+func (svc *oidcAuthSvc) recommendTenantByEmailDomain(ctx context.Context, person *model.PersonEntity, tenants []objauth.TenantOption) string {
+	if person == nil || person.PrimaryEmail == nil || *person.PrimaryEmail == "" {
+		return ""
+	}
+	authorized := make([]string, 0, len(tenants))
+	for _, t := range tenants {
+		authorized = append(authorized, t.TenantID)
+	}
+	db := svc.db(ctx)
+	if db == nil {
+		return ""
+	}
+	rec, rErr := persondomain.RecommendWithin(ctx, db, person.ID, *person.PrimaryEmail, authorized)
+	if rErr != nil {
+		// 多命中/存储错误：中止本次发现并告警（不伪装未命中），推荐不介入。
+		glog.Warnf(ctx, "[oidcAuthSvc.recommendTenantByEmailDomain] discovery aborted, err:%v, personID:%s", rErr, person.ID)
+		return ""
+	}
+	return rec
 }
 
 func (svc *oidcAuthSvc) SelectTenant(ctx context.Context, operator objidentity.Operator, authRequestID string, tenantID string) (*dtooidc.OIDCLoginResp, error) {
