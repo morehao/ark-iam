@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 1100 780" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="issuer-title issuer-desc" id="multi-issuer-runtime-root">
+        <title id="issuer-title">多 issuer 运行时 Host 解析链</title>
+        <desc id="issuer-desc">请求到达 gateway 后按 enableHostBinding 开关分支：关闭走静态 issuer；开启则查 console binding，命中得到 issuer 元组写入 oidcctx，未命中再查域名，alias 触发 302、primary 无 binding 或未知 Host 返回 404；oidcctx 供 OP、config.json、鉴权与平台路径白名单消费。</desc>
+        <defs>
+      <style>@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500;600&amp;family=Noto+Serif:ital@0;1&amp;family=Noto+Sans+KR:wght@400;500;600&amp;family=Noto+Serif+KR:wght@400&amp;family=Noto+Sans+TC:wght@400;500;600&amp;family=Noto+Serif+TC:wght@400&amp;display=swap');
+      #multi-issuer-runtime-root { --color-paper:#f5f5f5; --color-ink:#2d3142; --color-muted:#4f5d75; --color-accent:#bf4520;
+      --font-sans:'Geist','Noto Sans SC',system-ui,sans-serif; --font-serif:'Instrument Serif','Noto Serif SC',serif; --font-mono:'Geist Mono',ui-monospace,monospace; }
+      #multi-issuer-runtime-root { font-family: var(--font-sans); color: var(--color-ink); }
+      #multi-issuer-runtime-root .diagram-container { width:100%; overflow-x:auto; }
+      @media print {
+#multi-issuer-runtime-root .diagram-container { overflow-x:visible; }
+}</style>
+          <marker id="multi-issuer-runtime-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+          <marker id="multi-issuer-runtime-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
+        </defs>
+        <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+        <!-- ARROWS -->
+        <!-- req -> sw -->
+        <path d="M 300,120 V 156" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#multi-issuer-runtime-arrow)"/>
+        <!-- sw -> static (left) -->
+        <path d="M 220,196 H 120 Q 112,196 112,204 V 236" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#multi-issuer-runtime-arrow)"/>
+        <!-- sw -> binding (down) -->
+        <path d="M 300,236 V 276" fill="none" stroke="#bf4520" stroke-width="1.3" marker-end="url(#multi-issuer-runtime-arrow-accent)"/>
+        <!-- binding -> res (down) -->
+        <path d="M 300,336 V 376" fill="none" stroke="#bf4520" stroke-width="1.3" marker-end="url(#multi-issuer-runtime-arrow-accent)"/>
+        <!-- binding -> domain (right) -->
+        <path d="M 380,306 H 640 Q 648,306 648,314 V 336" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#multi-issuer-runtime-arrow)"/>
+        <!-- domain -> 302 (left-down) -->
+        <path d="M 600,376 V 396 Q 600,404 592,404 H 544 Q 536,404 536,412 V 436" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#multi-issuer-runtime-arrow)"/>
+        <!-- domain -> 404 (right-down) -->
+        <path d="M 700,376 V 396 Q 700,404 708,404 H 940 Q 948,404 948,412 V 436" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#multi-issuer-runtime-arrow)"/>
+        <!-- res -> oidcctx -->
+        <path d="M 300,436 V 476" fill="none" stroke="#bf4520" stroke-width="1.3" marker-end="url(#multi-issuer-runtime-arrow-accent)"/>
+        <!-- oidcctx -> consumers (3 fan) -->
+        <path d="M 260,536 V 556 Q 260,564 252,564 H 160 Q 152,564 152,572 V 596" fill="none" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#multi-issuer-runtime-arrow)"/>
+        <path d="M 300,536 V 596" fill="none" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#multi-issuer-runtime-arrow)"/>
+        <path d="M 340,536 V 556 Q 340,564 348,564 H 420 Q 428,564 428,572 V 596" fill="none" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#multi-issuer-runtime-arrow)"/>
+
+        <!-- NODES -->
+        <!-- request -->
+        <rect x="200" y="76" width="200" height="44" rx="6" fill="#f5f5f5"/>
+        <rect x="200" y="76" width="200" height="44" rx="6" fill="#4f5d75" fill-opacity="0.06" stroke="#4f5d75" stroke-opacity="0.5" stroke-width="1"/>
+        <text x="300" y="103" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">请求到达 gateway</text>
+        <!-- decision: enableHostBinding -->
+        <polygon points="300,156 380,196 300,236 220,196" fill="#f5f5f5"/>
+        <polygon points="300,156 380,196 300,236 220,196" fill="#bf4520" fill-opacity="0.06" stroke="#bf4520" stroke-width="1.2"/>
+        <text x="300" y="200" fill="#2d3142" font-size="10.5" font-weight="600" font-family="'Geist Mono',monospace" text-anchor="middle">enableHostBinding</text>
+        <text x="188" y="188" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="end">false</text>
+        <text x="312" y="262" fill="#bf4520" font-size="9" font-family="'Geist Mono',monospace">true</text>
+        <!-- static issuer -->
+        <rect x="40" y="236" width="150" height="56" rx="6" fill="#f5f5f5"/>
+        <rect x="40" y="236" width="150" height="56" rx="6" fill="#4f5d75" fill-opacity="0.06" stroke="#4f5d75" stroke-opacity="0.5" stroke-width="1"/>
+        <text x="115" y="260" fill="#2d3142" font-size="11.5" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">静态 issuer</text>
+        <text x="115" y="277" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">oidc.issuer · 单 issuer</text>
+        <!-- console binding -->
+        <rect x="200" y="276" width="200" height="60" rx="6" fill="#f5f5f5"/>
+        <rect x="200" y="276" width="200" height="60" rx="6" fill="#4f5d75" fill-opacity="0.06" stroke="#4f5d75" stroke-opacity="0.5" stroke-width="1"/>
+        <text x="300" y="301" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">查 console binding</text>
+        <text x="300" y="318" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">(host,kind) · 只认 enable</text>
+        <!-- res -->
+        <rect x="190" y="376" width="220" height="60" rx="6" fill="#f5f5f5"/>
+        <rect x="190" y="376" width="220" height="60" rx="6" fill="#bf4520" fill-opacity="0.08" stroke="#bf4520" stroke-width="1.4"/>
+        <text x="300" y="401" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">res = issuer 元组</text>
+        <text x="300" y="418" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">issuer·clientId·audience·tenant</text>
+        <!-- decision: domain -->
+        <polygon points="650,336 720,376 650,416 580,376" fill="#f5f5f5"/>
+        <polygon points="650,336 720,376 650,416 580,376" fill="#4f5d75" fill-opacity="0.05" stroke="#4f5d75" stroke-opacity="0.55" stroke-width="1.2"/>
+        <text x="650" y="373" fill="#2d3142" font-size="10.5" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">归一化 Host</text>
+        <text x="650" y="388" fill="#2d3142" font-size="10.5" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">查 iam_domain</text>
+        <!-- 302 -->
+        <rect x="444" y="436" width="184" height="56" rx="6" fill="#f5f5f5"/>
+        <rect x="444" y="436" width="184" height="56" rx="6" fill="#4f5d75" fill-opacity="0.06" stroke="#4f5d75" stroke-opacity="0.5" stroke-width="1"/>
+        <text x="536" y="460" fill="#2d3142" font-size="11.5" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">alias → 302</text>
+        <text x="536" y="477" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">跳 primary · 非 GET/HEAD 405</text>
+        <!-- 404 -->
+        <rect x="856" y="436" width="184" height="56" rx="6" fill="#f5f5f5"/>
+        <rect x="856" y="436" width="184" height="56" rx="6" fill="#4f5d75" fill-opacity="0.06" stroke="#4f5d75" stroke-opacity="0.5" stroke-width="1"/>
+        <text x="948" y="460" fill="#2d3142" font-size="11.5" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">404 不回退中央</text>
+        <text x="948" y="477" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">primary 无 binding / 未知 Host</text>
+        <!-- oidcctx -->
+        <rect x="190" y="476" width="220" height="60" rx="6" fill="#f5f5f5"/>
+        <rect x="190" y="476" width="220" height="60" rx="6" fill="#bf4520" fill-opacity="0.08" stroke="#bf4520" stroke-width="1.4"/>
+        <text x="300" y="501" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">pkg/oidcctx</text>
+        <text x="300" y="518" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">请求内唯一真源</text>
+        <!-- consumers -->
+        <rect x="80" y="596" width="150" height="64" rx="6" fill="#f5f5f5"/>
+        <rect x="80" y="596" width="150" height="64" rx="6" fill="#2e5aa8" fill-opacity="0.05" stroke="#2e5aa8" stroke-opacity="0.4" stroke-width="1"/>
+        <text x="155" y="622" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">OP</text>
+        <text x="155" y="639" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">/oidc/* 按请求 issuer</text>
+
+        <rect x="240" y="596" width="130" height="64" rx="6" fill="#f5f5f5"/>
+        <rect x="240" y="596" width="130" height="64" rx="6" fill="#2e5aa8" fill-opacity="0.05" stroke="#2e5aa8" stroke-opacity="0.4" stroke-width="1"/>
+        <text x="305" y="622" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">/config.json</text>
+        <text x="305" y="639" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">binding 覆盖</text>
+
+        <rect x="380" y="596" width="150" height="64" rx="6" fill="#f5f5f5"/>
+        <rect x="380" y="596" width="150" height="64" rx="6" fill="#2e5aa8" fill-opacity="0.05" stroke="#2e5aa8" stroke-opacity="0.4" stroke-width="1"/>
+        <text x="455" y="622" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">鉴权 · 平台路径</text>
+        <text x="455" y="639" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle">iss/aud · 白名单 404</text>
+
+        <!-- legend -->
+        <line x1="40" y1="706" x2="1060" y2="706" stroke="#2d3142" stroke-opacity="0.10" stroke-width="0.8"/>
+        <text x="40" y="724" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" letter-spacing="0.14em">图例</text>
+        <rect x="120" y="716" width="12" height="10" rx="2" fill="#2d3142" fill-opacity="0.18" stroke="#4f5d75" stroke-opacity="0.5"/>
+        <text x="140" y="725" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace">步骤</text>
+        <rect x="220" y="716" width="12" height="10" rx="2" fill="#bf4520" fill-opacity="0.10" stroke="#bf4520"/>
+        <text x="240" y="725" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace">焦点（主链路）</text>
+        <polygon points="380,721 392,716 404,721 392,726" fill="#f5f5f5" stroke="#4f5d75" stroke-opacity="0.55"/>
+        <text x="412" y="725" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace">判定</text>
+      </svg>
