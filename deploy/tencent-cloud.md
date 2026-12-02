@@ -706,8 +706,15 @@ ls -l /opt/ark-iam/certs/                           # 证书时间戳（acme.sh 
 完整语义见 [configuration-reference.md §8.5](../docs/design/configuration-reference.md)。
 
 ### 11.1 前置（缺一不可）
-1. 平台已用 `enableHostBinding: false` 完成 `/install/initialize`（§7）——它会播种平台 console binding
-   （`host = url(oidc.issuer).Host`）与两个内置 client。
+1. 平台已用 `enableHostBinding: false` 完成 `/install/initialize`（§7）——它会播种**平台 issuer 的三个**
+   console binding（三者共享平台 issuer，均为 `kind=platform`）：issuer 域（`url(oidc.issuer).Host`，如
+   `iam.nohowlab.top`）→ `platform_admin_web`、平台台前端域（`oidc.consoles.platformAdminWeb` 回调域，
+   如 `iam-platform.nohowlab.top`）→ `platform_admin_web`、租户台前端域（`oidc.consoles.tenantAdminWeb`
+   回调域，如 `iam-tenant.nohowlab.top`）→ `tenant_admin_web`；以及两个内置 client。
+   > **为什么平台前端域也要 binding**：`enableHostBinding=true` 后网关只认 binding 里的 Host，其余一律
+   > 404（含 `/config.json` 与 `/v1/*` 业务 API）。`iam-platform` / `iam-tenant` 是平台 issuer 的合法
+   > **入口 Host**（前端仍同源从自身域取 config、`/v1` 经 nginx 反代到网关），故必须各自有 platform binding。
+   > **存量库**（已初始化不会重跑种子）需手工补这两条（见 §11.5）。
 2. 目标租户自定义域的 **A 记录 → 本机公网 IP** 已生效（`dig <域> +short` 返回本机 IP）。
 3. 该域已按 §1.4.1 单独签发证书、按 §5.4.1 加好 nginx 443 server（Host 透传）。
 
@@ -762,6 +769,26 @@ for p in /v1/platform/tenants /v1/rp/directory/x /install/status; do
 （否则 `client not found`，见 configuration-reference.md §8.5「登录跳转的 issuer」）。
 
 > 回滚：只改 `enableHostBinding: false` + 重启即回单 issuer；binding/证书/nginx 保留，下次要开可直接复用。
+
+### 11.5 存量库手工补平台前端域 binding（已初始化未重跑种子时）
+种子只在首次初始化跑一次。存量库开启 `enableHostBinding` 前，确认平台前端域已有 platform binding；
+缺则按数据补（`tenant_id` 取平台租户、`issuer` 取平台 issuer）：
+
+```sql
+-- 用平台控制台接口核对/补更稳妥；下面是直接补数据的等价 SQL（(host,kind) 唯一）
+INSERT INTO iam_console_binding (id,created_at,updated_at,host,tenant_id,issuer,client_id,audience,redirect_uri,kind,status)
+SELECT gen_random_uuid(), now(), now(), v.host, t.id, v.issuer, v.client, v.client, v.redirect, 'platform', 'enable'
+FROM (VALUES
+  ('iam-platform.nohowlab.top','https://iam.nohowlab.top/oidc','platform_admin_web','https://iam-platform.nohowlab.top/auth/callback'),
+  ('iam-tenant.nohowlab.top','https://iam.nohowlab.top/oidc','tenant_admin_web','https://iam-tenant.nohowlab.top/auth/callback')
+) AS v(host,issuer,client,redirect)
+JOIN iam_tenant t ON t.code='t_platform' AND t.deleted_at IS NULL
+WHERE NOT EXISTS (SELECT 1 FROM iam_console_binding b
+  WHERE b.host=v.host AND b.kind='platform' AND b.deleted_at IS NULL);
+```
+
+校验：`curl -H "Host: iam-platform.nohowlab.top" http://127.0.0.1:8100/v1/auth/userinfo` 应返回
+401（需鉴权）而非 404（未知 Host）。`iam-tenant` 同理。
 
 ---
 
