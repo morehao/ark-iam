@@ -115,22 +115,22 @@ jwt:
 
 oidc:
   # OIDC issuer：必须与最终访问入口一致（客户端拿到的 iss 就是这个字符串）
-  issuer: "https://nohowlab.top/oidc"
-  frontendLoginURL: "https://nohowlab.top/login"
+  issuer: "https://iam.nohowlab.top/oidc"
+  frontendLoginURL: "https://iam.nohowlab.top/login"
 
   # 内置控制台地址。**初始化时写进内置 OIDC 客户端的回调白名单，之后改配置不回写**，
   # 所以要改只能在初始化前定好；初始化后再改须到「OAuth 客户端」页手工改 redirect_uris。
   consoles:
     platformAdminWeb:
       redirectURIs:
-        - "https://console.nohowlab.top/auth/callback"
+        - "https://iam-console.nohowlab.top/auth/callback"
       postLogoutRedirectURIs:
-        - "https://console.nohowlab.top/login"
+        - "https://iam-console.nohowlab.top/login"
     tenantAdminWeb:
       redirectURIs:
-        - "https://tenant.nohowlab.top/auth/callback"
+        - "https://iam-tenant.nohowlab.top/auth/callback"
       postLogoutRedirectURIs:
-        - "https://tenant.nohowlab.top/login"
+        - "https://iam-tenant.nohowlab.top/login"
 
   # 签名密钥：私钥文件由 compose 挂到 /app/secrets/oidc-key.pem（只读）
   signingKeyID: "prod-oidc-key-1"
@@ -167,8 +167,8 @@ oidc:
 
   # /oidc/* 跨源白名单：两个控制台的 origin 在 issuer 之外，必须列出（含协议与端口，不带路径）
   corsAllowOrigins:
-    - "https://console.nohowlab.top"
-    - "https://tenant.nohowlab.top"
+    - "https://iam-console.nohowlab.top"
+    - "https://iam-tenant.nohowlab.top"
 
 # 临时凭据投递通道：出厂关闭。要发临时密码邮件/短信再按 configuration-reference.md 开
 notify:

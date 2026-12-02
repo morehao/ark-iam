@@ -1,4 +1,4 @@
-# 部署手册（nohowlab.top / 单机 Docker Compose）
+# 部署手册（iam.nohowlab.top / 单机 Docker Compose）
 
 > 配套文件：`docker-compose.yml`（应用层）、`docker-compose.bundled.yml`（可选的数据层）、
 > `nginx/iam.conf`、`nginx/proxy.inc`、`config/config.yaml.example`、`.env.example`。
@@ -12,9 +12,13 @@
 
 | Host | 承载 | 反代到 |
 |---|---|---|
-| `nohowlab.top` | 登录页 + 首次初始化向导（`/login`、`/install`），也是 **OIDC issuer**（`/oidc/*`） | gateway:8100 |
-| `console.nohowlab.top` | 平台管理台（`platform_admin_web`） | gateway:8100 |
-| `tenant.nohowlab.top` | 租户管理台（`tenant_admin_web`） | gateway:8100 |
+| `iam.nohowlab.top` | 登录页 + 首次初始化向导（`/login`、`/install`），也是 **OIDC issuer**（`/oidc/*`） | gateway:8100 |
+| `iam-console.nohowlab.top` | 平台管理台（`platform_admin_web`） | gateway:8100 |
+| `iam-tenant.nohowlab.top` | 租户管理台（`tenant_admin_web`） | gateway:8100 |
+| `nohowlab.top` / `www` | 只做 301 → `https://iam.nohowlab.top` | — |
+
+> 三个 Host 都平铺在裸域下一层，共用一张 `*.nohowlab.top` 泛域名证书。
+> **不要**改成 `console.iam.nohowlab.top` 这种二级子域——那需要另外签发 `*.iam.nohowlab.top`。
 
 ```
 浏览器 ──443──> nginx ──┬─ /            → /opt/ark-iam/web/{login,console,tenant}   (SPA 静态)
@@ -40,17 +44,19 @@ gateway:8100 ──> PostgreSQL / Redis     （已有实例，或 compose 自带
 
 ## 1. 上线前确认
 
-1. **DNS**：三条 A 记录指向服务器公网 IP
+1. **DNS**：四条 A 记录指向服务器公网 IP
    ```
-   nohowlab.top            A  <公网IP>
-   console.nohowlab.top    A  <公网IP>
-   tenant.nohowlab.top     A  <公网IP>
+   iam.nohowlab.top          A  <公网IP>
+   iam-console.nohowlab.top  A  <公网IP>
+   iam-tenant.nohowlab.top   A  <公网IP>
+   nohowlab.top              A  <公网IP>     # 只做 301 → iam.nohowlab.top
    ```
-   （证书是泛域名也仍需要记录名解析；`www` 可选，`iam.conf` 里已把 `www` 301 到裸域）
+   （证书是泛域名也仍需要记录名解析；`www` 可选，`iam.conf` 里 `www` 与裸域都 301 到 `iam`）
 2. **安全组 / 防火墙**：放行 `22`、`80`、`443`；**不要**放行 5432 / 6379 / 8100。
 3. **证书**：`fullchain.pem`（含中间证书）与 `privkey.pem` 放到 `/opt/ark-iam/certs/`，文件名固定。
-   ⚠️ `*.nohowlab.top` **不覆盖裸域** `nohowlab.top`，证书 SAN 必须同时包含
-   `nohowlab.top` 与 `*.nohowlab.top`（或再加 `console.` / `tenant.` 两条）。
+   ⚠️ `*.nohowlab.top` 只覆盖**一层**子域：`iam.` / `iam-console.` / `iam-tenant.` 都在覆盖范围内，
+   但**不覆盖裸域** `nohowlab.top`（301 那个 Host 需要它）。证书 SAN 应同时包含
+   `nohowlab.top` 与 `*.nohowlab.top`。
    核对：`openssl x509 -in fullchain.pem -noout -text | grep -A1 "Subject Alternative Name"`
 
 ---
@@ -260,7 +266,7 @@ curl -s http://127.0.0.1:8100/install/status
 | `no pg_hba.conf entry` | PG 侧未放行 docker 网段 |
 | `WRONGPASS` / `NOAUTH` | Redis 口令缺失或错误 |
 
-浏览器打开 **https://nohowlab.top/install**（`nginx/iam.conf` 里 `/install/initialize` 默认只放行
+浏览器打开 **https://iam.nohowlab.top/install**（`nginx/iam.conf` 里 `/install/initialize` 默认只放行
 `127.0.0.1` 与一个占位 IP —— 先把它改成你的运维出口 IP，`curl ifconfig.me` 可查）：
 
 1. 租户名（默认「平台运营中心」）；
@@ -274,24 +280,24 @@ curl -s http://127.0.0.1:8100/install/status
 ## 9. 验收
 
 ```bash
-curl -s https://nohowlab.top/oidc/.well-known/openid-configuration | head -c 400
-curl -s https://nohowlab.top/oidc/keys | head -c 200
-curl -s https://nohowlab.top/install/status
+curl -s https://iam.nohowlab.top/oidc/.well-known/openid-configuration | head -c 400
+curl -s https://iam.nohowlab.top/oidc/keys | head -c 200
+curl -s https://iam.nohowlab.top/install/status
 
-# 三个 Host 下发的 client_id 必须各不相同（带 Referer 才是真实浏览器行为）
-curl -s https://nohowlab.top/config.json
-curl -s -H 'Referer: https://console.nohowlab.top/login' https://console.nohowlab.top/config.json
-curl -s -H 'Referer: https://tenant.nohowlab.top/login'  https://tenant.nohowlab.top/config.json
+# 期望：前两条 platform_admin_web，第三条 tenant_admin_web（带 Referer 才是真实浏览器行为）
+curl -s https://iam.nohowlab.top/config.json
+curl -s -H 'Referer: https://iam-console.nohowlab.top/login' https://iam-console.nohowlab.top/config.json
+curl -s -H 'Referer: https://iam-tenant.nohowlab.top/login'  https://iam-tenant.nohowlab.top/config.json
 ```
 
 浏览器侧逐项过：
 
-- [ ] `https://nohowlab.top/login` 能打开（不是 404 / 证书错误）
-- [ ] `https://console.nohowlab.top` 跳登录 → 初始管理员登录成功、侧栏菜单出现
-- [ ] `https://tenant.nohowlab.top` 能用同一账号登录（租户管理员视角）
+- [ ] `https://iam.nohowlab.top/login` 能打开（不是 404 / 证书错误）
+- [ ] `https://iam-console.nohowlab.top` 跳登录 → 初始管理员登录成功、侧栏菜单出现
+- [ ] `https://iam-tenant.nohowlab.top` 能用同一账号登录（租户管理员视角）
 - [ ] 平台控制台登出后，刷新租户控制台立即回登录页（共享 Redis 的会话活性校验生效）
 - [ ] 控制台静置超过 token 有效期后仍能续期（iframe 静默续期没被 CSP 挡住）
-- [ ] `https://console.nohowlab.top/config.json` 返回 `clientId: platform_admin_web`
+- [ ] `https://iam-console.nohowlab.top/config.json` 返回 `clientId: platform_admin_web`
 
 ---
 

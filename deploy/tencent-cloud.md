@@ -44,11 +44,15 @@
 
 DNSPod / 云解析 DNS → 域名 → 添加记录，三条 A 记录：
 
-| 主机记录 | 类型 | 记录值 | TTL |
-|---|---|---|---|
-| `@` | A | `<IP>` | 600 |
-| `console` | A | `<IP>` | 600 |
-| `tenant` | A | `<IP>` | 600 |
+| 主机记录 | 类型 | 记录值 | TTL | 说明 |
+|---|---|---|---|---|
+| `iam` | A | `<IP>` | 600 | 登录页 + OIDC issuer |
+| `iam-console` | A | `<IP>` | 600 | 平台管理台 |
+| `iam-tenant` | A | `<IP>` | 600 | 租户管理台 |
+| `@` | A | `<IP>` | 600 | 只做 301 → `iam` |
+
+> 三个业务 Host 都是一层子域，共用一张 `*.nohowlab.top`。**不要**用
+> `console.iam.nohowlab.top` 这类二级子域——泛域名证书不覆盖二层，得另签 `*.iam.nohowlab.top`。
 
 ### 4. 下载证书（Nginx 格式）
 
@@ -62,8 +66,10 @@ SSL 证书控制台 → 目标证书 → 下载 → **Nginx**。解压得到 `<�
 openssl x509 -in <域名>_bundle.crt -noout -text | grep -A1 "Subject Alternative Name"
 ```
 
-必须同时出现 `DNS:nohowlab.top` 与 `DNS:*.nohowlab.top`。腾讯云二级泛域名证书按文档会一并覆盖裸域，
-但仍以这条命令的输出为准——裸域缺了，登录页那台 Host 会证书不匹配。
+必须同时出现 `DNS:nohowlab.top` 与 `DNS:*.nohowlab.top`。`iam.nohowlab.top`、`iam-console.nohowlab.top`、
+`iam-tenant.nohowlab.top` 都是一层子域，被 `*.nohowlab.top` 覆盖；裸域那两条（301 跳转）需要
+`DNS:nohowlab.top` 本身——泛域名**不含**裸域。腾讯云二级泛域名证书按文档会一并覆盖裸域，
+但仍以这条命令的输出为准：裸域缺了，`https://nohowlab.top` 会证书不匹配。
 
 ---
 
@@ -306,7 +312,7 @@ docker compose logs --tail=50 gateway
 
 ### 21. 浏览器完成初始化
 
-打开 **https://nohowlab.top/install**：
+打开 **https://iam.nohowlab.top/install**：
 
 1. 租户名 —— 默认「平台运营中心」，可直接下一步；
 2. 管理员 —— 用户名、口令（8–128 位，含大小写与数字）、姓名、邮箱或手机号（至少一个）；
@@ -337,13 +343,13 @@ docker compose exec nginx nginx -t && docker compose exec nginx nginx -s reload
 
 ```bash
 # 🖥 本地
-H=nohowlab.top
+H=iam.nohowlab.top
 curl -s https://$H/install/status                                      # initialized:true
 curl -s https://$H/oidc/.well-known/openid-configuration | head -c 300
 curl -s https://$H/oidc/keys | head -c 120
 
-curl -s -H "Referer: https://console.nohowlab.top/login" https://console.nohowlab.top/config.json | grep -o '"clientId":"[^"]*"'
-curl -s -H "Referer: https://tenant.nohowlab.top/login"  https://tenant.nohowlab.top/config.json  | grep -o '"clientId":"[^"]*"'
+curl -s -H "Referer: https://iam-console.nohowlab.top/login" https://iam-console.nohowlab.top/config.json | grep -o '"clientId":"[^"]*"'
+curl -s -H "Referer: https://iam-tenant.nohowlab.top/login"  https://iam-tenant.nohowlab.top/config.json  | grep -o '"clientId":"[^"]*"'
 ```
 
 期望：前两条都是 `platform_admin_web`，第三条是 `tenant_admin_web`。若租户控制台也返回
@@ -352,9 +358,9 @@ curl -s -H "Referer: https://tenant.nohowlab.top/login"  https://tenant.nohowlab
 
 ### 24. 浏览器
 
-- [ ] `https://nohowlab.top/login` 正常显示登录页，无证书告警
-- [ ] `https://console.nohowlab.top` 跳登录 → 初始管理员能进，侧栏菜单出现
-- [ ] `https://tenant.nohowlab.top` 同一账号能进
+- [ ] `https://iam.nohowlab.top/login` 正常显示登录页，无证书告警
+- [ ] `https://iam-console.nohowlab.top` 跳登录 → 初始管理员能进，侧栏菜单出现
+- [ ] `https://iam-tenant.nohowlab.top` 同一账号能进
 - [ ] 平台控制台登出后，刷新租户控制台立即回到登录页（共享 Redis 的会话活性校验生效）
 - [ ] 控制台静置超过 token 有效期仍能用（iframe 静默续期没被 CSP 挡住）
 
