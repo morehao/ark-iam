@@ -433,15 +433,19 @@ func (svc *domainSvc) activateDedicatedConsole(ctx context.Context, tx *tenantdo
 		return code.GetError(code.DomainUpdateError)
 	}
 	if existing == nil || existing.ID == "" {
-		redirectURI := "https://" + primaryHost + "/admin/callback"
+		// D 控制台前端复用租户台 SPA：授权回调走 /auth/callback（前端默认），兼容保留 /admin/callback；
+		// 登出回跳走该域 /login（否则 end_session 带 post_logout_redirect_uri 会被 OP 判 invalid）。
+		redirectURI := "https://" + primaryHost + "/auth/callback"
+		adminRedirectURI := "https://" + primaryHost + "/admin/callback"
+		logoutRedirectURI := "https://" + primaryHost + "/login"
 		clientEntity := &model.ApplicationClientEntity{
 			TenantID:                tenantID,
 			AppID:                   app.ID,
 			Code:                    clientCode,
 			Issuer:                  issuer,
 			Name:                    "租户管理控制台",
-			RedirectURIs:            model.RedirectURIList{redirectURI},
-			PostLogoutRedirectURIs:  model.PostLogoutRedirectURIList{},
+			RedirectURIs:            model.RedirectURIList{redirectURI, adminRedirectURI},
+			PostLogoutRedirectURIs:  model.PostLogoutRedirectURIList{logoutRedirectURI},
 			GrantTypes:              model.GrantTypeList{model.GrantTypeAuthorizationCode},
 			ResponseTypes:           model.ResponseTypeList{model.ResponseTypeCode},
 			TokenEndpointAuthMethod: model.TokenEndpointAuthMethodNone,

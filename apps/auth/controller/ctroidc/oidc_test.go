@@ -16,6 +16,7 @@ import (
 	"github.com/morehao/ark-iam/apps/auth/dto/dtooidc"
 	"github.com/morehao/ark-iam/apps/auth/service/svcoidc"
 	pkgconfig "github.com/morehao/ark-iam/pkg/config"
+	"github.com/morehao/ark-iam/pkg/oidcctx"
 	"github.com/morehao/ark-iam/pkg/sso"
 )
 
@@ -399,5 +400,28 @@ func TestSSOLoginRedirectsToLoginOnOtherSilentLoginFailures(t *testing.T) {
 	}
 	if sc := resp.Header().Get("Set-Cookie"); !strings.Contains(sc, sso.SessionCookieName) {
 		t.Fatalf("expected SSO session cookie to be cleared, got Set-Cookie=%q", sc)
+	}
+}
+
+// TestLoginPageURLFollowsRequestIssuer 多 issuer：登录页地址必须跟随请求 Host 的 issuer（D 域），
+// 否则 D 域登录被弹到中央登录页 → 回调 issuer=中央 → client not found。
+func TestLoginPageURLFollowsRequestIssuer(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	config.Conf = &pkgconfig.Config{OIDC: pkgconfig.OIDC{FrontendLoginURL: "https://iam.example.com/login"}}
+
+	// 无 issuer 上下文（平台中央/单 issuer）→ 回落全局 frontendLoginURL
+	ctx0, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx0.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	if got := loginPageURL(ctx0); got != "https://iam.example.com/login" {
+		t.Fatalf("无 issuer 应回落 frontendLoginURL，got %q", got)
+	}
+
+	// 携带 D 域 issuer 上下文 → 派生 {D 域}/login
+	ctxD, _ := gin.CreateTestContext(httptest.NewRecorder())
+	reqD := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqD = reqD.WithContext(oidcctx.WithIssuer(reqD.Context(), "https://tenant-a.example.com/oidc"))
+	ctxD.Request = reqD
+	if got := loginPageURL(ctxD); got != "https://tenant-a.example.com/login" {
+		t.Fatalf("D 域 issuer 应派生自身域 /login，got %q", got)
 	}
 }

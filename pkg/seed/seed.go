@@ -200,16 +200,55 @@ func bootstrapAll(ctx context.Context, db *gorm.DB, rep *Report, def Definition)
 	return nil
 }
 
-// seedPlatformConsoleBinding 播种平台 Host 的 console binding（kind=platform，直接 enable）。
-// host 取 URL(oidc.issuer).Host；client_id/audience 用平台控制台 client（platform_admin_web）。
-// 缺失只告警不硬启动失败（DG-INSTALL-1）；已存在即跳过（运维可后续在控制台调整）。
+// seedPlatformConsoleBinding 播种平台 issuer 的 console binding（kind=platform，直接 enable）。
+//
+// 多 issuer 下「平台 issuer」不止一个入口 Host：issuer 本身（中央域）以及两个控制台前端域
+// （iam-platform / iam-tenant）都是平台 issuer 的合法 platform Host，各自的 /config.json 与
+// /v1/* 业务 API 都需要被 Host 解析识别（否则 enableHostBinding=true 后非 binding 的 Host 一律 404）。
+// 因此这里为三类 Host 各播种一条 kind=platform binding：
+//   - issuer 域（url(oidc.issuer).Host）        → client platform_admin_web
+//   - 平台控制台前端域（Consoles.PlatformAdminWeb）→ client platform_admin_web
+//   - 租户控制台前端域（Consoles.TenantAdminWeb）  → client tenant_admin_web
+// 三者共享平台 issuer；缺哪个就补哪条，已存在即跳过（运维可后续在控制台调整）。
+// 缺失只告警不硬启动失败（DG-INSTALL-1）。
 func seedPlatformConsoleBinding(ctx context.Context, db *gorm.DB, rep *Report, tenant *model.TenantEntity, def Definition) error {
 	u, err := url.Parse(def.Issuer)
 	if err != nil || u.Host == "" {
 		return fmt.Errorf("seed platform binding: invalid issuer %q: %w", def.Issuer, err)
 	}
-	host := u.Host
-	// 已存在（同 host + kind=platform，未删除）则跳过。
+
+	platformRedirect := ""
+	if len(def.Consoles.PlatformAdminWeb.RedirectURIs) > 0 {
+		platformRedirect = def.Consoles.PlatformAdminWeb.RedirectURIs[0]
+	}
+	tenantRedirect := ""
+	if len(def.Consoles.TenantAdminWeb.RedirectURIs) > 0 {
+		tenantRedirect = def.Consoles.TenantAdminWeb.RedirectURIs[0]
+	}
+
+	type target struct {
+		host     string
+		clientID string
+		redirect string
+	}
+	targets := []target{
+		{host: u.Host, clientID: model.SeedBuiltinClientPlatformAdminWeb, redirect: platformRedirect},
+		{host: hostOfFirstURI(def.Consoles.PlatformAdminWeb.RedirectURIs), clientID: model.SeedBuiltinClientPlatformAdminWeb, redirect: platformRedirect},
+		{host: hostOfFirstURI(def.Consoles.TenantAdminWeb.RedirectURIs), clientID: model.SeedBuiltinClientTenantAdminWeb, redirect: tenantRedirect},
+	}
+	for _, t := range targets {
+		if t.host == "" {
+			continue
+		}
+		if err := seedOnePlatformBinding(ctx, db, rep, tenant, def.Issuer, t.host, t.clientID, t.redirect); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// seedOnePlatformBinding 为单个平台 Host 播种 kind=platform binding（已存在则跳过）。
+func seedOnePlatformBinding(ctx context.Context, db *gorm.DB, rep *Report, tenant *model.TenantEntity, issuer, host, clientID, redirect string) error {
 	var existing model.ConsoleBindingEntity
 	if e := db.Where("host = ? AND kind = ? AND deleted_at IS NULL", host, model.ConsoleBindingKindPlatform).
 		First(&existing).Error; e == nil && existing.ID != "" {
@@ -217,16 +256,12 @@ func seedPlatformConsoleBinding(ctx context.Context, db *gorm.DB, rep *Report, t
 	} else if e != nil && !errors.Is(e, gorm.ErrRecordNotFound) {
 		return fmt.Errorf("seed platform binding query fail: %w", e)
 	}
-	redirect := ""
-	if len(def.Consoles.PlatformAdminWeb.RedirectURIs) > 0 {
-		redirect = def.Consoles.PlatformAdminWeb.RedirectURIs[0]
-	}
 	binding := &model.ConsoleBindingEntity{
 		Host:        host,
 		TenantID:    tenant.ID,
-		Issuer:      def.Issuer,
-		ClientID:    model.SeedBuiltinClientPlatformAdminWeb,
-		Audience:    model.SeedBuiltinClientPlatformAdminWeb,
+		Issuer:      issuer,
+		ClientID:    clientID,
+		Audience:    clientID,
 		RedirectURI: redirect,
 		Kind:        model.ConsoleBindingKindPlatform,
 		Status:      model.ConsoleBindingStatusEnable,
@@ -235,8 +270,20 @@ func seedPlatformConsoleBinding(ctx context.Context, db *gorm.DB, rep *Report, t
 		return fmt.Errorf("seed platform binding create fail: %w", e)
 	}
 	rep.created(model.SeedEntityConsoleBinding, host)
-	glog.Infof(ctx, "[seed] platform console binding created, host:%s", host)
+	glog.Infof(ctx, "[seed] platform console binding created, host:%s, client:%s", host, clientID)
 	return nil
+}
+
+// hostOfFirstURI 取回调 URL 列表首个地址的 host（去端口）；空/非法返回 ""。
+func hostOfFirstURI(uris []string) string {
+	if len(uris) == 0 {
+		return ""
+	}
+	u, err := url.Parse(uris[0])
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return u.Host
 }
 
 // ---------- 各实体种子实现 ----------

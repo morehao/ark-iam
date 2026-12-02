@@ -54,13 +54,23 @@ func Register(authRG *gin.RouterGroup, protocolEngine *gin.RouterGroup, db gormd
 	// 否则 /me、/me/sessions 等取不到 Operator，会误报「用户不存在」。
 	// 这里在注册业务路由前对该组挂中间件，使其在 gateway 聚合部署与 auth 独立部署下行为一致。
 	var verifier contract.Verifier
+	var verifierBuilder pkgmiddleware.VerifierBuilder
 	if buildVerifier != nil && ks != nil {
 		verifier = buildVerifier(ks, authIssuer())
+		// 多 issuer：按请求 issuer 动态构造验签器（用该 issuer 的公钥验证其 token）。
+		// buildVerifier 是 2 参（ks,issuer）；适配为中间件的 3 参 VerifierBuilder（忽略 audiences，
+		// /v1/auth/* 有意不收紧 aud）。
+		verifierBuilder = func(k contract.KeySource, issuer string, _ []string) contract.Verifier {
+			return buildVerifier(k, issuer)
+		}
 	}
 	authOpts := append([]pkgmiddleware.AuthOption{
 		pkgmiddleware.WithOIDCKeySource(ks),
 		pkgmiddleware.WithVerifier(verifier),
 	}, authmiddleware.OIDCBusinessAuthOptions()...)
+	if verifierBuilder != nil {
+		authOpts = append(authOpts, pkgmiddleware.WithVerifierBuilder(verifierBuilder))
+	}
 	authRG.Use(pkgmiddleware.OIDCAuth(authOpts...))
 	registerRouter(authRG, protocolEngine, db, oidcCtr, opts)
 	return ks

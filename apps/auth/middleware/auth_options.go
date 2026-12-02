@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 
+	"github.com/gin-gonic/gin"
 	"github.com/morehao/ark-iam/apps/auth/config"
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	pkgmiddleware "github.com/morehao/ark-iam/pkg/middleware"
@@ -20,6 +21,15 @@ func OIDCBusinessAuthOptions() []pkgmiddleware.AuthOption {
 		// 因此只校验 iss（必须是本 OP），aud 由各业务应用（RP）自行收紧。
 		opts = append(opts, pkgmiddleware.WithOIDCIssuer(config.Conf.OIDC.Issuer))
 	}
+	// 多 issuer：按请求 issuer（Host binding 写入 oidcctx）覆盖静态 issuer；aud 不收紧（空）。
+	// 配合 router 注入的 WithVerifierBuilder，D 域（issuer=D）的 /v1/auth/*（userinfo、me/tenants 等）
+	// 才能用 D issuer 的公钥验 D token；缺此则回退静态平台 issuer 验签器 → bad issuer → 401。
+	opts = append(opts, pkgmiddleware.WithRequestIssuerAudience(func(c *gin.Context) (string, []string, bool) {
+		if iss, ok := oidcctx.IssuerFromContext(c.Request.Context()); ok && iss != "" {
+			return iss, nil, true
+		}
+		return "", nil, false
+	}))
 	ssoStore := sso.NewSSOSessionStore()
 	opts = append(opts,
 		pkgmiddleware.WithAuthSkipPaths(

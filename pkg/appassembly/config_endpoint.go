@@ -63,6 +63,14 @@ func (a *App) MountConfig(engine *gin.Engine, basePath string) error {
 			consoles["platformAdminWeb"] = a.cfg.Raw.OIDC.Consoles.PlatformAdminWeb.EffectiveInitiateLoginURI()
 			consoles["tenantAdminWeb"] = a.cfg.Raw.OIDC.Consoles.TenantAdminWeb.EffectiveInitiateLoginURI()
 		}
+		// 租户自定义域（kind=tenant）的控制台入口就是**该域自身**：登录页无 authRequestID 时
+		// 应送回本域（tenant SPA 根），而不是全局 oidc.consoles 指向的平台台/内置租户台。
+		// 否则 D 域登出回跳 /login 会被登录页兜底跳去平台台（多 issuer 下错域）。
+		if rr, ok := resolveFromContext(c); ok && rr != nil && rr.Kind == model.ConsoleBindingKindTenant && rr.Host != "" {
+			self := requestBaseURL(c)
+			consoles["platformAdminWeb"] = self + "/"
+			consoles["tenantAdminWeb"] = self + "/"
+		}
 
 		c.JSON(http.StatusOK, gin.H{
 			"consoles":     consoles,

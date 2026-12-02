@@ -29,6 +29,10 @@ func (a *App) authMiddlewareForGroup(conf *pkgconfig.Config, audience string) []
 	opts := []middleware.AuthOption{
 		middleware.WithOIDCKeySource(a.keySource),
 		middleware.WithVerifier(verifier),
+		// 多 issuer 关键：按请求 issuer 动态构造验签器（用该 issuer 的公钥验证其签发的 token）。
+		// 只注入静态 verifier 时，WithRequestIssuerAudience 解析出的 D issuer 拿不到 builder，
+		// 会回退到"平台 issuer 静态验签器"校验 D token → bad issuer → D 域 /v1/* 全 401。
+		middleware.WithVerifierBuilder(a.newVerifier),
 	}
 	if issuer != "" {
 		opts = append(opts, middleware.WithOIDCIssuer(issuer))

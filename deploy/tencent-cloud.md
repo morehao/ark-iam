@@ -706,8 +706,15 @@ ls -l /opt/ark-iam/certs/                           # 证书时间戳（acme.sh 
 完整语义见 [configuration-reference.md §8.5](../docs/design/configuration-reference.md)。
 
 ### 11.1 前置（缺一不可）
-1. 平台已用 `enableHostBinding: false` 完成 `/install/initialize`（§7）——它会播种平台 console binding
-   （`host = url(oidc.issuer).Host`）与两个内置 client。
+1. 平台已用 `enableHostBinding: false` 完成 `/install/initialize`（§7）——它会播种**平台 issuer 的三个**
+   console binding（三者共享平台 issuer，均为 `kind=platform`）：issuer 域（`url(oidc.issuer).Host`，如
+   `iam.nohowlab.top`）→ `platform_admin_web`、平台台前端域（`oidc.consoles.platformAdminWeb` 回调域，
+   如 `iam-platform.nohowlab.top`）→ `platform_admin_web`、租户台前端域（`oidc.consoles.tenantAdminWeb`
+   回调域，如 `iam-tenant.nohowlab.top`）→ `tenant_admin_web`；以及两个内置 client。
+   > **为什么平台前端域也要 binding**：`enableHostBinding=true` 后网关只认 binding 里的 Host，其余一律
+   > 404（含 `/config.json` 与 `/v1/*` 业务 API）。`iam-platform` / `iam-tenant` 是平台 issuer 的合法
+   > **入口 Host**（前端仍同源从自身域取 config、`/v1` 经 nginx 反代到网关），故必须各自有 platform binding。
+   > **存量库**（已初始化不会重跑种子）需手工补这两条（见 §11.5）。
 2. 目标租户自定义域的 **A 记录 → 本机公网 IP** 已生效（`dig <域> +short` 返回本机 IP）。
 3. 该域已按 §1.4.1 单独签发证书、按 §5.4.1 加好 nginx 443 server（Host 透传）。
 
@@ -757,11 +764,74 @@ curl -s https://tenant-a.nohowlab.top/oidc/.well-known/openid-configuration | gr
 for p in /v1/platform/tenants /v1/rp/directory/x /install/status; do
   curl -s -o /dev/null -w "$p -> %{http_code}\n" https://tenant-a.nohowlab.top$p; done
 ```
-浏览器：打开 `https://tenant-a.nohowlab.top` → 跳该域自己的 `/oidc/sso-login` 登录 → 回调落该域 `/admin/callback` →
+浏览器：打开 `https://tenant-a.nohowlab.top` → 跳该域自己的 `/oidc/sso-login` 登录（**登录页在 `tenant-a.nohowlab.top/login`**）→ 回调落该域 `/auth/callback` →
 拿到 `iss=该域 issuer`、`aud=tenant_console` 的 access_token。**整条登录必须始终停在该域，不能弹回中央域**
 （否则 `client not found`，见 configuration-reference.md §8.5「登录跳转的 issuer」）。
 
 > 回滚：只改 `enableHostBinding: false` + 重启即回单 issuer；binding/证书/nginx 保留，下次要开可直接复用。
+
+### 11.5 存量库手工补平台前端域 binding（已初始化未重跑种子时）
+种子只在首次初始化跑一次。存量库开启 `enableHostBinding` 前，确认平台前端域已有 platform binding；
+缺则按数据补（`tenant_id` 取平台租户、`issuer` 取平台 issuer）：
+
+```sql
+-- 用平台控制台接口核对/补更稳妥；下面是直接补数据的等价 SQL（(host,kind) 唯一）
+INSERT INTO iam_console_binding (id,created_at,updated_at,host,tenant_id,issuer,client_id,audience,redirect_uri,kind,status)
+SELECT gen_random_uuid(), now(), now(), v.host, t.id, v.issuer, v.client, v.client, v.redirect, 'platform', 'enable'
+FROM (VALUES
+  ('iam-platform.nohowlab.top','https://iam.nohowlab.top/oidc','platform_admin_web','https://iam-platform.nohowlab.top/auth/callback'),
+  ('iam-tenant.nohowlab.top','https://iam.nohowlab.top/oidc','tenant_admin_web','https://iam-tenant.nohowlab.top/auth/callback')
+) AS v(host,issuer,client,redirect)
+JOIN iam_tenant t ON t.code='t_platform' AND t.deleted_at IS NULL
+WHERE NOT EXISTS (SELECT 1 FROM iam_console_binding b
+  WHERE b.host=v.host AND b.kind='platform' AND b.deleted_at IS NULL);
+```
+
+校验：`curl -H "Host: iam-platform.nohowlab.top" http://127.0.0.1:8100/v1/auth/userinfo` 应返回
+401（需鉴权）而非 404（未知 Host）。`iam-tenant` 同理。
+
+### 11.6 D 域登录页部署（让自定义域用户在**自己的域**登录，issuer 全程不变）
+多 issuer 下每个 D 域必须有**自己的登录页**（登录 UI 的 base 来自该域 `/config.json` 的 issuer，
+凭证提交到该域 `/oidc/login`）。否则 D 域 sso-login 会把用户弹到中央域登录页，登录在中央域完成、
+回调 issuer=中央 → 反查 D 的 client 报 `client not found`。落地三件事：
+
+1. **登录页（login-web）按子路径构建**：D 域的登录页挂在 `/login` 子路径（与租户台 SPA 同域）。
+   以 `--base=/login/` 单独构建一份，产物放独立目录（勿覆盖中央域的 login-web）：
+   ```bash
+   # 🖥 本地（仓库根）
+   cd apps/login-web && ./node_modules/.bin/vite build --base=/login/ && cd -
+   rsync -az --delete apps/login-web/dist/ ubuntu@$H:/opt/ark-iam/web/login-d/
+   ```
+   > 中央域（iam.nohowlab.top）仍用默认 `--base=/` 的 login-web（`pnpm build:login`）放 `web/login`。
+   > 两份产物不同 base，必须分开目录。
+
+2. **D 域 nginx 追加 `/login` 静态托管 + `/install/status` 显式 404**（在 D 域 443 server 块内）：
+   ```nginx
+   # 登录页：login-web 以 base=/login/ 构建，托管在 web/login-d
+   location = /login { return 302 /login/$is_args$args; }   # 保留 authRequestID（$is_args$args 不可省）
+   location /login/assets/ { alias /opt/ark-iam/web/login-d/assets/; expires 7d;
+                             add_header Cache-Control "public, immutable"; try_files $uri =404; }
+   location /login/ { alias /opt/ark-iam/web/login-d/; try_files $uri $uri/ /login/index.html; }
+   # D 域不暴露初始化端点：显式 404（否则 SPA 兜底返回 HTML 200，login-web 的 InstallGuard 误判未初始化跳 /install）
+   location = /install/status { return 404; }
+   ```
+   改完 `nginx -t && systemctl reload nginx`。
+
+3. **`tenant_console` 的 redirect_uris 要含前端实际回调路径 `/auth/callback`、post_logout_redirect_uris 要含 `/{域}/login`**：
+   新版 `activate` 已同时写入 `/auth/callback` + `/admin/callback` 与登出回跳 `/login`；**存量 D 租户**（早期
+   activate 只写了 `/admin/callback`、登出白名单为空）需核对补齐，否则登录报 `redirect_uri is missing`、
+   登出报 `post_logout_redirect_uri invalid`：
+   ```sql
+   UPDATE iam_application_client
+   SET redirect_uris='["https://<该域>/auth/callback","https://<该域>/admin/callback"]'::json,
+       post_logout_redirect_uris='["https://<该域>/login"]'::json,
+       updated_at=now()
+   WHERE code='tenant_console' AND issuer='https://<该域>/oidc' AND deleted_at IS NULL;
+   ```
+
+> 本节多项依赖后端「按请求 issuer 验签」修复（`appassembly`/`apps/auth` 注入 VerifierBuilder）：
+> 否则 D token（iss=D）打该域 `/v1/*` 会 401 `bad issuer`，登录后即被踢回登录页。见最近一次
+> `fix(appassembly)` / `fix(auth)` 提交。
 
 ---
 

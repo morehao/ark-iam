@@ -19,9 +19,25 @@ import (
 	"github.com/morehao/ark-iam/apps/auth/middleware"
 	"github.com/morehao/ark-iam/apps/auth/service/svcoidc"
 	"github.com/morehao/ark-iam/pkg/oidckit"
+	"github.com/morehao/ark-iam/pkg/oidcctx"
 	"github.com/morehao/ark-iam/pkg/sso"
 	"github.com/morehao/golib/biz/gcontext/gincontext"
 )
+
+// loginPageURL 返回当前请求应跳转的登录页地址（多 issuer）：
+// 优先用请求 Host 解析出的 issuer 域派生 `{issuerOrigin}/login`（D 租户自定义域登录停留在该域）；
+// 未命中（平台中央 / 单 issuer / 未启用 Host 绑定）回落全局 oidc.frontendLoginURL。
+// 理由：login-web 是 OP 登录 UI，凭证提交到「自身所在域」的 /oidc/login，其 base 来自自身域的
+// /config.json（issuer=自身域）。因此登录页必须与请求 issuer 同域，否则登录在中央域完成、回调
+// issuer 变中央，按 (issuer, code) 反查 D 的 client 会 client not found。见 configuration-reference §8.5。
+func loginPageURL(ctx *gin.Context) string {
+	if v, ok := oidcctx.IssuerFromContext(ctx.Request.Context()); ok && v != "" {
+		if u, err := url.Parse(v); err == nil && u.Scheme != "" && u.Host != "" {
+			return u.Scheme + "://" + u.Host + "/login"
+		}
+	}
+	return config.Conf.OIDC.FrontendLoginURL
+}
 
 type OIDCCtr struct {
 	provider    *svcoidc.OIDCProvider
@@ -246,13 +262,13 @@ p{margin:0;font-size:14px;line-height:1.7;color:#646a73}
 func (ctr *OIDCCtr) SSOLogin(ctx *gin.Context) {
 	authRequestID := ctx.Query("authRequestID")
 	if authRequestID == "" {
-		ctx.Redirect(302, config.Conf.OIDC.FrontendLoginURL)
+		ctx.Redirect(302, loginPageURL(ctx))
 		return
 	}
 
 	sessionID, err := ctx.Cookie(sso.SessionCookieName)
 	if err != nil {
-		frontendURL := config.Conf.OIDC.FrontendLoginURL + "?authRequestID=" + url.QueryEscape(authRequestID)
+		frontendURL := loginPageURL(ctx) + "?authRequestID=" + url.QueryEscape(authRequestID)
 		ctx.Redirect(302, frontendURL)
 		return
 	}
@@ -275,7 +291,7 @@ func (ctr *OIDCCtr) SSOLogin(ctx *gin.Context) {
 			sameSite = config.Conf.OIDC.CookieSameSiteMode()
 		}
 		sso.ClearSessionCookie(ctx, sso.SessionCookieName, domain, secure, sameSite)
-		frontendURL := config.Conf.OIDC.FrontendLoginURL + "?authRequestID=" + url.QueryEscape(authRequestID)
+		frontendURL := loginPageURL(ctx) + "?authRequestID=" + url.QueryEscape(authRequestID)
 		ctx.Redirect(302, frontendURL)
 		return
 	}
@@ -357,7 +373,7 @@ func (ctr *OIDCCtr) EndSession(ctx *gin.Context) {
 // 清除 SSO cookie 后跳回前端登录页。
 func (ctr *OIDCCtr) LoggedOut(ctx *gin.Context) {
 	clearSSOCookie(ctx)
-	ctx.Redirect(302, config.Conf.OIDC.FrontendLoginURL)
+	ctx.Redirect(302, loginPageURL(ctx))
 }
 
 // clearSSOCookie 依据配置清除 SSO 会话 cookie（Secure/SameSite 与写入时一致，L2）。
