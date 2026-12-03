@@ -16,12 +16,15 @@ const (
 	AuthAppAccessDeniedError = 110016
 	// AuthLogoutAllDisabledError D 租户 Host 不支持 /logoutAll（不做 D 跨 issuer 全局登出，返回业务码 110017）。
 	AuthLogoutAllDisabledError = 110017
-	InviteGetDetailError       = 110030
-	InviteInvalidError         = 110031
-	InviteExpiredError         = 110032
-	InviteCreateError          = 110033
-	InviteRevokeError          = 110034
-	InviteGetPageListError     = 110035
+	// AuthExternalExchangeForbiddenError 调外部主体换取接口(external/exchange)的机器主体未获 external:exchange 授权
+	// （非目标租户 machine 服务账号 / 非 API Key 通道）。HTTP 403，om 侧按"登录失败"处理。
+	AuthExternalExchangeForbiddenError = 110018
+	InviteGetDetailError               = 110030
+	InviteInvalidError                 = 110031
+	InviteExpiredError                 = 110032
+	InviteCreateError                  = 110033
+	InviteRevokeError                  = 110034
+	InviteGetPageListError             = 110035
 	// 可信邮箱验证（S10 前置 B1）：发起验证 / 回调确认。
 	EmailVerificationSendError      = 110040 // 发起验证失败（无邮箱/发信异常等）
 	EmailVerificationNoPrimaryEmail = 110041 // 当前账号未设置 primary_email，无法验证
@@ -58,25 +61,26 @@ const (
 // 原 auth 段 101000~101005 随管理面迁出 platformadmin 而废弃；auth 运行时登录链路沿用认证类错误码。
 
 var authErrorMsgMap = gerror.CodeMsgMap{
-	AuthIdentifierRequiredError:       "用户标识不能为空",
-	AuthLoginFailedError:              "登录失败",
-	AuthRegisterFailedError:           "注册失败",
-	AuthJoinNotAllowedError:           "无权加入该租户",
-	AuthTenantRegisterNotAllowedError: "该应用未开放注册",
-	AuthJoinPolicyCheckError:          "加入租户策略校验失败",
-	AuthLogoutAllDisabledError:        "D 租户不支持全局登出",
-	AuthAppAccessDeniedError:          "你未被授权使用该应用，请联系所在租户的管理员分配",
-	InviteGetDetailError:              "获取邀请信息失败",
-	InviteInvalidError:                "邀请码无效",
-	InviteExpiredError:                "邀请码已过期",
-	InviteCreateError:                 "创建邀请失败",
-	InviteRevokeError:                 "撤销邀请失败",
-	InviteGetPageListError:            "获取邀请列表失败",
-	EmailVerificationSendError:        "发送验证邮件失败",
-	EmailVerificationNoPrimaryEmail:   "当前账号未设置主邮箱，无法发起验证",
-	EmailVerificationTokenInvalid:     "验证链接无效或已使用",
-	EmailVerificationTokenExpired:     "验证链接已过期",
-	EmailVerificationConfirmError:     "邮箱验证确认失败",
+	AuthIdentifierRequiredError:        "用户标识不能为空",
+	AuthLoginFailedError:               "登录失败",
+	AuthRegisterFailedError:            "注册失败",
+	AuthJoinNotAllowedError:            "无权加入该租户",
+	AuthTenantRegisterNotAllowedError:  "该应用未开放注册",
+	AuthJoinPolicyCheckError:           "加入租户策略校验失败",
+	AuthLogoutAllDisabledError:         "D 租户不支持全局登出",
+	AuthExternalExchangeForbiddenError: "无权调用外部身份换取接口",
+	AuthAppAccessDeniedError:           "你未被授权使用该应用，请联系所在租户的管理员分配",
+	InviteGetDetailError:               "获取邀请信息失败",
+	InviteInvalidError:                 "邀请码无效",
+	InviteExpiredError:                 "邀请码已过期",
+	InviteCreateError:                  "创建邀请失败",
+	InviteRevokeError:                  "撤销邀请失败",
+	InviteGetPageListError:             "获取邀请列表失败",
+	EmailVerificationSendError:         "发送验证邮件失败",
+	EmailVerificationNoPrimaryEmail:    "当前账号未设置主邮箱，无法发起验证",
+	EmailVerificationTokenInvalid:      "验证链接无效或已使用",
+	EmailVerificationTokenExpired:      "验证链接已过期",
+	EmailVerificationConfirmError:      "邮箱验证确认失败",
 }
 
 var userAuthErrorMsgMap = gerror.CodeMsgMap{

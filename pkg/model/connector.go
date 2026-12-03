@@ -22,8 +22,9 @@ type ConnectorProtocol string
 
 // 连接器协议取值（禁止硬编码）。
 const (
-	ConnectorProtocolOIDC   ConnectorProtocol = "oidc"   // OIDC 协议
-	ConnectorProtocolOAuth2 ConnectorProtocol = "oauth2" // OAuth2 协议
+	ConnectorProtocolOIDC     ConnectorProtocol = "oidc"     // OIDC 协议
+	ConnectorProtocolOAuth2   ConnectorProtocol = "oauth2"   // OAuth2 协议
+	ConnectorProtocolExternal ConnectorProtocol = "external" // 外部主体联邦：服务端静默换取（如小程序 openid），不走浏览器跳转授权
 )
 
 // ConnectorProvider 连接器身份提供商（字典值，落 connector.provider 与 user_identity.provider）。
