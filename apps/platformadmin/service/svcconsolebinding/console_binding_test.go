@@ -22,7 +22,7 @@ func newTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := db.AutoMigrate(&model.ConsoleBindingEntity{}); err != nil {
+	if err := db.AutoMigrate(&model.ConsoleBindingEntity{}, &model.TenantEntity{}); err != nil {
 		t.Fatalf("auto migrate: %v", err)
 	}
 	dbclient.RegisterDBForTest(dbclient.ServiceNameIam, db)

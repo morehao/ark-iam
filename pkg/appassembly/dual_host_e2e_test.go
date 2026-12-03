@@ -100,6 +100,7 @@ func seedDedicatedTenant(t *testing.T, app *App, ctx context.Context) {
 }
 
 // dualHostEngine 构造：HostResolveMiddleware + /config.json + 占位 /v1/platform 与 /v1/auth 路由。
+// app 为公共 gateway（无 pin）：只承载 platform/central Host，D Host 显式 404（v3 §5.4 拓扑反转）。
 func dualHostEngine(t *testing.T, app *App) *gin.Engine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
@@ -113,6 +114,20 @@ func dualHostEngine(t *testing.T, app *App) *gin.Engine {
 	return e
 }
 
+// dedicatedDEngine 构造 D 专用实例（pin=e2eD 租户）的引擎：只接受该租户 D Host（v3 §5.4 拓扑）。
+// 复用 bootDualHostApp 的同一 DB（App 单例限制下用轻量 App 共享 dbGetter，不走 New）。
+func dedicatedDEngine(t *testing.T, shared *App, pin string) *gin.Engine {
+	t.Helper()
+	dapp := &App{
+		cfg:      Config{PinnedTenant: pin, DedicatedD: true, Raw: shared.cfg.Raw},
+		dbGetter: shared.dbGetter,
+		redis:    shared.redis,
+		setting:  shared.setting,
+		keySource: shared.keySource,
+	}
+	return dualHostEngine(t, dapp)
+}
+
 func doReq(e *gin.Engine, host, path string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodGet, "http://"+host+path, nil)
 	req.Host = host
@@ -122,12 +137,13 @@ func doReq(e *gin.Engine, host, path string) *httptest.ResponseRecorder {
 }
 
 // TestE2EDualHostConfigIssuerPerHost：/config.json 按 Host 返回各自 binding 的 issuer。
+// 平台 Host 走公共 gateway；D Host 走 D 专用实例（pin=td_e2e_1）。
 func TestE2EDualHostConfigIssuerPerHost(t *testing.T) {
 	app := bootDualHostApp(t)
-	e := dualHostEngine(t, app)
 
-	// 平台 Host：host 取平台 binding（seed 用 URL(issuer).Host = platform.test）
-	w := doReq(e, "platform.test", "/config.json")
+	// 平台 Host：公共 gateway 解析平台 binding issuer。
+	pe := dualHostEngine(t, app)
+	w := doReq(pe, "platform.test", "/config.json")
 	if w.Code != http.StatusOK {
 		t.Fatalf("platform /config.json status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -137,8 +153,9 @@ func TestE2EDualHostConfigIssuerPerHost(t *testing.T) {
 		t.Fatalf("platform issuer = %v, want %s", got, e2ePlatformIssuer)
 	}
 
-	// D Host：host binding 的 issuer
-	w = doReq(e, e2eDHost, "/config.json")
+	// D Host：D 专用实例（pin）解析 D binding issuer。
+	de := dedicatedDEngine(t, app, "td_e2e_1")
+	w = doReq(de, e2eDHost, "/config.json")
 	if w.Code != http.StatusOK {
 		t.Fatalf("D /config.json status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -153,19 +170,25 @@ func TestE2EDualHostConfigIssuerPerHost(t *testing.T) {
 }
 
 // TestE2EDualHostPlatformPathWhitelist：D Host 访问 /v1/platform/* → 404；平台 Host 放行。
+// 另：公共 gateway 收到 D Host → 404（v3 拓扑反转）。
 func TestE2EDualHostPlatformPathWhitelist(t *testing.T) {
 	app := bootDualHostApp(t)
-	e := dualHostEngine(t, app)
+	de := dedicatedDEngine(t, app, "td_e2e_1")
+	pe := dualHostEngine(t, app)
 
-	if w := doReq(e, e2eDHost, "/v1/platform/ping"); w.Code != http.StatusNotFound {
+	if w := doReq(de, e2eDHost, "/v1/platform/ping"); w.Code != http.StatusNotFound {
 		t.Fatalf("D host /v1/platform/* should be 404, got %d", w.Code)
 	}
-	if w := doReq(e, "platform.test", "/v1/platform/ping"); w.Code != http.StatusOK {
+	if w := doReq(pe, "platform.test", "/v1/platform/ping"); w.Code != http.StatusOK {
 		t.Fatalf("platform host /v1/platform/* should pass, got %d body=%s", w.Code, w.Body.String())
 	}
-	// D Host 的 /v1/auth/* 允许
-	if w := doReq(e, e2eDHost, "/v1/auth/ping"); w.Code != http.StatusOK {
-		t.Fatalf("D host /v1/auth/* should pass, got %d", w.Code)
+	// D Host 的 /v1/auth/* 允许（在 D 专用实例上）。
+	if w := doReq(de, e2eDHost, "/v1/auth/ping"); w.Code != http.StatusOK {
+		t.Fatalf("D host /v1/auth/* should pass on D instance, got %d", w.Code)
+	}
+	// 公共 gateway 收到 D Host → 404（v3 反了「公共接 D」这条）。
+	if w := doReq(pe, e2eDHost, "/config.json"); w.Code != http.StatusNotFound {
+		t.Fatalf("public gateway should 404 D host, got %d", w.Code)
 	}
 }
 

@@ -29,7 +29,7 @@ func newTestDB(t *testing.T) *gorm.DB {
 		t.Fatalf("open sqlite: %v", err)
 	}
 	if err := db.AutoMigrate(&model.TenantEntity{}, &model.DomainEntity{},
-		&model.ApplicationEntity{}, &model.ApplicationClientEntity{}, &model.ConsoleBindingEntity{}); err != nil {
+		&model.ApplicationEntity{}, &model.ApplicationClientEntity{}, &model.ConsoleBindingEntity{}, &model.DomainOwnershipEntity{}, &model.DomainIssuerRetirementEntity{}); err != nil {
 		t.Fatalf("auto migrate: %v", err)
 	}
 	dbclient.RegisterDBForTest(dbclient.ServiceNameIam, db)
@@ -83,7 +83,7 @@ func TestDomainLifecycle(t *testing.T) {
 	seedTenant(t, db, "t1", model.TenantStatusProvisioning)
 	ctx := newGinCtx("t1", "u1")
 	reqCtx := requestCtx(ctx)
-	svc := NewDomainSvc(nil)
+	svc := setFakeProber(NewDomainSvc(nil))
 
 	cr, err := svc.Create(reqCtx, &dtodomain.DomainCreateReq{
 		TenantID: "t1", Domain: "login.acme.com",
@@ -125,7 +125,7 @@ func TestAliasRequiresTarget(t *testing.T) {
 	db := newTestDB(t)
 	seedTenant(t, db, "t1", model.TenantStatusActive)
 	ctx := newGinCtx("t1", "u1")
-	svc := NewDomainSvc(nil)
+	svc := setFakeProber(NewDomainSvc(nil))
 	_, err := svc.Create(requestCtx(ctx), &dtodomain.DomainCreateReq{
 		TenantID: "t1", Domain: "sso.acme.com",
 		DomainRole: model.DomainRoleAlias, DomainUsage: model.DomainUsageLogin,
@@ -141,7 +141,7 @@ func TestPrimaryEmailUsageRejected(t *testing.T) {
 	db := newTestDB(t)
 	seedTenant(t, db, "t1", model.TenantStatusActive)
 	ctx := newGinCtx("t1", "u1")
-	svc := NewDomainSvc(nil)
+	svc := setFakeProber(NewDomainSvc(nil))
 	_, err := svc.Create(requestCtx(ctx), &dtodomain.DomainCreateReq{
 		TenantID: "t1", Domain: "acme.com",
 		DomainRole: model.DomainRolePrimary, DomainUsage: model.DomainUsageEmail,
@@ -157,7 +157,7 @@ func TestDeleteRejectedWhenReferencedByAlias(t *testing.T) {
 	db := newTestDB(t)
 	seedTenant(t, db, "t1", model.TenantStatusProvisioning)
 	ctx := newGinCtx("t1", "u1")
-	svc := NewDomainSvc(nil)
+	svc := setFakeProber(NewDomainSvc(nil))
 	reqCtx := requestCtx(ctx)
 
 	pRes, err := svc.Create(reqCtx, &dtodomain.DomainCreateReq{
@@ -189,7 +189,7 @@ func TestDomainActionsUnderPlatformAdminScope(t *testing.T) {
 	seedTenant(t, db, "t1", model.TenantStatusProvisioning)         // 客户租户（域名归属）
 	adminCtx := newGinCtx("t0", "admin")                            // 平台 admin：作用域=平台租户 t0
 	reqCtx := requestCtx(adminCtx)
-	svc := NewDomainSvc(nil)
+	svc := setFakeProber(NewDomainSvc(nil))
 
 	// 以平台 admin 作用域为 t1 建 primary 域名（Create 已按 req.TenantID 显式落 t1 作用域）。
 	cr, err := svc.Create(reqCtx, &dtodomain.DomainCreateReq{
@@ -248,7 +248,7 @@ func TestActivateCreatesDedicatedConsoleClientAndBackfillsBinding(t *testing.T) 
 
 	ctx := newGinCtx("t1", "u1")
 	reqCtx := requestCtx(ctx)
-	svc := NewDomainSvc(nil)
+	svc := setFakeProber(NewDomainSvc(nil))
 	for _, step := range []func() error{
 		func() error { _, e := svc.Verify(reqCtx, &dtodomain.DomainVerifyReq{DomainID: primary.ID, Operator: operatorOf(ctx)}); return e },
 		func() error { _, e := svc.TLSReady(reqCtx, &dtodomain.DomainTLSReadyReq{DomainID: primary.ID, Operator: operatorOf(ctx)}); return e },
@@ -286,5 +286,38 @@ func TestActivateCreatesDedicatedConsoleClientAndBackfillsBinding(t *testing.T) 
 	if got.ClientID != model.SeedDedicatedConsoleClientCode || got.Issuer != "https://d.acme.com/oidc" ||
 		got.Audience != model.SeedDedicatedConsoleClientCode || got.RedirectURI != "https://d.acme.com/admin/callback" {
 		t.Fatalf("binding not backfilled: %+v", got)
+	}
+}
+
+// TestDiscoveryRoleConstraints 覆盖 S10 §5.8：email 只允许 discovery；discovery 禁设 target。
+func TestDiscoveryRoleConstraints(t *testing.T) {
+	db := newTestDB(t)
+	seedTenant(t, db, "t1", model.TenantStatusActive)
+	ctx := newGinCtx("t1", "u1")
+	svc := setFakeProber(NewDomainSvc(nil))
+
+	// discovery + login 用途：拒（discovery 必须 email）。
+	if _, err := svc.Create(requestCtx(ctx), &dtodomain.DomainCreateReq{
+		TenantID: "t1", Domain: "acme.com", DomainRole: model.DomainRoleDiscovery, DomainUsage: model.DomainUsageLogin, Operator: operatorOf(ctx),
+	}); err == nil {
+		t.Fatal("discovery + login should be rejected")
+	}
+	// 非 discovery 的 email 用途：拒（纯 email 只做 discovery）。
+	if _, err := svc.Create(requestCtx(ctx), &dtodomain.DomainCreateReq{
+		TenantID: "t1", Domain: "acme.com", DomainRole: model.DomainRoleAlias, DomainUsage: model.DomainUsageEmail, Operator: operatorOf(ctx),
+	}); err == nil {
+		t.Fatal("alias + email should be rejected")
+	}
+	// discovery + email + target：拒。
+	if _, err := svc.Create(requestCtx(ctx), &dtodomain.DomainCreateReq{
+		TenantID: "t1", Domain: "acme.com", DomainRole: model.DomainRoleDiscovery, DomainUsage: model.DomainUsageEmail, TargetDomain: "x.example.com", Operator: operatorOf(ctx),
+	}); err == nil {
+		t.Fatal("discovery with target should be rejected")
+	}
+	// discovery + email 无 target：通过。
+	if _, err := svc.Create(requestCtx(ctx), &dtodomain.DomainCreateReq{
+		TenantID: "t1", Domain: "acme.com", DomainRole: model.DomainRoleDiscovery, DomainUsage: model.DomainUsageEmail, Operator: operatorOf(ctx),
+	}); err != nil {
+		t.Fatalf("valid discovery create should pass, got %v", err)
 	}
 }

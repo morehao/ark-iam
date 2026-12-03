@@ -23,6 +23,8 @@ type MessageKind string
 const (
 	// KindTempPassword 是「账号初始/重置临时密码」消息。
 	KindTempPassword MessageKind = "temp_password"
+	// KindEmailVerification 是「可信邮箱验证」消息（含一次性验证链接，S10 前置 B1）。
+	KindEmailVerification MessageKind = "email_verification"
 )
 
 // Message 是待投递的一条消息。

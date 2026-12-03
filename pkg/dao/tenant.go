@@ -1,6 +1,9 @@
 package dao
 
 import (
+	"context"
+
+	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/model"
 	"github.com/morehao/golib/dbaccess/gormdao"
 	"gorm.io/gorm"
@@ -65,4 +68,13 @@ func NewTenantDao(opts ...DaoOption) *TenantDao {
 			resolveDBGetter(opts...),
 		),
 	}
+}
+
+// BumpDomainEpochWithTx 在调用方事务内把指定租户的 domain_epoch +1（跨租户作用域）。
+// 供「影响 Host/binding/alias/pin/旧验签态/域角色」的写动作在**与写同一事务**推进共同路由代次
+// （v3 §5.2 失效契约）。iam_tenant 是 skip 表，走 CrossTenantContext。
+func (dao *TenantDao) BumpDomainEpochWithTx(ctx context.Context, tx *gorm.DB, tenantID string) error {
+	return dao.WithTx(tx).DB(dbclient.CrossTenantContext(ctx)).Model(&model.TenantEntity{}).
+		Where("id = ? AND deleted_at IS NULL", tenantID).
+		Update("domain_epoch", gorm.Expr("domain_epoch + 1")).Error
 }

@@ -16,6 +16,7 @@ func domainRouter(rg *gin.RouterGroup, db gormdao.DBGetter) {
 	rg.POST("/domains/:domainID/verify", domainCtr.Verify)
 	rg.POST("/domains/:domainID/tls-ready", domainCtr.TLSReady)
 	rg.POST("/domains/:domainID/activate", domainCtr.Activate)
+	rg.POST("/domains/:domainID/switch-primary", domainCtr.SwitchPrimaryDomain)
 	rg.POST("/domains/:domainID/disable", domainCtr.Disable)
 	rg.POST("/domains/:domainID/enable", domainCtr.Enable)
 	rg.POST("/domains/:domainID/retire", domainCtr.Retire)

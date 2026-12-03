@@ -6,6 +6,8 @@ package app
 
 import (
 	"context"
+	"sync"
+	"time"
 	"crypto/rsa"
 	"fmt"
 	"io"
@@ -15,9 +17,11 @@ import (
 	"github.com/morehao/ark-iam/contract"
 	"github.com/morehao/ark-iam/pkg/appassembly"
 	"github.com/morehao/ark-iam/pkg/dbclient"
+	"github.com/morehao/ark-iam/pkg/hostroutecache"
 	"github.com/morehao/ark-iam/pkg/middleware"
 	"github.com/morehao/ark-iam/pkg/seed"
 	"github.com/morehao/ark-iam/sdk/rp"
+	"github.com/morehao/golib/glog"
 )
 
 // AppName 是 gateway 进程名（日志/健康检查/文档前缀）。
@@ -56,27 +60,73 @@ func Routers(engine *gin.Engine) (io.Closer, error) {
 			return nil, fmt.Errorf("[%s] RunMigrations fail: %w", AppName, err)
 		}
 	}
-	// P0 多 issuer：按配置启用「Host→binding 解析」中间件（默认关，走静态 issuer）。
-	// 必须在业务路由 Mount 之前注册，使每个请求先解析一次 Host 并写 pkg/oidcctx，
-	// 供 /config.json、鉴权、/oidc/* 协议栈按请求 issuer 生效（见 pkg/appassembly/hostresolve.go）。
-	if gwconfig.Conf.OIDC.EnableHostBinding {
-		application.MountHostResolver(engine)
+	// 多 issuer（v3）：Host 解析**常开**（无部署开关）。每个请求先解析一次 Host 并写 pkg/oidcctx，
+	// 供 /config.json、鉴权、/oidc/* 协议栈按请求 issuer 生效；公共 gateway 显式拒绝 D Host，
+	// D 域只能进对应 tenant-pin 专用实例（拓扑见 pkg/appassembly/hostresolve.go）。
+	// 必须在业务路由 Mount 之前注册。
+	application.MountHostResolver(engine)
+	// 路由缓存（v3 §5.2）：进程内决策缓存 + 主库权威 epoch 比对；写动作提交后经 hostroutecache
+	// 钩子失效。生产可换 Redis 实现（同一 RouteCache 接口）。
+	{
+		rc := appassembly.NewMemoryRouteCache()
+		application.SetRouteCache(rc)
+		hostroutecache.SetInvalidator(rc.Delete)
 	}
+	// 观测（v3 §8.1）：定期把 Host 解析计数器以结构化日志导出（复用 glog，不新造指标栈）。
+	// 采集端按字段聚合成时序；告警规则见 docs/design（host_resolve 404 突增 / 旧 issuer 410 / 缓存命中率）。
+	stopMetrics := startHostResolveMetricsLogger(application)
 	if err := application.Mount(engine.Group("")); err != nil {
+		stopMetrics()
 		_ = application.Close()
 		return nil, fmt.Errorf("[%s] Mount fail: %w", AppName, err)
 	}
 	if err := application.MountConfig(engine, ""); err != nil {
+		stopMetrics()
 		_ = application.Close()
 		return nil, fmt.Errorf("[%s] MountConfig fail: %w", AppName, err)
 	}
 	// 只读目录 API（原 rpapi）已并入 appassembly 的 DomainDirectory；全量挂载已含该域。
 	// 此处显式挂目录路由，复用 Mount 解析出的进程内 KeySource。
 	if err := application.MountDirectory(engine); err != nil {
+		stopMetrics()
 		_ = application.Close()
 		return nil, fmt.Errorf("[%s] MountDirectory fail: %w", AppName, err)
 	}
-	return application, nil
+	return &metricsCloser{stop: stopMetrics, inner: application}, nil
+}
+
+// startHostResolveMetricsLogger 启动一个后台goroutine，每 60s 打印一次 Host 解析计数器快照。
+// 返回停止函数（幂等）。
+func startHostResolveMetricsLogger(app *appassembly.App) func() {
+	stop := make(chan struct{})
+	var once sync.Once
+	go func() {
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				s := app.Metrics().Snapshot()
+				glog.Infof(context.Background(),
+					"[host_resolve] binding_hit=%d domain_hit=%d alias302=%d not_found=%d unavailable=%d cache_hit=%d old_issuer_ro=%d protocol_gone=%d expired_old_issuer=%d",
+					s.BindingHit, s.DomainHit, s.Alias302, s.NotFound, s.Unavail, s.CacheHit, s.OldIssuerRO, s.ProtocolGone, s.ExpiredOldIssuer)
+			}
+		}
+	}()
+	return func() { once.Do(func() { close(stop) }) }
+}
+
+// metricsCloser 停止指标日志 goroutine 并关闭底层 App。
+type metricsCloser struct {
+	stop  func()
+	inner io.Closer
+}
+
+func (c *metricsCloser) Close() error {
+	c.stop()
+	return c.inner.Close()
 }
 
 // verifierBuilder 用 sdk/rp 构造 contract.Verifier（装配层注入，pkg 不 import sdk）。

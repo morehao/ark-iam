@@ -40,7 +40,16 @@ gateway:8100 ──> PostgreSQL / Redis     （已有实例，或 compose 自带
 docker-compose.yml         # gateway（必选）
 docker-compose.bundled.yml # 可选：postgres + redis
 docker-compose.nginx.yml   # 可选：nginx（80/443 必须空闲，否则端口冲突）
+docker-compose.gateway-d.yml # 可选：D 租户自定义登录域的 tenant-pin 专用实例（127.0.0.1:8101）
 ```
+
+> **v3 多 issuer（D 租户自定义域）**：v3 起公共 gateway 拒绝 kind=tenant 的 D Host（返 404），
+> D 域必须由**专用实例**承载。做法：复制 `config/config.yaml` 为 `config-d.yaml`，仅把 oidc 段
+> 设为 `dedicatedD: true` + `pinnedTenant: "<该租户id>"`（其余数据库/密钥/issuer 同公共实例），
+> 在 `COMPOSE_FILE` 末尾追加 `docker-compose.gateway-d.yml`（监听 8101），并让宿主机 nginx 把该 D 域
+> 反代到 `127.0.0.1:8101`（见 `nginx/iam-host.conf` 的 `iam-backup` 段）。每个 D 租户各需一个实例+端口。
+> 也可用环境变量 `IAM_DEDICATED_D=true` / `IAM_PINNED_TENANT=<租户id>` 覆盖（优先级 env > yaml），
+> 此时可复用同一份 config.yaml 靠 env 区分角色。
 
 > 命名口径：本节按基础设施形态叫「A=compose 自带 nginx / B=复用宿主机 nginx」；
 > [tencent-cloud.md](tencent-cloud.md) 的实操手册则把**复用宿主机 nginx（=本节 B，本机现状）**作为

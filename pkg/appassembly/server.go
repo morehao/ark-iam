@@ -54,6 +54,11 @@ type App struct {
 	// keySource 是 OP 公钥来源，供 platform/tenant 域鉴权中间件验签。
 	// 同进程（含 auth 域）由 auth 产出；独立进程由 cfg.KeySource/JWKSURL 远程解析。
 	keySource oidckit.KeySource
+	// routeCache 是 Host 路由决策缓存（可选；nil=不缓存、每请求直查 DB，行为等价且始终正确）。
+	// 非 nil 时命中仍与主库权威 domain_epoch 比对（v3 §5.2）。
+	routeCache RouteCache
+	// metrics 是 Host 解析计数器（v3 §8.1；懒初始化，nil-safe）。
+	metrics *HostResolveMetrics
 }
 
 // New 构造门面实例：校验配置并按需建立 DB/Redis 连接。
@@ -68,6 +73,10 @@ func New(cfg Config) (*App, error) {
 	case ProcessAll, ProcessAuth, ProcessPlatform, ProcessTenant:
 	default:
 		return nil, fmt.Errorf("pkg/appassembly: unknown process %q", cfg.Process)
+	}
+	// D 专用实例必须绑定租户：缺 pin 拒绝启动（v3 §5.4 B7，fail-closed 入口隔离）。
+	if cfg.DedicatedD && cfg.PinnedTenant == "" {
+		return nil, fmt.Errorf("pkg/appassembly: D 专用实例（DedicatedD=true）必须配置 PinnedTenant，缺 pin 拒绝启动")
 	}
 	// 域依赖校验（选定的域必须依赖闭合）。
 	if err := validateDomainDeps(resolveDomains(cfg.Domains)); err != nil {
@@ -247,6 +256,7 @@ func tenantKeysFor(keep map[Domain]bool) []string {
 		DomainInvite:      "invite",
 		DomainAPIKey:      "api-key",
 		DomainApplication: "application",
+		DomainDomain:      "tenant-domain",
 	}
 	return keysOf(keep, domainKey)
 }

@@ -10,6 +10,7 @@ import type {
   TenantApiKeyCreateReq,
   TenantApiKeyCreateResp,
   TenantApiKeyItem,
+  TenantDomainItem,
   TenantApplicationUsersListResp,
   TenantMachineUserCreateReq,
   TenantMachineUserDetail,
@@ -271,3 +272,7 @@ export const updateAppMenu = (data: Partial<MenuItem> & { appID: string; menuID:
 /** 删除指定应用下的菜单 */
 export const deleteAppMenu = (appID: string, menuID: string) =>
   request.delete<any, string>(`/tenant/applications/${appID}/menus/${menuID}`)
+
+/** 租户端域名/证书只读分页查询（v3 T9；只读展示，不做自助建域） */
+export const getTenantDomainPageList = (params?: { page?: number; pageSize?: number; status?: string }) =>
+  request.get<any, PageListResp<TenantDomainItem>>('/tenant/domains', { params })

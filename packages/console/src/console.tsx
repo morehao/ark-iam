@@ -21,6 +21,7 @@ import DepartmentList from './pages/tenant/department'
 import TenantUserList from './pages/tenant/user'
 import TenantRoleList from './pages/tenant/role'
 import TenantApiKeyList from './pages/tenant/apiKey'
+import TenantDomainList from './pages/tenant/domain'
 import TenantMenuList from './pages/tenant/menu'
 
 /**
@@ -74,6 +75,8 @@ const TENANT_COMPONENT_MAP: Record<string, { Component: React.ComponentType; dom
   '/api-key': { Component: TenantApiKeyList, domain: 'api-key' },
   // 菜单维护（租户能力，v2 下从平台侧下放）：path 与后端种子 tenant-menu 的 path=/menu 一致。
   '/menu': { Component: TenantMenuList, domain: 'menu' },
+  // 域名/证书只读展示（v3 T9）：path 与后端 tenant-admin 菜单 path=/domain 一致。
+  '/domain': { Component: TenantDomainList, domain: 'domain' },
 }
 
 /** 平台端 / 租户端的形态级差异（标题、登录页副标题、菜单拉取、组件白名单）。 */

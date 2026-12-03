@@ -7,9 +7,11 @@ import (
 	"github.com/morehao/ark-iam/pkg/code"
 	"github.com/morehao/ark-iam/pkg/dao"
 	"github.com/morehao/ark-iam/pkg/dbclient"
+	"github.com/morehao/ark-iam/pkg/hostroutecache"
 	"github.com/morehao/ark-iam/pkg/model"
 	"github.com/morehao/golib/dbaccess/gormdao"
 	"github.com/morehao/golib/glog"
+	"gorm.io/gorm"
 )
 
 // ConsoleBindingSvc 平台管理员维护 Host → 租户/issuer/client 的 console binding。
@@ -82,10 +84,18 @@ func (svc *consoleBindingSvc) Enable(ctx context.Context, req *dtoconsolebinding
 		glog.Errorf(ctx, "[svcconsolebinding.Enable] binding client_id empty, bindingID:%s", b.ID)
 		return code.GetError(code.DomainIssuerTierMismatchError)
 	}
-	if err := dao.NewConsoleBindingDao(dao.WithDBGetter(svc.db)).UpdateStatus(ctx, nil, b.ID, b.TenantID, model.ConsoleBindingStatusEnable, req.Operator.UserID); err != nil {
-		glog.Errorf(ctx, "[svcconsolebinding.Enable] update fail, err:%v", err)
+	// binding 启停影响 Host 路由：与共同路由 epoch 同事务 +1，提交后失效路由缓存（v3 §5.2）。
+	txErr := svc.db(ctx).WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := dao.NewConsoleBindingDao(dao.WithDBGetter(svc.db)).UpdateStatus(ctx, tx, b.ID, b.TenantID, model.ConsoleBindingStatusEnable, req.Operator.UserID); err != nil {
+			return err
+		}
+		return dao.NewTenantDao(dao.WithDBGetter(svc.db)).BumpDomainEpochWithTx(ctx, tx, b.TenantID)
+	})
+	if txErr != nil {
+		glog.Errorf(ctx, "[svcconsolebinding.Enable] update fail, err:%v", txErr)
 		return code.GetError(code.DomainUpdateError)
 	}
+	hostroutecache.Invalidate(b.Host)
 	return nil
 }
 
@@ -95,10 +105,18 @@ func (svc *consoleBindingSvc) Disable(ctx context.Context, req *dtoconsolebindin
 	if err != nil {
 		return err
 	}
-	if err := dao.NewConsoleBindingDao(dao.WithDBGetter(svc.db)).UpdateStatus(ctx, nil, b.ID, b.TenantID, model.ConsoleBindingStatusDisable, req.Operator.UserID); err != nil {
-		glog.Errorf(ctx, "[svcconsolebinding.Disable] update fail, err:%v", err)
+	// binding 停用影响 Host 路由：与共同路由 epoch 同事务 +1，提交后失效缓存（v3 §5.2）。
+	txErr := svc.db(ctx).WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := dao.NewConsoleBindingDao(dao.WithDBGetter(svc.db)).UpdateStatus(ctx, tx, b.ID, b.TenantID, model.ConsoleBindingStatusDisable, req.Operator.UserID); err != nil {
+			return err
+		}
+		return dao.NewTenantDao(dao.WithDBGetter(svc.db)).BumpDomainEpochWithTx(ctx, tx, b.TenantID)
+	})
+	if txErr != nil {
+		glog.Errorf(ctx, "[svcconsolebinding.Disable] update fail, err:%v", txErr)
 		return code.GetError(code.DomainUpdateError)
 	}
+	hostroutecache.Invalidate(b.Host)
 	return nil
 }
 

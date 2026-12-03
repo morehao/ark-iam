@@ -33,8 +33,8 @@ func TestBootstrap_GoldenDataManifest(t *testing.T) {
 		{model.TableNameDepartment, 1},
 		{model.TableNameApplication, 2},
 		{model.TableNameRole, 2},
-		{model.TableNameMenu, 16},
-		{model.TableNameRoleMenu, 17},
+		{model.TableNameMenu, 17},
+		{model.TableNameRoleMenu, 18},
 		{model.TableNameTenantApplication, 2},
 		{model.TableNamePerson, 1},
 		{model.TableNameUser, 1},
@@ -50,8 +50,8 @@ func TestBootstrap_GoldenDataManifest(t *testing.T) {
 		}
 		total += got
 	}
-	if total != 48 {
-		t.Errorf("12 张表合计 = %d 行, want 48", total)
+	if total != 50 {
+		t.Errorf("12 张表合计 = %d 行, want 50", total)
 	}
 
 	// ---- 租户与根部门 ----
@@ -151,6 +151,7 @@ func TestBootstrap_GoldenDataManifest(t *testing.T) {
 		{"tenant-user", "tenant_admin", "", model.MenuTypeMenu, model.MenuVisibilityAdmin},
 		{"tenant-role", "tenant_admin", "", model.MenuTypeMenu, model.MenuVisibilityAdmin},
 		{"tenant-api-key", "tenant_admin", "", model.MenuTypeMenu, model.MenuVisibilityAdmin},
+		{"tenant-domain", "tenant_admin", "", model.MenuTypeMenu, model.MenuVisibilityAdmin},
 	}
 	menusBySeedKey := map[string]model.MenuEntity{}
 	var menuList []model.MenuEntity
@@ -222,7 +223,7 @@ func TestBootstrap_GoldenDataManifest(t *testing.T) {
 	}
 	assertRoleMenuSeedKeys(t, db, tenant.ID, platformRole.ID, menusBySeedKey, wantPlatformRoleMenus)
 	assertRoleMenuSeedKeys(t, db, tenant.ID, tenantRole.ID, menusBySeedKey,
-		[]string{"department", "tenant-user", "tenant-role", "tenant-api-key", "tenant-menu"})
+		[]string{"department", "tenant-user", "tenant-role", "tenant-api-key", "tenant-menu", "tenant-domain"})
 
 	// ---- 内置 OIDC 客户端 ----
 	wantClients := []struct {

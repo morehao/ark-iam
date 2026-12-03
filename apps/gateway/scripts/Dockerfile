@@ -15,6 +15,11 @@ RUN go build -ldflags="-s -w" -o /app/gateway ./apps/gateway/cmd
 
 FROM alpine:3.22
 
+# 运行时依赖：tzdata（config.yaml / 容器 TZ=Asia/Shanghai，Go 的 pg/时间库按名加载时区，
+# alpine 精简镜像默认无 zoneinfo → 缺失会报 "unknown time zone Asia/Shanghai" 并启动失败）
+# + ca-certificates（出站 HTTPS：OIDC/SMTP 等）。两者都是运行必需，务必保留。
+RUN apk add --no-cache tzdata ca-certificates
+
 # 从构建阶段复制二进制
 COPY --from=builder /app/gateway /app/gateway
 

@@ -60,6 +60,11 @@ func NewConsoleBindingDao(opts ...DaoOption) *ConsoleBindingDao {
 	}
 }
 
+// WithTxDB 返回绑定指定事务的同类型 DAO（保留 *ConsoleBindingDao 类型，供链式调用）。
+func (d *ConsoleBindingDao) WithTxDB(tx *gorm.DB) *ConsoleBindingDao {
+	return &ConsoleBindingDao{Dao: d.WithTx(tx)}
+}
+
 // GetByHost 按 Host 反查全部未删除 binding（跨租户读取；只读路由解析用）。
 // 返回多行：合并 Host（gateway/dev）可有 platform/tenant 两行，调用方按 kind/Origin 选。
 func (d *ConsoleBindingDao) GetByHost(ctx context.Context, host string) (model.ConsoleBindingEntityList, error) {

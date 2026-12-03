@@ -12,6 +12,7 @@ func AllEntities() []any {
 	return []any{
 		&TenantEntity{},
 		&PersonEntity{},
+		&PersonEmailVerificationEntity{},
 		&UserEntity{},
 		&UserIdentityEntity{},
 		&UserRoleEntity{},
@@ -28,6 +29,8 @@ func AllEntities() []any {
 		&RoleMenuEntity{},
 		&ConnectorEntity{},
 		&DomainEntity{},
+		&DomainOwnershipEntity{},
+		&DomainIssuerRetirementEntity{},
 		&ConsoleBindingEntity{},
 		&ApiKeyEntity{},
 		&RefreshTokenEntity{},
@@ -70,6 +73,8 @@ var performanceIndexes = []string{
 	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_domain_target ON %s (tenant_id, target_domain_id)`, TableNameDomain),
 	// 控制台按 (tenant_id, status) 分页。
 	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_domain_tenant_status ON %s (tenant_id, status)`, TableNameDomain),
+	// 证书到期提醒扫描（v3 §5.5：镜像边缘证书到期，登记索引）。
+	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_domain_cert_not_after ON %s (cert_not_after)`, TableNameDomain),
 	// refresh 按 (issuer, token) 定位。
 	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_refresh_issuer_token ON %s (issuer, token)`, TableNameRefreshToken),
 }
@@ -113,6 +118,12 @@ var partialUniqueIndexes = []string{
 	fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS iam_idx_console_binding_host_kind_unique ON %s (host, kind) WHERE deleted_at IS NULL`, TableNameConsoleBinding),
 	// 会话审计按 (issuer, session_id) 隔离（替代删除的 session_id 全局唯一）。
 	fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS iam_idx_session_issuer_sid_unique ON %s (issuer, session_id) WHERE deleted_at IS NULL`, TableNameSession),
+	// person 邮箱验证记录：(person_id, normalized_email) 全局唯一（v3 §5.8 B1）。
+	fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS iam_idx_person_email_verification_unique ON %s (person_id, normalized_email) WHERE deleted_at IS NULL`, TableNamePersonEmailVerification),
+	// 旧 issuer 只读验签窗口：同一 old_issuer 全局唯一一段（v3 §5.9）。
+	fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS iam_idx_domain_issuer_retirement_unique ON %s (old_issuer) WHERE deleted_at IS NULL`, TableNameDomainIssuerRetirement),
+	// C3 不可变历史归属：同一 (scope, value) 跨租户全局唯一（v3 §5.5）。
+	fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS iam_idx_domain_ownership_scope_value_unique ON %s (scope, value) WHERE deleted_at IS NULL`, TableNameDomainOwnership),
 }
 
 // EnsurePartialUniqueIndexes 创建/校验软删除表的部分唯一索引（幂等）。

@@ -21,4 +21,5 @@ var Registry = map[string]DomainFunc{
 	"invite":       inviteRouter,
 	"api-key":      apiKeyRouter,
 	"application":  applicationRouter,
+	"tenant-domain": tenantDomainRouter,
 }

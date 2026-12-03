@@ -113,6 +113,23 @@ func (dao *DomainDao) CompareAndSetStatusWithTx(ctx context.Context, tx *gorm.DB
 	return res.RowsAffected == 1, res.Error
 }
 
+// CASWriteEntityWithTx 是「带前置状态条件的实体结构化更新」：仅当当前 status==from 时，
+// 用 Select(fields).Updates(entity) 写指定列，返回是否命中（0 行=并发冲突/前置态不满足）。
+//
+// 与 CompareAndSetStatusWithTx 的区别：本方法走**结构化 Updates(entity)** 路径，
+// 使 gorm:"serializer:json" 生效——写 JSON 列（如 ready_receipt）必须用本方法，
+// 否则 map 更新会绕过 serializer 把 struct 的 Go 格式（{a b}）静默写入（AGENTS.md JSON 列写路径）。
+func (dao *DomainDao) CASWriteEntityWithTx(ctx context.Context, tx *gorm.DB, id string, from model.DomainStatus, entity *model.DomainEntity, fields []string) (bool, error) {
+	if len(fields) == 0 {
+		return false, ErrUpdateFieldsEmpty
+	}
+	res := dao.WithTx(tx).DB(ctx).Model(&model.DomainEntity{}).
+		Where("id = ? AND status = ? AND deleted_at IS NULL", id, from).
+		Select(fields).
+		Updates(entity)
+	return res.RowsAffected == 1, res.Error
+}
+
 // LockByIDWithTx 在调用方事务内 SELECT ... FOR UPDATE 锁单行（PG 生效；SQLite 单测不模拟锁语义）。
 // 锁 iam_tenant 行的主入口在 tenantdomain 用 raw SQL 实现；此处提供 domain 行级锁辅助。
 func (dao *DomainDao) LockByIDWithTx(ctx context.Context, tx *gorm.DB, id string) (*model.DomainEntity, error) {
@@ -129,17 +146,36 @@ func (dao *DomainDao) LockByIDWithTx(ctx context.Context, tx *gorm.DB, id string
 	return &entity, nil
 }
 
-// GetByDomainCrossTenant 按归一化 host 跨全部租户查未删除的域名行（Host 解析入口用）。
-// host 全局由 (domain) partial unique 约束（released 释放），故跨租户唯一可定位。
+// ErrDomainHostAmbiguous 表示按 host 反查 iam_domain 命中多行（数据不一致/索引缺失）。
+// Host 解析入口必须 fail-closed：多行时拒绝解析（返回 5xx），绝不 First 随便挑一行，
+// 否则可能把请求导向错误租户（越权）。
+var ErrDomainHostAmbiguous = errors.New("dao: 同一 host 命中多行 iam_domain（应被唯一索引排除）")
+
+// GetByDomainCrossTenant 按归一化 host 跨全部租户查未释放的域名行（Host 解析入口用，G1）。
+//
+// 查询口径与部分唯一索引 iam_idx_domain_host_unique 逐字对齐：
+// `deleted_at IS NULL AND status <> 'released'`（released 释放 host、可被新租户重新登记）。
+// 确定性排序：active 优先、primary 优先、新登记优先；多行 → 返回 ErrDomainHostAmbiguous
+// 由调用方 fail-closed，绝不 First 随便取一行。
 func (dao *DomainDao) GetByDomainCrossTenant(ctx context.Context, domain string) (*model.DomainEntity, error) {
-	var entity model.DomainEntity
+	var list []model.DomainEntity
 	err := dao.DB(dbclient.CrossTenantContext(ctx)).Model(&model.DomainEntity{}).
-		Where("domain = ?", domain).First(&entity).Error
+		Where("domain = ?", domain).
+		Where("deleted_at IS NULL").
+		Where("status <> ?", model.DomainStatusReleased).
+		Order("CASE WHEN status = 'active' THEN 0 ELSE 1 END").
+		Order("CASE WHEN domain_role = 'primary' THEN 0 ELSE 1 END").
+		Order("created_at DESC").
+		Find(&list).Error
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
 		return nil, err
 	}
-	return &entity, nil
+	switch len(list) {
+	case 0:
+		return nil, nil
+	case 1:
+		return &list[0], nil
+	default:
+		return nil, ErrDomainHostAmbiguous
+	}
 }

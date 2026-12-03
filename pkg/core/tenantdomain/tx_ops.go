@@ -2,6 +2,8 @@ package tenantdomain
 
 import (
 	"context"
+	"time"
+
 	"github.com/morehao/ark-iam/pkg/dao"
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/model"
@@ -19,6 +21,9 @@ type Tx struct {
 	Operator string // 操作人 id（审计；应用层从 DTO.Operator 传入，不经 ctx）
 	// BasePath 部署挂载前缀（空或 "/iam"，不含 /oidc），用于派生 issuer；由应用层从部署配置注入。
 	BasePath   string
+	// MaxTokenTTL 是 token 最大生命周期安全上界（access/id/refresh 中最长者）；
+	// S11 切主域算旧 issuer 只读窗口 Emax 用（Tend = now+MaxTokenTTL+30s）。0 时取 24h 保守上界。
+	MaxTokenTTL time.Duration
 	Invalidate HostCacheInvalidator // 可选：提交后删 host 缓存
 }
 
@@ -79,6 +84,22 @@ func (t *Tx) bumpEpochOnly(ctx context.Context) error {
 		Model(&model.TenantEntity{}).
 		Where("id = ? AND deleted_at IS NULL", t.TenantID).
 		Update("domain_epoch", gorm.Expr("domain_epoch + 1")).Error
+}
+
+// CurrentEpoch 从**主库**直读当前权威配置代次 iam_tenant.domain_epoch（不读缓存、不用旧值反推）。
+// 供就绪回执消费（T5）/路由缓存（T3）等需要「当前代次」的门禁使用。t.DB 须为主库连接
+// （未绑事务时即主库；绑事务时为该事务连接）。取不到返回错误（调用方据此 503/拒绝推进）。
+func (t *Tx) CurrentEpoch(ctx context.Context) (int64, error) {
+	var epoch int64
+	err := t.DB.WithContext(dbclient.CrossTenantContext(ctx)).
+		Model(&model.TenantEntity{}).
+		Select("domain_epoch").
+		Where("id = ? AND deleted_at IS NULL", t.TenantID).
+		Scan(&epoch).Error
+	if err != nil {
+		return 0, err
+	}
+	return epoch, nil
 }
 
 // cascadeAliasesOfPrimary 把指向 primaryID 的 active/disabled alias 置 disabled，

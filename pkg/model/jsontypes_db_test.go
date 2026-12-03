@@ -259,3 +259,41 @@ func TestRefreshTokenAndIdentityJSONColumnsGolden(t *testing.T) {
 		t.Errorf("role_template round trip = %+v", loadedApp.RoleTemplate)
 	}
 }
+
+// TestDomainReadyReceiptJSONGolden 验证 ready_receipt 具名载具列走过 serializer：
+// 落库原始文本为结构化 JSON、读回可反序列化回具名类型（禁 map/[]byte 裸写）。
+func TestDomainReadyReceiptJSONGolden(t *testing.T) {
+	db := openJSONGoldenDB(t, &model.DomainEntity{})
+	dom := &model.DomainEntity{
+		TenantID:   "t1",
+		Domain:     "login.acme.com",
+		DomainRole: model.DomainRolePrimary,
+		DomainUsage: model.DomainUsageLogin,
+		Status:     model.DomainStatusActive,
+		ReadyReceipt: model.DomainReadyReceipt{
+			DomainRecordID: "dom_1",
+			NormalizedHost: "login.acme.com",
+			TenantID:       "t1",
+			ConfigEpoch:    7,
+			ProbedAt:       1735689600,
+			Entries: model.DomainReadyReceiptEntryList{
+				{EntryPath: "/oidc", TargetInstance: "inst-1", TenantPin: "t1", RouteEpoch: 7, CertFingerprint: "ab:cd", NotAfter: 1738300000},
+			},
+		},
+	}
+	if err := db.Create(dom).Error; err != nil {
+		t.Fatalf("create domain: %v", err)
+	}
+	got := rawColumn(t, db, model.TableNameDomain, "ready_receipt", dom.ID)
+	if !strings.Contains(got, `"normalizedHost":"login.acme.com"`) || !strings.Contains(got, `"entries":[{"entryPath":"/oidc"`) {
+		t.Fatalf("ready_receipt raw text unexpected: %s", got)
+	}
+	var loaded model.DomainEntity
+	if err := db.First(&loaded, "id = ?", dom.ID).Error; err != nil {
+		t.Fatalf("reload domain: %v", err)
+	}
+	if loaded.ReadyReceipt.ConfigEpoch != 7 || len(loaded.ReadyReceipt.Entries) != 1 ||
+		loaded.ReadyReceipt.Entries[0].CertFingerprint != "ab:cd" {
+		t.Fatalf("ready_receipt round trip = %+v", loaded.ReadyReceipt)
+	}
+}

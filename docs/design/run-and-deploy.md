@@ -145,7 +145,7 @@ flowchart LR
 
 初始化**不**播种任何 tenant kind binding：建 D 租户时落一条 `draft` binding，primary 域名 activate 时同事务创建 D console client（`tenant_console`）并回填 binding 的 issuer/client_id/audience，再由 `POST /v1/platform/console-bindings/{bindingID}/enable` 启用。
 
-因此**开启 `oidc.enableHostBinding` 必须以初始化完成为前提**：空库没有任何 binding，开关打开后所有 Host 都会 404（连 `/install/*` 也进不去）。全新库的固定顺序是「`enableHostBinding: false` 启动 → 完成初始化 → 改成 `true` 重启」；配置项语义与回滚见 [configuration-reference.md](configuration-reference.md) §8.5。
+**Host 解析常开（v3 去开关）**：`oidc.enableHostBinding` 已删除，Host 解析中间件在 gateway 组合根**恒挂载**。空库启动时，`BootstrapGuard` 只放行**精确列举**的安装入口（`GET /install/status`、`POST /install/initialize`）与 `/oidc` 健康/发现端点（不放行 `/install/*` 通配）；完成初始化后 platform binding 就绪，各管理入口按 Host 正常登录。**拓扑定死**：公共 gateway 只承载 platform/central Host，收到 D 类型 Host 一律 404；D 域只进对应 `tenant-pin`（`PinnedTenant`）专用实例。部署矩阵、`PinnedTenant`/`DedicatedD`、kill-switch（`hostBindingKillSwitch`，只摘 D 流量返 503、不跳 resolver）见 [configuration-reference.md](configuration-reference.md) §8.5 与 §5.1。
 
 **安全约束（部署必读）**：
 
@@ -165,7 +165,7 @@ flowchart LR
   都是**控制台浏览器入口**（`oidc.consoles.*.initiateLoginURI`，打开后 SPA 自动 `signinRedirect`）；
   ②登录页在缺 `authRequestID` 时会自动整页跳转到该入口，不再展示错误态。
   入口地址必须在 `oidc.consoles` 里显式配置（见 configuration-reference.md §8.4 的启动期校验）。
-- **未初始化期间业务端点不可用是预期行为**：`pkg/middleware.BootstrapGuard` 会把业务端点拦成 HTTP 409（错误码 `107004`），只放行 `/install` 与 `/oidc` 的健康检查 / 服务发现 / 登出端点。集成方在初始化前探测收到 409，属正常引导态，不是服务故障。
+- **未初始化期间业务端点不可用是预期行为**：`pkg/middleware.BootstrapGuard` 会把业务端点拦成 HTTP 409（错误码 `107004`），只放行精确列举的安装入口（`GET /install/status`、`POST /install/initialize`）与 `/oidc` 的健康检查 / 服务发现 / 登出端点。集成方在初始化前探测收到 409，属正常引导态，不是服务故障。
 
 ### 2.5 存量库升级
 
@@ -290,7 +290,7 @@ curl http://localhost:8100/oidc/keys
 curl http://localhost:8100/oidc/healthz
 ```
 
-> 开启 `oidc.enableHostBinding` 后，每个 Host 的 `/.well-known/openid-configuration` 应返回该 Host 自己的 `issuer`，跨 Host 验证步骤见 §5.2。
+> Host 解析常开后，每个 Host 的 `/.well-known/openid-configuration` 应返回该 Host 自己的 `issuer`；公共 gateway 的 D Host 返 404，跨 Host 验证步骤见 §5.2。
 
 ### 2.8 当前结构的不变式核查（按需，不是迁移）
 
@@ -476,25 +476,34 @@ flowchart TB
 
 - **`oidc.consoles` 的回调地址必须与最终访问入口一致**：它在 L1 首次引导时写入内置 OAuth 客户端，之后改配置不会回写（`redirect_uris` 归运维、可在控制台改）；分体部署时 `backChannelLogoutURI` 要显式配置，否则只能按 `issuer` 派生。
 
-### 5.1 单进程多 Host / 多 issuer（gateway）
+### 5.1 多 Host / 多 issuer（v3 定拓扑：公共 gateway + D 专用实例）
 
 ```mermaid
 flowchart LR
-    B["浏览器"] -->|"Host: iam.example.com"| GW["gateway 单进程 :8100"]
-    B -->|"Host: login.acme.example"| GW
-    B -->|"Host: id.acme2.example"| GW
-    GW -->|"kind=platform binding"| P["issuer = oidc.issuer"]
-    GW -->|"kind=tenant binding"| D1["issuer = https://login.acme.example/oidc"]
-    GW -->|"kind=tenant binding"| D2["issuer = https://id.acme2.example/oidc"]
-    GW --> DB[("PostgreSQL<br/>iam_console_binding / iam_domain")]
+    B["浏览器"] -->|"Host: iam.example.com"| PUB["公共 gateway :8100 (无 pin)"]
+    B -->|"Host: id.acme-corp.com"| DED["D 专用实例 :8101 (PinnedTenant=acme)"]
+    PUB -->|"kind=platform/central binding"| P["issuer = oidc.issuer"]
+    PUB -.->|"D 类型 Host"| X["404（公共不接 D）"]
+    DED -->|"kind=tenant binding (同租户)"| D1["issuer = https://id.acme-corp.com/oidc"]
+    PUB --> DB[("PostgreSQL<br/>iam_console_binding / iam_domain / iam_tenant")]
+    DED --> DB
 ```
 
-gateway 一个进程可以同时承载**平台 Host + 任意多个租户 D Host**，按请求 Host 决定 issuer / clientId / audience。路由数据只有两张表：
+**v3 拓扑定死（去开关 + 生产/控制面分离，见 v3 设计 §5.4 B7）**：
+
+- `oidc.enableHostBinding` 已删除，Host 解析中间件**常开**（gateway 组合根恒挂载）。
+- **公共 gateway（`PinnedTenant` 空）**：只接受显式配置的 platform/central Host；收到 D 类型 Host（kind=tenant 或 D 域行）→ **显式 404**，不回退、不承载 D 登录。
+- **D 专用实例（`PinnedTenant` 非空 + `DedicatedD: true`）**：只接受**本租户** primary / 登录 alias / 旧 issuer 只读 Host / B6 受限探测，其它 Host（含 platform/central 与他租户 D）→ 404。**缺 pin 拒绝启动**（`DedicatedD=true` 但 `PinnedTenant` 空 → `New` 报错）。tenant-pin 是**入口隔离**，不是数据/签名密钥隔离。
+- **kill-switch（`oidc.hostBindingKillSwitch` / env `OIDC_HOST_BINDING_KILL_SWITCH`）**：只对**受影响的 D 专用实例**摘除 D 流量并返 `503`，**不关闭 resolver、不回退公共 gateway、不跳过 Host/pin/路径/issuer 检查**；经核验的旧 issuer 只读验签流量与 D 登录流量分开控制。
+- **未知/越界 Host → 404**；无法确认权威配置（DB 不可达等）→ **503**，不回落中央 issuer。
+
+路由数据仍是两张表（`iam_domain_ownership` 为 C3 不可变归属账本，见 §5.1.1）：
 
 | 表 | 行来源 | 作用 |
 |---|---|---|
-| `iam_console_binding` | 平台行（kind=platform，`POST /install/initialize` 播种，status=enable）；D 行（kind=tenant，建 D 租户时 draft → primary activate 回填 issuer/client_id/audience → 独立动作 enable） | 命中即按行里的 issuer / client_id / audience 服务；只看 status=enable |
-| `iam_domain` | 建租/域名动作写入（7 态：draft/verified/tls_ready/active/disabled/retired/released） | binding 未命中时的兜底：active alias → 302；active primary 无 binding → 404；其它 → 404 |
+| `iam_console_binding` | 平台行（kind=platform，`POST /install/initialize` 播种）；D 行（kind=tenant，建 D 租户时 draft → primary activate 回填 issuer/client_id/audience → 独立动作 enable） | 命中即按行里的 issuer / client_id / audience 服务；只看 status=enable |
+| `iam_domain` | 建租/域名动作写入（7 态 + discovery 角色） | binding 未命中时的兜底：active alias → 302；active primary 无 binding → 404；其它 → 404 |
+| `iam_domain_ownership` | 首次发布 primary 同事务写（issuer→租户 / host→租户），不可变、降级/释放/软删不清除 | C3 历史归属：曾发布 host/issuer 拒绝跨租户复用；历史不明/冲突 → frozen |
 
 **issuer 形态差异**（两套 issuer 不是同一种字符串，排障时先对形）：
 
@@ -503,35 +512,35 @@ gateway 一个进程可以同时承载**平台 Host + 任意多个租户 D Host*
 | 平台 / 中央 | `oidc.issuer`（gateway 配置） | 可 http、可含端口，如 `http://localhost:8100/oidc` |
 | D 租户 | `iam_console_binding.issuer`（primary activate 时按 `DeriveIssuer` 写入，与 `iam_tenant.issuer` 一致） | 恒 `https://<归一化域名>/oidc`——**无端口、无 basePath** |
 
-**开关与生效点**：`oidc.enableHostBinding`（只有 gateway 组合根读取，默认 `false`）。关闭时无 Host 拦截、issuer 恒为静态配置；开启后每个请求解析一次 Host 并把 issuer 写进 `pkg/oidcctx`，`/config.json`、鉴权、`/oidc/*` 协议栈都按请求 issuer 生效。语义、前置与回滚见 [configuration-reference.md](configuration-reference.md) §8.5。
-
 **Cookie 与前端同 origin**：
 
 - `oidc.cookieDomain` 留空时 SSO 会话 Cookie `iam_sso_session` 是 **host-only**：平台 Host 与各 D Host 各持一份会话，不跨 Host 共享。跨站（不同注册域）之间也无法靠 `cookieDomain` 共享，这是浏览器 Cookie 的作用域规则。
 - D console client 的回调地址在 primary activate 时固定写为 `https://<D host>/admin/callback`，因此 **D 控制台前端必须与 issuer 同 origin**（同一个 D Host 提供控制台页面、`/config.json`、`/oidc/*` 与 `/admin/callback`）；Go 进程不托管任何前端静态资源，同 origin 由反向代理/前端部署保证。
 
-**请求表现**（开关开启、Host 已命中）：
+**请求表现**（Host 已命中）：
 
 | 场景 | 表现 |
 |---|---|
-| 平台 / 中央 Host（kind=platform / central，enable） | 全部路径放行（含 `/v1/platform/*`、`/v1/rp/*`、`/install/*`） |
-| D 租户 Host（kind=tenant，enable） | `/v1/auth/*`、`/v1/tenant/*`、`/oidc/*`、`/config.json` 放行；`/v1/platform/*`、`/v1/rp/*`、`/install/*` → **404** |
-| active 的 alias 域名 | GET/HEAD → **302** 到 `https://<target primary 域名><原 path+query>`；其它方法 → **405** |
+| 公共 gateway 收到 platform/central Host（enable） | 全部路径放行（含 `/v1/platform/*`、`/v1/rp/*`、`/install/*`） |
+| 公共 gateway 收到 D 类型 Host | **404**（公共不接 D） |
+| D 专用实例收到本租户 D Host（kind=tenant，enable） | `/v1/auth/*`、`/v1/tenant/*`、`/oidc/*`、`/config.json`、健康端点放行；其它（含 `/v1/platform/*`、`/v1/rp/*`、`/install/*`、未知路径）→ **404**（显式允许清单、默认拒绝） |
+| D 专用实例收到他租户 D / platform Host | **404** |
+| active 的 alias 域名（浏览器入口 GET/HEAD） | GET/HEAD → **302** 到 `https://<target primary 域名><原 path+query>`；协议路径（`/oidc/*` 等）不跨 Host → 404；其它方法 → 405 |
 | active primary 域名但其 tenant binding 未 enable | **404**（配置缺失，不回退中央） |
 | 域名处于 draft/verified/tls_ready/disabled/retired/released | **404** |
 | 完全未知 Host | **404**，不回退中央 issuer |
-| 开关关闭（默认） | 无 Host 拦截：任意 Host 按静态 issuer 正常服务 |
+| D 专用实例 kill-switch 开启 | D 流量 **503**（resolver 仍生效，旧验签只读流量不受影响） |
 
-**开启顺序**（缺一步就会全站 404）：
+**上线顺序（闸门，见 v3 设计 §8）**：
 
-1. gateway 以 `enableHostBinding: false` 启动，完成 `POST /install/initialize`（播种平台 binding 与两个内置 client，见 §2.4）；
-2. 建 D 租户 → 域名 `verify` → `tls-ready` → `activate`（同事务产生 D console client 并回填 tenant binding）→ `POST /v1/platform/console-bindings/{bindingID}/enable`；
-3. 把 `oidc.enableHostBinding` 改成 `true`，重启 gateway；
-4. 按 §5.2 逐项验证，再把流量切到正式 Host。
+1. **闸门①**：修 G1/G2/G3（T0）→ 扩列（T1）→ C3 归属回填/冻结（T6）+ 存量就绪对账（T5）。**在此之前禁止任何新 D 域发布/重分配。**
+2. **闸门②**：公共 gateway 拒 D / D 专用实例 pin 生效（T2）→ 路由缓存（T3）→ 邮箱域发现（T7）。
+3. **闸门③**：S11 原子切主域（T8）。
+4. 建 D 租户 → 域名 `verify` → `tls-ready`（消费实测回执）→ `activate`（同事务产生 D console client 并回填 tenant binding、写 C3 归属）→ `POST /v1/platform/console-bindings/{bindingID}/enable`；按 §5.2 逐项验证后切流量。
 
-**回滚**：把 `oidc.enableHostBinding` 改回 `false` 重启即可回到静态 issuer —— binding/域名行保留，不影响既有登录；之后重新开启无需再动数据库。
+**回滚**：不再有「关开关」的全局回退。受影响 D 实例置 `hostBindingKillSwitch=true` 只摘 D 流量（503），resolver 与路径/issuer 隔离仍在；静态回退仅限非 D 入口、且仍过 resolver。
 
-> **探针与监控要带平台 Host**：开关开启后未知 Host 一律 404，`/oidc/healthz`、`/install/status` 也在其内。用 IP / localhost 直连会 404，需按平台 binding 的 host 设置 `Host` 头（或把开关关掉再直连）。
+> **探针与监控要带平台 Host**：未知 Host 一律 404，`/oidc/healthz`、`/install/status` 也在其内。用 IP / localhost 直连会 404，需按对应 binding 的 host 设置 `Host` 头（D 实例须带 pin 租户的 Host）。
 
 ### 5.2 多 Host 验证与排障
 
@@ -572,7 +581,7 @@ cd pkg && go test ./appassembly/ -run 'TestE2EDualHost' -v
 cd pkg && go test ./appassembly/ -run 'TestResolveConsoleClientID' -v
 ```
 
-浏览器级双 Host 编排见 `e2e/dualhost/`：`bash e2e/dualhost/run.sh` 会起一次性 Docker PG/Redis、以 `enableHostBinding=true` 启动宿主 gateway、用 Chromium 的 `--host-resolver-rules` 把 `*.test` 映射到 loopback（不改 `/etc/hosts`、不需要证书），断言两个自定义域各自解析出不同 issuer/clientId、D Host 拒绝平台路径、未知 Host 404、跨域 Cookie 隔离。
+浏览器级双 Host 编排见 `e2e/dualhost/`（v3 拓扑：公共 gateway + D 专用实例）：`bash e2e/dualhost/run.sh` 会起一次性 Docker PG/Redis、以常开 Host 解析启动公共 gateway 与 D 专用实例（`PinnedTenant` 指向 D 租户）、用 Chromium 的 `--host-resolver-rules` 把 `*.test` 映射到 loopback（不改 `/etc/hosts`、不需要证书），断言公共 gateway 拒 D Host、D 实例各解析出正确 issuer/clientId、D Host 拒绝平台路径、未知 Host 404、跨域 Cookie 隔离。
 
 | 现象 | 排查 |
 |---|---|
@@ -598,6 +607,6 @@ cd pkg && go test ./appassembly/ -run 'TestResolveConsoleClientID' -v
 | `/install/initialize` 返回 503 | 后端未配置引导令牌（环境变量 `BOOTSTRAP_TOKEN` 与配置项 `install.bootstrapToken` 都为空，错误码 `107002`），或未初始化探测超时 |
 | `/install/initialize` 返回 409 | 库已初始化且端点永久自锁（错误码 `107000`）；需要重来只能删库重建（§2.3） |
 | 令牌验签失败 | 对比 `/oidc/keys` 与 RP 配置公钥是否一致（kid/密钥内容） |
-| 开启 `oidc.enableHostBinding` 后异常（全站 404 / D Host 拿到平台 issuer / alias 302 打不开） | 见 §5.2：先核对 binding 是否 enable、`host` 是否与请求 Host 归一化结果一致（含端口），再按 §5.2 的 `curl -H 'Host: …'` 逐项验证 |
+| Host 解析异常（D Host 拿到 404 或平台 issuer / alias 302 打不开） | 见 §5.2：先确认请求落在**正确实例**（公共仅 platform/central、D 域须进 pin 实例），再核对 binding 是否 enable、`host` 是否与请求 Host 归一化结果一致（含端口），按 §5.2 的 `curl -H 'Host: …'` 逐项验证 |
 | 未知 Host 返回 404 | 开关开启时的预期行为，且不回退中央 issuer（§5.1）；若期望保留一个兜底入口，请用平台 Host |
 | 平台控制台的登录态在 D Host 上不可用 | SSO Cookie `iam_sso_session` 默认是 host-only，平台 Host 与 D Host 各持一份会话，跨 Host 不共享（§5.1） |

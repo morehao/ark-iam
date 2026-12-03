@@ -1,6 +1,9 @@
 package appassembly
 
 import (
+	"os"
+	"strings"
+
 	pkconfig "github.com/morehao/ark-iam/pkg/config"
 	"github.com/morehao/ark-iam/pkg/middleware"
 	"github.com/morehao/ark-iam/pkg/oidckit"
@@ -38,6 +41,20 @@ type Config struct {
 
 	// Env 运行环境：dev / prod。
 	Env string
+
+	// PinnedTenant 是 D 专用实例绑定的租户 id（v3 §5.4 B7）。
+	// 非空 = D 专用实例：只接受该租户的 primary/登录 alias/旧 issuer 只读 Host/受限探测，其余 404；
+	// 空 = 公共 gateway/中央：只接受 platform/central Host，D 类型 Host 显式 404。
+	// D 专用实例**缺 pin 拒绝启动**（由组合根在 New/校验处强制）。
+	PinnedTenant string
+
+	// HostBindingKillSwitch 是 D 流量 kill-switch（v3 §5.4 B7）：只对受影响的 D 专用实例摘 D 流量返 503，
+	// 不关闭 resolver、不回退公共 gateway、不跳过 Host/pin/路径/issuer 检查。
+	HostBindingKillSwitch bool
+
+	// DedicatedD 标记本进程是「D 专用实例」（承载某个租户的自定义登录域）。为 true 时
+	// PinnedTenant 必填——**缺 pin 拒绝启动**（v3 §5.4 B7）。
+	DedicatedD bool
 
 	// DB 数据库连接（必填）。
 	DB DBConfig
@@ -121,6 +138,20 @@ func FromPkgConfig(confAny any, domains []Domain, jwksURL, issuer string) Config
 		return cfg
 	}
 	cfg.Env = conf.Server.Env
+	cfg.HostBindingKillSwitch = conf.OIDC.HostBindingKillSwitch
+	if v := os.Getenv("OIDC_HOST_BINDING_KILL_SWITCH"); v != "" {
+		cfg.HostBindingKillSwitch = strings.EqualFold(v, "true") || v == "1"
+	}
+	// D 专用实例 pin：env IAM_PINNED_TENANT 优先，其次 conf.OIDC.PinnedTenant。
+	if pin := os.Getenv("IAM_PINNED_TENANT"); pin != "" {
+		cfg.PinnedTenant = pin
+	} else {
+		cfg.PinnedTenant = conf.OIDC.PinnedTenant
+	}
+	cfg.DedicatedD = conf.OIDC.DedicatedD
+	if v := os.Getenv("IAM_DEDICATED_D"); v != "" {
+		cfg.DedicatedD = strings.EqualFold(v, "true") || v == "1"
+	}
 	// DB：优先 service==iam，否则第一条。
 	for _, dbc := range conf.DBConfigs {
 		if dbc.Service == "iam" || dbc.Service == "" {

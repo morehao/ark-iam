@@ -33,6 +33,7 @@ const (
 // 判断标准：表结构不存在 tenant_id 列（见 pkg/model 各实体定义）。
 var tenantScopeSkipTables = []string{
 	model.TableNamePerson,
+	model.TableNamePersonEmailVerification,
 	model.TableNameTenant,
 	model.TableNameApplication,
 	model.TableNameMenu,
@@ -41,6 +42,9 @@ var tenantScopeSkipTables = []string{
 	// 连接器是平台级全局对象，无 tenant_id 列（仅 default_tenant_id 语义列），
 	// 跨租户运维走 CrossTenantContext；登记为全局表避免注入 tenant_id 过滤。
 	model.TableNameConnector,
+	// C3 不可变历史归属账本：无 tenant_id 列（归属租户为 owner_tenant_id 语义列），
+	// 读走 CrossTenantContext；登记为全局表。
+	model.TableNameDomainOwnership,
 }
 
 // componentSkipTables 是「外部组件自建、非 pkg/model 实体」的全局表（无 tenant_id）。

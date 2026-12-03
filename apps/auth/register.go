@@ -9,12 +9,15 @@
 package auth
 
 import (
+	"context"
+
 	"github.com/gin-gonic/gin"
 	authconfig "github.com/morehao/ark-iam/apps/auth/config"
 	authrouter "github.com/morehao/ark-iam/apps/auth/router"
 	svcdb "github.com/morehao/ark-iam/apps/auth/service/svcdb"
 	"github.com/morehao/ark-iam/contract"
 	pkgconfig "github.com/morehao/ark-iam/pkg/config"
+	"github.com/morehao/ark-iam/pkg/core/persondomain"
 	"github.com/morehao/golib/dbaccess/gormdao"
 )
 
@@ -43,6 +46,15 @@ type VerifierBuilder = authrouter.VerifierBuilder
 func Mount(authRG *gin.RouterGroup, engine *gin.RouterGroup, db gormdao.DBGetter, conf *pkgconfig.Config, opts Options, buildVerifier VerifierBuilder) contract.KeySource {
 	authconfig.Set(conf)
 	svcdb.Set(db)
+	// S10 邮箱域发现的可信验证源：用 iam_person_email_verification 真实记录判定
+	// （persondomain.SetEmailTrusted(system:domainctl 之外唯一的真实实现）；未验证→不可信→不推荐）。
+	persondomain.SetEmailTrusted(func(ctx context.Context, personID, email string) bool {
+		d := db(ctx)
+		if d == nil {
+			return false
+		}
+		return persondomain.IsEmailTrusted(ctx, d, personID, email)
+	})
 	return authrouter.Register(authRG, engine, db, opts, buildVerifier)
 }
 

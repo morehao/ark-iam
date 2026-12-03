@@ -2,14 +2,17 @@ package svcdomain
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
 	"github.com/morehao/ark-iam/apps/platformadmin/dto/dtodomain"
 	"github.com/morehao/ark-iam/pkg/code"
 	tenantcore "github.com/morehao/ark-iam/pkg/core/tenant"
+	"github.com/morehao/ark-iam/pkg/core/domainauto"
 	"github.com/morehao/ark-iam/pkg/core/tenantdomain"
 	"github.com/morehao/ark-iam/pkg/dao"
+	"github.com/morehao/ark-iam/pkg/hostroutecache"
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/model"
 	"github.com/morehao/golib/dbaccess/gormdao"
@@ -34,11 +37,18 @@ type DomainSvc interface {
 	Enable(ctx context.Context, req *dtodomain.DomainEnableReq) (*dtodomain.DomainActionResp, error)
 	Retire(ctx context.Context, req *dtodomain.DomainRetireReq) (*dtodomain.DomainActionResp, error)
 	Release(ctx context.Context, req *dtodomain.DomainReleaseReq) (*dtodomain.DomainActionResp, error)
+	// SwitchPrimaryDomain 原子切主域（v3 §5.9 S11）：把目标 primary 切成租户当前主域，旧域退出签发。
+	SwitchPrimaryDomain(ctx context.Context, req *dtodomain.DomainSwitchPrimaryReq) (*dtodomain.DomainActionResp, error)
 }
 
 type domainSvc struct {
 	db       gormdao.DBGetter
 	basePath string // 部署挂载前缀（空或 /iam），派生 issuer 用；保留字段，当前恒为空串（D issuer 无路径前缀）
+	// prober 是就绪实测探针（边缘/数据面产出）；nil 时 TLSReady fail-closed 拒绝推进（B6 门禁）。
+	// 真实实现在边缘/部署侧，测试注入 fake。
+	prober domainauto.Prober
+	// maxTokenTTL 是 token 最大生命周期安全上界（S11 旧 issuer 只读窗口 Emax 用）。
+	maxTokenTTL time.Duration
 }
 
 var _ DomainSvc = (*domainSvc)(nil)
@@ -47,12 +57,15 @@ func NewDomainSvc(db gormdao.DBGetter) DomainSvc {
 	if db == nil {
 		db = dbclient.IamDB
 	}
-	return &domainSvc{db: db}
+	return &domainSvc{db: db, maxTokenTTL: 24 * time.Hour}
 }
+
+// SetReadinessProber 注入就绪实测探针（真实实现在边缘/部署侧；未注入则 TLSReady fail-closed）。
+func (svc *domainSvc) SetReadinessProber(p domainauto.Prober) { svc.prober = p }
 
 // newTx 构造 tenantdomain.Tx（在调用方事务内）。
 func (svc *domainSvc) tx(db *gorm.DB, targetTenantID, operator string) *tenantdomain.Tx {
-	return &tenantdomain.Tx{DB: db, TenantID: targetTenantID, Operator: operator, BasePath: svc.basePath}
+	return &tenantdomain.Tx{DB: db, TenantID: targetTenantID, Operator: operator, BasePath: svc.basePath, MaxTokenTTL: svc.maxTokenTTL}
 }
 
 // mapDomainErr 把领域哨兵映射为功能级错误码（101207–101213 / 通用域错误）。
@@ -78,6 +91,19 @@ func mapDomainErr(err error, fallback int) error {
 		return code.GetError(code.DomainReservedError)
 	case err == tenantdomain.ErrReleaseNotDue:
 		return code.GetError(code.DomainStatusInvalidError)
+	case err == tenantdomain.ErrHostOwnedByOther:
+		return code.GetError(code.DomainHostOwnedByOtherError)
+	case err == tenantdomain.ErrHostFrozen:
+		return code.GetError(code.DomainHostFrozenError)
+	case err == tenantdomain.ErrSwitchTargetNotReady, err == tenantdomain.ErrSwitchNoCurrentPrimary,
+		errors.Is(err, tenantdomain.ErrReceiptRejected):
+		return code.GetError(code.DomainStatusInvalidError)
+	case errors.Is(err, tenantdomain.ErrReceiptRejected),
+		errors.Is(err, domainauto.ErrReceiptStale),
+		errors.Is(err, domainauto.ErrReceiptMismatch),
+		errors.Is(err, domainauto.ErrReceiptNoEntry),
+		errors.Is(err, domainauto.ErrReceiptEntryBad):
+		return code.GetError(code.DomainVerifyError)
 	default:
 		return code.GetError(fallback)
 	}
@@ -120,12 +146,13 @@ func isDomainSentinel(err error) bool {
 	return false
 }
 
-// invalidateHosts 提交后使 host 路由缓存失效；运行时无 host 缓存（每请求直查 DB），因此当前为空实现。
+// invalidateHosts 提交后使 host 路由缓存失效（v3 §5.2）。
+// 生效点由主库权威 domain_epoch 保证：写动作已与 epoch 同事务 +1，读侧按 epoch 拒旧决策，
+// 因此本失效只是「尽快让缓存失效」的加速，通知失败不改生效点。钩子由组合根注入。
 func invalidateHosts(ctx context.Context, hosts []string) {
-	// W2 host 缓存落地后在此注入 dbclient.RedisCli.Del("domain_route:"+host)。
-	// 现在缓存未接入，无需操作；保留钩子避免后续遗漏（停签门禁读 DB，不依赖缓存）。
-	_ = ctx
-	_ = hosts
+	for _, h := range hosts {
+		hostroutecache.Invalidate(h)
+	}
 }
 
 // tenantFromCtx 取本请求作用域的租户（平台代租户操作时用 req.TenantID）。
@@ -137,7 +164,7 @@ func targetTenant(ctx context.Context, tenantID string) string {
 }
 
 func normalizeHost(h string) string {
-	return strings.ToLower(strings.TrimSpace(h))
+	return tenantdomain.NormalizeHost(h)
 }
 
 // Create 创建 draft 域名（平台代租户）。校验角色/用途；D alias/email 必须带 target（解析为同租户 primary）。
@@ -150,14 +177,25 @@ func (svc *domainSvc) Create(ctx context.Context, req *dtodomain.DomainCreateReq
 	if domain == "" || len(domain) > 256 {
 		return nil, code.GetError(code.DomainFormatInvalidError)
 	}
-	if req.DomainRole != model.DomainRolePrimary && req.DomainRole != model.DomainRoleAlias {
+	if req.DomainRole != model.DomainRolePrimary && req.DomainRole != model.DomainRoleAlias && req.DomainRole != model.DomainRoleDiscovery {
 		return nil, code.GetError(code.DomainRoleInvalidError)
 	}
 	if !validUsage(req.DomainUsage) {
 		return nil, code.GetError(code.DomainStatusInvalidError)
 	}
+	// v3 §5.8：discovery（纯邮箱发现）与 usage 的约束——email 只允许 discovery；
+	// discovery 必须是 email、禁设 TargetDomainID、禁发 binding、不派生 issuer。
+	if req.DomainRole == model.DomainRoleDiscovery && req.DomainUsage != model.DomainUsageEmail {
+		return nil, code.GetError(code.DomainStatusInvalidError)
+	}
+	if req.DomainUsage == model.DomainUsageEmail && req.DomainRole != model.DomainRoleDiscovery {
+		return nil, code.GetError(code.DomainStatusInvalidError) // 纯 email 只做 discovery
+	}
 	if req.DomainRole == model.DomainRolePrimary && req.DomainUsage == model.DomainUsageEmail {
 		return nil, code.GetError(code.DomainStatusInvalidError) // primary 必须 login/both
+	}
+	if req.DomainRole == model.DomainRoleDiscovery && req.TargetDomain != "" {
+		return nil, code.GetError(code.DomainStatusInvalidError) // discovery 禁设跳转目标
 	}
 
 	// 目标租户必须存在且未删除（iam_tenant 是 skip 表，CrossTenant 查）。
@@ -194,6 +232,20 @@ func (svc *domainSvc) Create(ctx context.Context, req *dtodomain.DomainCreateReq
 	method := req.VerificationMethod
 	if method == "" {
 		method = model.DomainVerificationManual
+	}
+	// C3：建域即占用 host，按历史归属判定——曾发布给其他租户的 host 拒绝重登记（跨租户复用）。
+	// 归属冻结（历史不明/冲突）同样 fail-closed；从未发布则允许首次登记。
+	verdict, _, oerr := dao.NewDomainOwnershipDao(dao.WithDBGetter(svc.db)).
+		AssertOwnedBy(ctx, model.DomainOwnershipScopeHost, domain, tenantID)
+	if oerr != nil {
+		glog.Errorf(ctx, "[svcdomain.Create] ownership check fail, domain:%s, err:%v", domain, oerr)
+		return nil, code.GetError(code.DomainCreateError)
+	}
+	switch verdict {
+	case dao.OwnershipRejectedOtherTenant:
+		return nil, code.GetError(code.DomainHostOwnedByOtherError)
+	case dao.OwnershipRejectedFrozen:
+		return nil, code.GetError(code.DomainHostFrozenError)
 	}
 	entity := &model.DomainEntity{
 		TenantID:           tenantID,
@@ -365,8 +417,31 @@ func (svc *domainSvc) TLSReady(ctx context.Context, req *dtodomain.DomainTLSRead
 	if err != nil {
 		return nil, err
 	}
+	// B6 门禁：人工端点不绕过实测回执——无探针则 fail-closed 拒绝推进。
+	if svc.prober == nil {
+		glog.Errorf(ctx, "[svcdomain.TLSReady] readiness prober not configured, refuse to advance, domain:%s", req.DomainID)
+		return nil, code.GetError(code.DomainVerifyError)
+	}
+	// 当前权威配置代次：主库直读 iam_tenant.domain_epoch（不读缓存/不反推）。
+	epochTx := &tenantdomain.Tx{DB: svc.db(ctx), TenantID: entity.TenantID, Operator: req.Operator.UserID}
+	epoch, err := epochTx.CurrentEpoch(ctx)
+	if err != nil {
+		glog.Errorf(ctx, "[svcdomain.TLSReady] load current epoch fail, err:%v, domain:%s", err, req.DomainID)
+		return nil, code.GetError(code.DomainUpdateError)
+	}
+	now := time.Now()
+	receipt, err := domainauto.ProbeReadiness(ctx, svc.prober, domainauto.ReadyRequest{
+		DomainRecordID: entity.ID,
+		NormalizedHost: tenantdomain.NormalizeHost(entity.Domain),
+		TenantID:       entity.TenantID,
+		CurrentEpoch:   epoch,
+	}, now)
+	if err != nil {
+		glog.Errorf(ctx, "[svcdomain.TLSReady] probe readiness fail, err:%v, domain:%s", err, req.DomainID)
+		return nil, mapDomainErr(err, code.DomainVerifyError)
+	}
 	err = svc.runActionOnLoaded(ctx, scopeCtx, entity, req.Operator.UserID, func(tx *tenantdomain.Tx) ([]string, error) {
-		return tx.TLSReady(ctx, entity.ID, time.Now())
+		return tx.ConsumeReadinessReceipt(ctx, entity.ID, *receipt, epoch, now)
 	}, code.DomainUpdateError)
 	if err != nil {
 		return nil, err
@@ -399,7 +474,32 @@ func (svc *domainSvc) Activate(ctx context.Context, req *dtodomain.DomainActivat
 	return actionResp(entity.ID)
 }
 
-// activateDedicatedConsole 在 primary activate 同事务内完成 D 控制台收尾：
+// SwitchPrimaryDomain 原子切主域（v3 §5.9 S11）：持租户写锁、同事务降旧升新+重指向 alias+
+// 切 issuer+binding+C3 归属+epoch（核心逻辑在 tenantdomain.SwitchPrimaryDomain）。
+// 提交后失效所有受影响 host 的缓存。**不提供 demotePrimary**。
+func (svc *domainSvc) SwitchPrimaryDomain(ctx context.Context, req *dtodomain.DomainSwitchPrimaryReq) (*dtodomain.DomainActionResp, error) {
+	scopeCtx, entity, err := svc.load(ctx, req.DomainID)
+	if err != nil {
+		return nil, err
+	}
+	var result *tenantdomain.SwitchResult
+	err = svc.runActionOnLoaded(ctx, scopeCtx, entity, req.Operator.UserID, func(tx *tenantdomain.Tx) ([]string, error) {
+		r, e := tx.SwitchPrimaryDomain(ctx, entity.ID)
+		if e != nil {
+			return nil, e
+		}
+		result = r
+		return r.AffectedHosts, nil
+	}, code.DomainUpdateError)
+	if err != nil {
+		return nil, err
+	}
+	glog.Infof(ctx, "[svcdomain.SwitchPrimaryDomain] switched tenant:%s old:%s(%s) -> new:%s(%s)",
+		entity.TenantID, result.OldPrimaryID, result.OldHost, result.NewPrimaryID, result.NewHost)
+	return actionResp(entity.ID)
+}
+
+
 //   - 创建 D console client（code=tenant_console，app=tenant_admin 内置应用，issuer=D issuer，
 //     tenant_id=D 租户；写作用域显式 ExplicitTenantContext(targetTenantID)——这是对
 //     “client.tenant_id==app.owner_tenant_id” 的显式例外，见 docs/design/system-design.md §5.9）；
