@@ -177,10 +177,14 @@ oidc:
 
   # gateway 聚合部署四域共享同一认证 Redis：请求粒度校验 SSO 活性，实现一处登出处处登出
   enableSSOSessionValidation: true
-  # 单 issuer 部署（只有平台域 + 内置租户控制台）保持 false；
-  # 要支持「租户绑自定义域名 / 多 issuer」按 docs/design/configuration-reference.md §8.5 开启，
-  # 上线顺序与 D 租户接入见 deploy/tencent-cloud.md §11（先 false 完成初始化，再 true 重启）
-  enableHostBinding: false
+  # 注：v3 起 Host 解析**恒开**（旧字段 enableHostBinding 已删除，无需配置）。公共 gateway 只承载
+  # platform/central Host，收到 D 类型（kind=tenant）Host 一律 404；D 租户自定义域必须由
+  # **tenant-pin 专用实例**承载——即本文件之外的 config-d.yaml，见下方 dedicatedD / pinnedTenant
+  # 与 deploy/docker-compose.gateway-d.yml（拓扑见 docs/design/configuration-reference.md §8.5）。
+  #
+  # 以下两项仅 **D 专用实例的 config-d.yaml** 需要设置（公共实例保持默认：dedicatedD=false、pinnedTenant 空）：
+  # dedicatedD: true                     # 标记本进程是 D 专用实例
+  # pinnedTenant: "<D 租户 id>"           # 本实例只承载该租户的 D 域；DedicatedD=true 时必填，缺则拒绝启动
   # 应用准入门禁：先保持 false 铺数据，确认后再开（见 run-and-deploy.md §2.5）
   enforceAppAccess: false
 
