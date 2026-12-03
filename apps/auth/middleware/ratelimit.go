@@ -100,6 +100,11 @@ func PasswordChangeRateLimit() gin.HandlerFunc {
 	return NewLoginRateLimit("password:change:ip:")
 }
 
+// EmailVerificationRateLimit 发起邮箱验证接口频率限流（按 IP），防滥发验证邮件。
+func EmailVerificationRateLimit() gin.HandlerFunc {
+	return NewLoginRateLimit("email:verify:ip:")
+}
+
 // BootstrapRateLimit 初始化接口频率限流（按 IP）。
 //
 // 需要它的理由：/install/initialize 是**未认证写面**，且令牌是静态共享密钥——

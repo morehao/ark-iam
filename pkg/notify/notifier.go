@@ -88,8 +88,8 @@ type DeliveryOutcome struct {
 //   - 通道未启用（n==nil 或 !enabled）→ 返回 {EchoPassword: pwd}，不改行为（回显现状）；
 //   - 有可用渠道且投递成功 → {Delivered:true}（明文不回显）；
 //   - 投递不可达（ErrNoChannel/ErrNoRecipient）或投递失败：
-//       requireDelivery=true  → 返回 err（业务层据以返回 NotifyDeliverError）；
-//       requireDelivery=false → {EchoPassword: pwd}（回退回显）。
+//     requireDelivery=true  → 返回 err（业务层据以返回 NotifyDeliverError）；
+//     requireDelivery=false → {EchoPassword: pwd}（回退回显）。
 //
 // password 只在内存中传递，绝不写日志。
 func (n *Notifier) DeliverTempPassword(ctx context.Context, to Recipient, password string) (DeliveryOutcome, error) {
@@ -111,4 +111,37 @@ func (n *Notifier) DeliverTempPassword(ctx context.Context, to Recipient, passwo
 // mail/sms 任一可为 nil；两者皆 nil 时等价于无渠道。
 func NewForTest(mail, sms Sender, requireDelivery bool) *Notifier {
 	return &Notifier{enabled: true, requireDelivery: requireDelivery, mail: mail, sms: sms}
+}
+
+// DeliverMessage 是通用「投递一条含业务正文的消息」入口（如邮箱验证链接）。
+//
+// 与 DeliverTempPassword 同构，但正文由调用方给定、不绑定临时密码语义：
+//   - 通道未启用（n==nil 或 !enabled）→ {Delivered:false}，调用方据此回退（如回显验证链接）；
+//   - 有可用邮件渠道且投递成功 → {Delivered:true}；
+//   - 投递不可达/失败：requireDelivery=true → 返回 err；false → {Delivered:false}（调用方回退）。
+//
+// subject/body 不含任何应长期保密的明文时可走本入口；一次性 token 的投放建议走本入口
+// （明文只在内存传递，绝不落日志）。
+func (n *Notifier) DeliverMessage(ctx context.Context, to Recipient, subject, body string) (DeliveryOutcome, error) {
+	if n == nil || !n.enabled {
+		return DeliveryOutcome{}, nil
+	}
+	if n.mail == nil || to.Email == "" {
+		// 无邮件渠道或收件邮箱缺失：视为不可投递。
+		if n.requireDelivery {
+			if n.mail == nil && n.sms == nil {
+				return DeliveryOutcome{}, ErrNoChannel
+			}
+			return DeliveryOutcome{}, ErrNoRecipient
+		}
+		return DeliveryOutcome{}, nil
+	}
+	err := n.mail.Send(ctx, Message{To: to.Email, Subject: subject, Body: body, Kind: KindEmailVerification})
+	if err == nil {
+		return DeliveryOutcome{Delivered: true}, nil
+	}
+	if n.requireDelivery {
+		return DeliveryOutcome{}, err
+	}
+	return DeliveryOutcome{}, nil
 }

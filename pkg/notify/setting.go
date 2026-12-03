@@ -271,3 +271,19 @@ func DeliverTempPasswordViaSetting(ctx context.Context, db gormdao.DBGetter, to 
 	}
 	return n.DeliverTempPassword(ctx, to, password)
 }
+
+// DeliverMessageViaSetting 是通用消息投递的「现读配置→现构造→投递」入口（如邮箱验证链接）。
+//
+// 与 DeliverTempPasswordViaSetting 同构：配置读失败/构造失败一律降级为「未投递」（Delivered=false），
+// 由调用方回退（如回显验证链接），绝不阻断主流程；不依赖任何进程级单例。
+func DeliverMessageViaSetting(ctx context.Context, db gormdao.DBGetter, to Recipient, subject, body string) (DeliveryOutcome, error) {
+	cfg, err := LoadConfig(ctx, db)
+	if err != nil {
+		return DeliveryOutcome{}, nil
+	}
+	n, err := FromConfig(cfg)
+	if err != nil {
+		return DeliveryOutcome{}, nil
+	}
+	return n.DeliverMessage(ctx, to, subject, body)
+}

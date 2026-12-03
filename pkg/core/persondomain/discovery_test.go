@@ -2,6 +2,7 @@ package persondomain
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -121,4 +122,112 @@ func TestEmailVerificationTrusted(t *testing.T) {
 	if IsEmailTrusted(ctx, db, "p1", "alice@acme.com") {
 		t.Fatal("撤销后不应可信")
 	}
+}
+
+// TestStartAndConfirmEmailVerification：发起→pending+token；确认→verified；一次消费后再用失败。
+func TestStartAndConfirmEmailVerification(t *testing.T) {
+	db := setup(t)
+	require.NoError(t, db.AutoMigrate(&model.PersonEmailVerificationEntity{}))
+	ctx := context.Background()
+	now := time.Now()
+
+	if err := ConfirmEmailVerification(ctx, db, "nonexistent-token", now); !errors.Is(err, ErrEmailVerifyTokenInvalid) {
+		t.Fatalf("未知 token 应 Invalid, got %v", err)
+	}
+
+	tok, exp, err := StartEmailVerification(ctx, db, "p1", "Alice@Acme.com", now, time.Hour)
+	require.NoError(t, err)
+	require.NotEmpty(t, tok)
+	require.WithinDuration(t, now.Add(time.Hour), exp, time.Second)
+	// pending 阶段不可信。
+	if IsEmailTrusted(ctx, db, "p1", "alice@acme.com") {
+		t.Fatal("pending 不应可信")
+	}
+
+	require.NoError(t, ConfirmEmailVerification(ctx, db, tok, now.Add(time.Minute)))
+	if !IsEmailTrusted(ctx, db, "p1", "alice@acme.com") {
+		t.Fatal("确认后应可信")
+	}
+
+	// 一次性：同 token 再用 → Invalid（已消费/非 pending）。
+	if err := ConfirmEmailVerification(ctx, db, tok, now.Add(2*time.Minute)); !errors.Is(err, ErrEmailVerifyTokenInvalid) {
+		t.Fatalf("重放应 Invalid, got %v", err)
+	}
+}
+
+// TestConfirmEmailVerificationExpired：pending 过期 → Expired，且仍不可信。
+func TestConfirmEmailVerificationExpired(t *testing.T) {
+	db := setup(t)
+	require.NoError(t, db.AutoMigrate(&model.PersonEmailVerificationEntity{}))
+	ctx := context.Background()
+	start := time.Now()
+	tok, _, err := StartEmailVerification(ctx, db, "p2", "bob@corp.io", start, time.Hour)
+	require.NoError(t, err)
+	if err := ConfirmEmailVerification(ctx, db, tok, start.Add(2*time.Hour)); !errors.Is(err, ErrEmailVerifyTokenExpired) {
+		t.Fatalf("过期应 Expired, got %v", err)
+	}
+	if IsEmailTrusted(ctx, db, "p2", "bob@corp.io") {
+		t.Fatal("过期未确认不应可信")
+	}
+}
+
+// TestResendInvalidatesOldToken：重新发起 → 旧 token 失效，新 token 可确认。
+func TestResendInvalidatesOldToken(t *testing.T) {
+	db := setup(t)
+	require.NoError(t, db.AutoMigrate(&model.PersonEmailVerificationEntity{}))
+	ctx := context.Background()
+	now := time.Now()
+	oldTok, _, err := StartEmailVerification(ctx, db, "p3", "carol@x.com", now, time.Hour)
+	require.NoError(t, err)
+	newTok, _, err := StartEmailVerification(ctx, db, "p3", "carol@x.com", now.Add(time.Minute), time.Hour)
+	require.NoError(t, err)
+
+	if err := ConfirmEmailVerification(ctx, db, oldTok, now.Add(2*time.Minute)); !errors.Is(err, ErrEmailVerifyTokenInvalid) {
+		t.Fatalf("旧 token 重发后应 Invalid, got %v", err)
+	}
+	require.NoError(t, ConfirmEmailVerification(ctx, db, newTok, now.Add(3*time.Minute)))
+	if !IsEmailTrusted(ctx, db, "p3", "carol@x.com") {
+		t.Fatal("新 token 确认后应可信")
+	}
+}
+
+// TestConfirmedThenRevoked：verified 后换绑/撤销 → 不可信（旧证明立即失效）。
+func TestConfirmedThenRevoked(t *testing.T) {
+	db := setup(t)
+	require.NoError(t, db.AutoMigrate(&model.PersonEmailVerificationEntity{}))
+	ctx := context.Background()
+	now := time.Now()
+	tok, _, err := StartEmailVerification(ctx, db, "p4", "dave@y.com", now, time.Hour)
+	require.NoError(t, err)
+	require.NoError(t, ConfirmEmailVerification(ctx, db, tok, now))
+	require.True(t, IsEmailTrusted(ctx, db, "p4", "dave@y.com"))
+	require.NoError(t, RevokeEmail(ctx, db, "p4", "dave@y.com"))
+	require.False(t, IsEmailTrusted(ctx, db, "p4", "dave@y.com"), "撤销后不应可信")
+}
+
+// TestVerifyEnablesDiscoveryRecommendation：确认写入 verified 后，RecommendWithin 可命中推荐。
+func TestVerifyEnablesDiscoveryRecommendation(t *testing.T) {
+	db := setup(t)
+	require.NoError(t, db.AutoMigrate(&model.PersonEmailVerificationEntity{}))
+	seedEmailDomain(t, db, "e1", "t1", "acme.com", model.DomainUsageEmail, model.DomainStatusActive)
+	ctx := context.Background()
+
+	// 装配真实 IsEmailTrusted（模拟组合根注入）。
+	SetEmailTrusted(func(c context.Context, personID, email string) bool {
+		return IsEmailTrusted(c, db, personID, email)
+	})
+	defer SetEmailTrusted(nil)
+
+	// 未验证 → 不推荐。
+	rec, err := RecommendWithin(ctx, db, "p1", "alice@acme.com", []string{"t1"})
+	require.NoError(t, err)
+	require.Empty(t, rec, "未验证不应推荐")
+
+	// 完成验证链路 → 推荐命中 t1。
+	tok, _, err := StartEmailVerification(ctx, db, "p1", "alice@acme.com", time.Now(), time.Hour)
+	require.NoError(t, err)
+	require.NoError(t, ConfirmEmailVerification(ctx, db, tok, time.Now()))
+	rec, err = RecommendWithin(ctx, db, "p1", "alice@acme.com", []string{"t1", "t2"})
+	require.NoError(t, err)
+	require.Equal(t, "t1", rec, "验证后应命中推荐")
 }

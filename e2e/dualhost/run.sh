@@ -68,7 +68,7 @@ echo "== 5) seed 一个 D 租户 + active primary(login.acme.test) + enable tena
 TID=$(python3 -c "import uuid;print(uuid.uuid4())"); DID=$(python3 -c "import uuid;print(uuid.uuid4())"); BID=$(python3 -c "import uuid;print(uuid.uuid4())")
 DISS="http://${D_HOST}:${D_PORT}/oidc"
 docker exec -i "$PG" psql -U postgres -d iam >/dev/null <<SQL
-UPDATE iam_console_binding SET host='${PLATFORM_HOST}' WHERE kind='platform';
+UPDATE iam_console_binding SET host='${PLATFORM_HOST}' WHERE kind='platform' AND host='${PLATFORM_HOST}:${PUBLIC_PORT}';
 INSERT INTO iam_tenant (id, created_at, updated_at, code, name, status, isolation_mode, issuer, type, domain_epoch)
   VALUES ('$TID', now(), now(), 't_d_e2e', 'D E2E 租户', 'active', 'dedicated', '$DISS', 'customer', 1);
 INSERT INTO iam_domain (id, created_at, updated_at, tenant_id, domain, domain_role, domain_usage, target_domain_id, status, verification_method)

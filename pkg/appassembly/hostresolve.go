@@ -337,6 +337,20 @@ func (a *App) HostResolveMiddleware() gin.HandlerFunc {
 		path := c.Request.URL.Path
 		rawPQ := c.Request.URL.RequestURI()
 
+		// 首启自举放行（v3 §5.4 B7 / run-and-deploy §5.1）：空库未初始化时尚无任何
+		// binding/domain 行，任何 Host（含 127.0.0.1 安装入口）都会落到「未知 Host → 404」，
+		// 从而无法完成安装。这里仅在「库确实未初始化（无平台租户行）」且路径为**精确安装入口**
+		// （GET /install/status、POST /install/initialize）时放行，交由 BootstrapGuard/install 控制器处理；
+		// 不因空库放行任意 Host、不放行其它路径、不放行 /install/* 通配（fail-closed）。
+		if isBootstrapInstallPath(c.Request.Method, path) {
+			initialized, ierr := a.dbHasPlatformTenant(c.Request.Context())
+			if ierr == nil && !initialized {
+				c.Next()
+				return
+			}
+			// 已初始化或探测失败：继续走正常 Host 解析（fail-closed）。
+		}
+
 		res, handled, code := a.resolveHost(c.Request.Context(), host, rawPQ)
 		if handled {
 			if code == http.StatusFound && res != nil && res.RedirectTo != "" {
@@ -464,6 +478,37 @@ var _ = gorm.ErrRecordNotFound
 // /config.json、平台/租户组鉴权中间件据其取 issuer/audience。未启用时行为与旧版一致（静态配置）。
 func (a *App) MountHostResolver(engine *gin.Engine) {
 	engine.Use(a.HostResolveMiddleware())
+}
+
+// isBootstrapInstallPath 判断请求是否为「首启安装精确入口」：
+// GET /install/status 或 POST /install/initialize（与 BootstrapGuard 放行清单一致，逐条精确匹配，
+// 不放行 /install/* 通配，避免未来新增 install 子路由被默认放行）。
+func isBootstrapInstallPath(method, path string) bool {
+	switch path {
+	case "/install/status":
+		return method == http.MethodGet
+	case "/install/initialize":
+		return method == http.MethodPost
+	}
+	return false
+}
+
+// dbHasPlatformTenant 报告平台租户行是否已存在（= 系统已初始化）。供首启放行判定；
+// 跨租户读，查不到/出错返回 (false, err)，由调用方 fail-closed 处理。
+func (a *App) dbHasPlatformTenant(ctx context.Context) (bool, error) {
+	db := a.dbGetter(ctx)
+	if db == nil {
+		return false, errNoDB
+	}
+	var cnt int64
+	err := db.WithContext(dbclient.CrossTenantContext(ctx)).
+		Model(&model.TenantEntity{}).
+		Where("code = ? AND deleted_at IS NULL", model.SeedPlatformTenantCode).
+		Count(&cnt).Error
+	if err != nil {
+		return false, err
+	}
+	return cnt > 0, nil
 }
 
 // SetRouteCache 注入 Host 路由缓存（可选）。nil 表示不缓存、每请求直查 DB。

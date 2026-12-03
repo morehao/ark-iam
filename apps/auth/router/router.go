@@ -81,6 +81,8 @@ func registerRouter(authRG *gin.RouterGroup, protocolEngine *gin.RouterGroup, db
 		authRouter(authRG, db)
 		personRouter(authRG, db)
 		userSessionRouter(authRG, db)
+		// 邮箱验证回调确认必须无鉴权（点邮件链接到达，无 access token），挂协议根。
+		emailVerificationConfirmRouter(protocolEngine, db)
 		if opts.Connector {
 			connectorRouter(authRG, db)
 		}

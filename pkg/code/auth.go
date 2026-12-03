@@ -22,6 +22,12 @@ const (
 	InviteCreateError          = 110033
 	InviteRevokeError          = 110034
 	InviteGetPageListError     = 110035
+	// 可信邮箱验证（S10 前置 B1）：发起验证 / 回调确认。
+	EmailVerificationSendError      = 110040 // 发起验证失败（无邮箱/发信异常等）
+	EmailVerificationNoPrimaryEmail = 110041 // 当前账号未设置 primary_email，无法验证
+	EmailVerificationTokenInvalid   = 110042 // 验证 token 无效/已使用
+	EmailVerificationTokenExpired   = 110043 // 验证 token 已过期
+	EmailVerificationConfirmError   = 110044 // 回调确认失败（存储错误等）
 )
 
 const (
@@ -66,6 +72,11 @@ var authErrorMsgMap = gerror.CodeMsgMap{
 	InviteCreateError:                 "创建邀请失败",
 	InviteRevokeError:                 "撤销邀请失败",
 	InviteGetPageListError:            "获取邀请列表失败",
+	EmailVerificationSendError:        "发送验证邮件失败",
+	EmailVerificationNoPrimaryEmail:   "当前账号未设置主邮箱，无法发起验证",
+	EmailVerificationTokenInvalid:     "验证链接无效或已使用",
+	EmailVerificationTokenExpired:     "验证链接已过期",
+	EmailVerificationConfirmError:     "邮箱验证确认失败",
 }
 
 var userAuthErrorMsgMap = gerror.CodeMsgMap{

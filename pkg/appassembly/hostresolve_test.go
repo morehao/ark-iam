@@ -443,3 +443,52 @@ func seedRetirement(t *testing.T, db *gorm.DB, tenant, host, issuer string, t0, 
 		t.Fatalf("seed retirement: %v", err)
 	}
 }
+
+// TestBootstrapInstallPassthroughWhenUninitialized：空库（无平台租户行）时，
+// 精确安装入口（GET /install/status、POST /install/initialize）在任意 Host 上放行（不打 404/409），
+// 以便完成首启自举；非安装路径仍 404；已初始化后安装入口在未知 Host 上仍 404（fail-closed）。
+func TestBootstrapInstallPassthroughWhenUninitialized(t *testing.T) {
+	app, db := newResolveTestApp(t)
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(app.HostResolveMiddleware())
+	ok := func(c *gin.Context) { c.String(200, "ok") }
+	r.GET("/install/status", ok)
+	r.POST("/install/initialize", ok)
+	r.GET("/v1/auth/x", ok)
+
+	do := func(method, path string) int {
+		req := httptest.NewRequest(method, "http://127.0.0.1"+path, nil)
+		req.Host = "127.0.0.1:8200"
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	// 空库：安装入口放行。
+	if c := do(http.MethodGet, "/install/status"); c != 200 {
+		t.Fatalf("未初始化 GET /install/status 应放行(200)，实际 %d", c)
+	}
+	if c := do(http.MethodPost, "/install/initialize"); c != 200 {
+		t.Fatalf("未初始化 POST /install/initialize 应放行(200)，实际 %d", c)
+	}
+	// 非安装路径仍 404。
+	if c := do(http.MethodGet, "/v1/auth/x"); c != 404 {
+		t.Fatalf("非安装路径应 404，实际 %d", c)
+	}
+
+	// 初始化平台租户后：未知 Host 的安装入口应 404（fail-closed，不放行任意 Host）。
+	seedPlatformTenant(t, db)
+	if c := do(http.MethodGet, "/install/status"); c != 404 {
+		t.Fatalf("已初始化后未知 Host 安装入口应 404，实际 %d", c)
+	}
+}
+
+// seedPlatformTenant 写入一行平台租户（使 IsInitialized 判定为真）。
+func seedPlatformTenant(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	tn := &model.TenantEntity{Code: model.SeedPlatformTenantCode, Name: "平台", Type: model.TenantTypePlatform, Status: model.TenantStatusActive}
+	if err := db.WithContext(dbclient.CrossTenantContext(context.Background())).Create(tn).Error; err != nil {
+		t.Fatalf("seed platform tenant: %v", err)
+	}
+}
