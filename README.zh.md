@@ -33,17 +33,17 @@ ark-iam/
 │   ├── platformadmin/     # 平台域库 + cmd（user/role/menu/tenant）, :8082
 │   ├── tenantadmin/       # 租户域库 + cmd（department/user/role）, :8083
 │   ├── gateway/           # 纯 cmd 聚合器：appassembly.New(Domains=nil) + MountDirectory, :8100
+│   ├── domainctl/         # 域名自动化后台进程（轮询 DNS TXT 校验 + 就绪实测）；无端口，独立 go.mod
 │   ├── login-web/         # 登录门户前端, :4000
 │   ├── platform-admin-web/# 平台管理台前端, :4001
 │   └── tenant-admin-web/  # 租户管理台前端, :4002
 ├── packages/              # 前端共享包（pnpm workspace：types/api/auth/ui）
-├── go.work                # 根 Go workspace（contract/ pkg/ sdk/ + apps/*）
+├── go.work                # 根 Go workspace（contract/ pkg/ sdk/ + apps/*，含 apps/domainctl）
 ├── contract/              # 框架无关的数据契约模块（github.com/morehao/ark-iam/contract）：claims / Identity / KeySource+Verifier 接口 / 目录 DTO
 ├── pkg/                   # 公共包模块（github.com/morehao/ark-iam/pkg）— 仅依赖 contract
-├── sdk/                   # RP 侧 SDK 模块（github.com/morehao/ark-iam/sdk）— 唯一 go get 目标
-│   ├── rp/                # RP 客户端：验签 / M2M / introspect / revoke / userinfo / 登出 / 目录（实现 contract.Verifier/KeySource）
-│   └── server/            # 薄门面：New(Domains)/Mount/MountConfig/RunMigrations；公开 API 只用 contract 类型
-│       └── internal/      # 唯一 import apps/* + pkg 的地方；装配验签器、DB/Redis、迁移
+│   └── appassembly/       # 内部服务端装配层（原 sdk/server）：appassembly.New(Domains)/Mount/MountConfig/RunMigrations；唯一 import apps/* + pkg 的地方
+├── sdk/                   # RP 侧 SDK 模块（github.com/morehao/ark-iam/sdk）— 唯一 go get 目标（仅 `rp`）
+│   └── rp/                # RP 客户端：验签 / M2M / introspect / revoke / userinfo / 登出 / 目录（实现 contract.Verifier/KeySource）
 ├── examples/              # 最小内嵌 IAM 示例工程
 ├── e2e/                   # 端到端测试
 ├── docs/                  # 文档目录

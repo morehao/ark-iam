@@ -67,7 +67,7 @@
 
 ![架构总览](diagrams/architecture-overview.svg)
 
-> **单 issuer 与多 issuer 两种运行时形态**：`auth` / `platformadmin` / `tenantadmin` 作为独立进程运行时是**单 issuer**——issuer 恒取各自 `oidc.issuer` 配置（如 `http://localhost:8081/oidc`），没有任何 Host 解析；只有 `gateway` 聚合进程在 `oidc.enableHostBinding=true` 时于组合根挂上 Host 解析中间件，按请求 Host 选用 D 租户的 issuer（详见 §2.4）。
+> **单 issuer 与多 issuer 两种运行时形态**：`auth` / `platformadmin` / `tenantadmin` 作为独立进程运行时是**单 issuer**——issuer 恒取各自 `oidc.issuer` 配置（如 `http://localhost:8081/oidc`），没有任何 Host 解析；只有 `gateway` 聚合进程在组合根挂上 Host 解析中间件（v3 起常开、开关 `oidc.enableHostBinding` 已删除），按请求 Host 选用 D 租户的 issuer（详见 §2.4）。
 
 ### 2.2 核心设计决策
 
@@ -80,7 +80,7 @@
 | **JWT Access Token + 短 TTL** | 无状态校验、水平扩展友好；登出失效依赖 SSO 会话活性校验兜底 |
 | **Redis 为中心会话存储** | SSO 会话、授权码、令牌元数据、SLO 队列共享同一认证 Redis，支持 auth 多副本 |
 | **准入层独立于授权层（`user_application`）** | "能不能进这个应用"与"进去后能做什么"是两件事：租户内存在大量**没有角色概念**的接入应用，若以"有角色"当准入判据，这些应用永远无法只读地授予某个人。因此准入独立成表、成为可用性的唯一事实源，判定式收敛为一条：`application.enable ∧ tenant_application.enable ∧ user_application.enable`（`pkg/core/application`） |
-| **按 Host 解析 issuer 的多 issuer 运行时** | 一套代码同时服务平台/中央 issuer 与各 D 租户的自有 issuer：gateway 组合根按 `oidc.enableHostBinding` 挂 Host 解析中间件，每请求解析一次 Host → `iam_console_binding`（只认 `status=enable`）→ 未命中再查 `iam_domain`，把 issuer 写入 `pkg/oidcctx` 作为请求内唯一真源；未命中 enable binding 的 active primary 与完全未知的 Host 一律 404、**不回退中央**，issuer 由数据（active primary 域名行）派生而不是按请求拼装 |
+| **按 Host 解析 issuer 的多 issuer 运行时** | 一套代码同时服务平台/中央 issuer 与各 D 租户的自有 issuer：gateway 组合根恒挂 Host 解析中间件（v3 去开关），每请求解析一次 Host → `iam_console_binding`（只认 `status=enable`）→ 未命中再查 `iam_domain`，把 issuer 写入 `pkg/oidcctx` 作为请求内唯一真源；未命中 enable binding 的 active primary 与完全未知的 Host 一律 404、**不回退中央**，issuer 由数据（active primary 域名行）派生而不是按请求拼装 |
 | **issuer 形态固定** | D 租户 issuer 恒为 `https://<primary 域名>/oidc`（固定 https；域名是入库的裸 host 字面量，小写归一，无端口、无路径；唯一实现 `pkg/core/tenantdomain.DeriveIssuer`）；平台/中央 issuer 取 `oidc.issuer` 配置（可 http、可含端口，如 `http://localhost:8100/oidc`）。issuer 是 client、授权码、refresh token、会话审计的隔离维度 |
 | **host-only Cookie + 未知 Host 404** | SSO 会话 cookie 不设 Domain（`oidc.cookieDomain` 留空即 host-only），登录 UI 与协议端点必须同 origin；不通过父域 cookie 在自定义域间共享登录态。未知 Host 直接 404，不以中央 issuer 兜底 |
 | **业务错误统一 HTTP 200 + 信封 code** | 业务拒绝（租户/D 禁用、D Host 上的跨 issuer 登出、域名状态流转非法等）一律 `gincontext.Fail` 返回 HTTP 200 + 非 0 业务码；只有 Host 路由层直接返回 HTTP 状态码（alias 302、未知/未启用 Host 404、D Host 访问平台路径 404、非 GET/HEAD 访问 alias 405） |
@@ -104,7 +104,7 @@
 
 ![多 issuer 运行时（按 Host 解析 issuer）](diagrams/multi-issuer-runtime.svg)
 
-- **开关与生效范围**：`oidc.enableHostBinding` 默认 `false`。**只有 gateway 聚合进程读取并挂载** `HostResolveMiddleware`（必须在业务路由 Mount 之前），`auth` / `platformadmin` / `tenantadmin` 独立进程既不读该开关、也不做 Host 解析——它们恒为单 issuer。关闭时：全静态 issuer、没有 Host 拦截与 404，`/config.json` 走静态 issuer，鉴权按静态 issuer/aud。开启前提：平台 binding 与内置 client 已由安装页引导写入、目标 D 租户的 binding 已 enable。
+- **生效范围（v3 去开关）**：Host 解析**常开**，`oidc.enableHostBinding` 开关已删除。**只有 gateway 聚合进程挂载** `HostResolveMiddleware`（必须在业务路由 Mount 之前），`auth` / `platformadmin` / `tenantadmin` 独立进程不做 Host 解析——它们恒为单 issuer。gateway 通过 `pinnedTenant`/`dedicatedD` 决定自身是公共 gateway（只承载 platform/central Host）还是「D 专用实例」（只承载某个 D 租户 Host），`hostBindingKillSwitch` 仅对 D 专用实例摘 D 流量返 503。生效前提：平台 binding 与内置 client 已由安装页引导写入、目标 D 租户的 binding 已 enable。
 - **解析规则**：每请求解析一次（一请求一解析），先读 `iam_console_binding`（跨租户读，**只认 `status=enable`**，`draft`/`disable` 视为未命中）；未命中再按归一化 Host 查 `iam_domain`：`alias + active` → 302 到其 target primary 域名（仅 GET/HEAD，其它方法 405）；`primary + active` 但没有 enable binding → 404（配置缺失，不回退中央）；`disabled`/`retired`/`draft`/`verified`/`tls_ready`/`released` → 404；完全未知 Host → 404。
 - **`/config.json`（前端运行期配置的唯一来源）**：`GET /config.json`（根路径）。字段：`issuer`、`apiBase`、`oidcBase`、`installBase`、`loginPath`、`callbackPath`（固定 `/auth/callback`）、`clientId`、`enabledDomains`。其中 `issuer` 按「配置 `oidc.issuer` → 按请求 Host 派生（`{scheme}://{host}/oidc`，host **含端口**，scheme 认 `X-Forwarded-Proto`）→ binding 命中则以 binding 的 `issuer` 覆盖」取值；`clientId` 按请求 `Origin`（其次 `Referer`）的 `scheme://host` 命中平台/租户控制台回调白名单（同一 host 时优先租户控制台），都不命中回退 `platform_admin_web`，binding 命中时再被 binding 的 `client_id` 覆盖。响应回显请求 `Origin`（CORS，仅公开配置、不含密钥）。
 - **消费方**：① OIDC provider 的 `op.IssuerFromRequest` 从 `pkg/oidcctx` 取请求 issuer（未命中回退进程静态 issuer），因此 client 归属、授权码、会话与 refresh token 都按请求 issuer 生效；② `/config.json` 在静态 issuer 基础上被 binding 的 `issuer`/`client_id` 覆盖；③ platform/tenant 两组的鉴权中间件用 binding 的 `issuer` 与 `audience` 收紧 iss/aud；④ `kind ≠ platform/central` 的 Host 访问平台专属路径一律 404。
@@ -122,9 +122,11 @@
 | **auth** | `auth` | 8081 | 认证网关：登录 / 注册 / 令牌 / OIDC Provider / SSO / SLO / Connector / **系统初始化引导（`/install/*`，R3 专用前缀）**；自助注册与建租户收口在 `/oidc/registerPerson` + `/oidc/createTenant`。**独立进程恒为单 issuer**：issuer 取 `oidc.issuer`，不做 Host 解析 | person、user（成员）、tenant_invite、refresh_token、session、connector、user_identity |
 | **platformadmin** | `platform` | 8082 | 平台管理：租户（建租户时自动创建内置管理员、可重置其口令；D 租户另有 offboard）/ 菜单 / 应用 / OAuth 客户端 / **域名（7 态动作端点）** / **console binding（enable/disable）** / 租户应用 / 审计；**不提供 users / roles / api-keys 接口**（用户与角色管理全在租户端） | tenant、domain、console_binding、menu、application、application_client、tenant_application、audit_log |
 | **tenantadmin** | `tenant` | 8083 | 租户自服务：部门架构 / 用户与角色 / 服务账号 / 加入邀请 / API 密钥 / 租户菜单 / **应用准入（成员 × 应用）**。**独立进程恒为单 issuer** | department、department_user、user、tenant_invite、role、api_key、user_application |
-| **gateway** | 聚合 | 8100 | 单体聚合部署，挂载 auth + platformadmin + tenantadmin + 目录域（`DomainDirectory`）；`oidc.issuer` 取本进程地址（如 `http://localhost:8100/oidc`）。**只有它在 `oidc.enableHostBinding=true` 时挂 Host 解析中间件，按请求 Host 选用 D 租户 issuer（多 issuer）** | 无独立业务 |
+| **gateway** | 聚合 | 8100 | 单体聚合部署，挂载 auth + platformadmin + tenantadmin + 目录域（`DomainDirectory`）；`oidc.issuer` 取本进程地址（如 `http://localhost:8100/oidc`）。**只有它挂 Host 解析中间件（v3 常开、开关 `oidc.enableHostBinding` 已删），按请求 Host 选用 D 租户 issuer（多 issuer）；按 `pinnedTenant`/`dedicatedD` 决定作公共 gateway 或 D 专用实例** | 无独立业务 |
 
 > 只读目录 API（`/v1/rp/directory/*`，服务标识段 `rp`）由 `pkg/appassembly` 的 `DomainDirectory` 域实现：`gateway` 全量挂载（`Domains=nil`）时经 `app.MountDirectory` 挂到 `/v1/rp`；没有独立的目录进程。
+>
+> **后台编排进程 `apps/domainctl`**（独立 Go module，无 HTTP 端口、非 `APP` 值）：域名自动化的后台 worker，轮询 `_iam-verify.<host>` TXT 推进 `draft → verified`（归属校验，用权威 NS 直查不经递归缓存），并按就绪实测回执推进 `tls_ready`；运行需 `IAM_DSN`（主库 DSN，必填），`INTERVAL_SECONDS` 缺省 60s 一轮。证书签发/私钥不在其职责内。
 
 > 各应用通过 `ginserver.NewRouterGroups(engine, "<服务标识>", ...)` 注册前缀，业务路由形如 `/v1/{auth|platform|tenant}/...`；OIDC 协议端点固定挂在 `/oidc/*`，初始化引导固定挂在 `/install/*`——两者都是 **R3 专用前缀**（标准协议 / 自举入口），不走业务路由规范。未初始化时 `pkg/middleware.BootstrapGuard` 会把业务端点拦成 HTTP 409（错误码 `107004`），只放行 `/install` 与 `/oidc` 的健康/发现/登出端点。
 
@@ -134,7 +136,7 @@
 
 | 使用者 | 形态 | 装配方式 |
 |---|---|---|
-| `apps/gateway` | 形态 1 单独部署（全量域 + 外置前端） | `appassembly.New(全量 Domains) + App.Mount + App.MountDirectory`；目录域复用 `App.KeySource()` 本地验签；`oidc.enableHostBinding=true` 时在 `Mount` 之前先 `MountHostResolver`（按 Host 解析 issuer） |
+| `apps/gateway` | 形态 1 单独部署（全量域 + 外置前端） | `appassembly.New(全量 Domains) + App.Mount + App.MountDirectory`；目录域复用 `App.KeySource()` 本地验签；在 `Mount` 之前先 `MountHostResolver`（按 Host 解析 issuer，v3 常开）；公共 gateway 与 D 专用实例的差别由 `pinnedTenant`/`dedicatedD` 决定 |
 | ark-iam 自身 app（内部，不对外） | 形态 2 多 app 装配（最小域集） | `appassembly.New(最小 Domains) + App.Mount`，单进程装配 |
 
 > 依赖方向（严格单向 DAG）：进程入口 → `pkg/appassembly` → `apps/*` 各域库 → `pkg` → `contract`。`sdk/rp`、`apps/*`、`pkg` 均只依赖 `contract`（`pkg` 的验签经 `contract.Verifier`/`contract.KeySource` 接口，由 `sdk/rp` 实现、`pkg/appassembly` 注入），**不存在 `pkg → sdk` / `apps → sdk` 反向依赖**，无环。模块依赖方向由 `make sdk-check-graph`（`sdk/scripts/check-module-graph.sh`）强制。
@@ -167,7 +169,7 @@ app.MountConfig(engine, "/")    // 挂 /config.json 运行时配置端点（仅�
 
 | 层 | 技术 |
 |---|---|
-| 后端框架 | Gin + GORM + Go workspace（根 `go.work`，7 个模块：4 个应用 `apps/{auth,platformadmin,tenantadmin,gateway}` + `pkg` + `sdk` + `contract`；目录域 `/v1/rp/directory/*` 由 `pkg/appassembly` 的 `DomainDirectory` 实现，没有独立进程） |
+| 后端框架 | Gin + GORM + Go workspace（根 `go.work`，**8 个模块**：4 个 HTTP 应用 `apps/{auth,platformadmin,tenantadmin,gateway}` + 后台编排进程 `apps/domainctl` + `pkg` + `sdk` + `contract`；目录域 `/v1/rp/directory/*` 由 `pkg/appassembly` 的 `DomainDirectory` 实现，没有独立进程；`apps/domainctl` 是域名自动化后台进程（轮询 `_iam-verify.<host>` TXT 推进 `draft→verified` 与就绪实测，无端口、非 `APP` 值，见 run-and-deploy.md） |
 | OIDC Provider | [zitadel/oidc/v3](https://github.com/zitadel/oidc)（`op` 包） |
 | JWT | golang-jwt/jwt/v5（RP 校验）、go-jose（logout_token 签名） |
 | 数据库 | PostgreSQL（主库，`iam`，启动时 AutoMigrate 自动建表、**不写任何数据**；内置数据由安装页 `/install/initialize` 一次性引导），测试用 SQLite 内存库 |
@@ -187,7 +189,7 @@ app.MountConfig(engine, "/")    // 挂 /config.json 运行时配置端点（仅�
 - **person 为中心的跨租户模型**：身份类字段（username/email/phone/password）只放 `person`，`user`（物理表 `"user"`）只放租户内成员关系与租户内资料；
 - **全局 person 与按应用差异化：边界与取舍**——`person` 的"全局"只体现在三处：① **唯一性**（username/primary_email/primary_phone 全库唯一，部分唯一索引）；② **主体编码**（令牌 `sub = person:<id>`，一个人一个全局 id）；③ **凭据与全局生命周期**（密码、`password_status`、全局 `status` 挂 person，多租户共享一套密码）。**它不意味着"所有应用强制共享同一套身份可见性"**——应用维度的差异化发生在 person **之外**的两层，且都已是现状能力：
   - **应用准入（"某些应用不认这个人的账号"）**：由 `user_application` 准入行 + `oidc.enforceAppAccess` 承担（判定式 `Usable`，见 §5.2/§5.4）。同一自然人可进 A 应用、进不了 B 应用，各应用的角色经 `groups` 按 `application_client.app_id` 划命名空间、互不串味。**不需要改 person 表**。
-  - **独立身份域（某应用自成一套 client / 会话 / 令牌）**：由**多 issuer** 承担（`iam_domain`/`iam_console_binding` → 请求 issuer，`oidc.enableHostBinding`，默认关）。隔离的是 `application_client (issuer, code)`、`refresh_token (issuer, token)`、`session (issuer, session_id)` 等**协议态命名空间**，粒度是**租户/域名（issuer）**，不是单个应用。
+  - **独立身份域（某应用自成一套 client / 会话 / 令牌）**：由**多 issuer** 承担（`iam_domain`/`iam_console_binding` → 请求 issuer，Host 解析 v3 起常开）。隔离的是 `application_client (issuer, code)`、`refresh_token (issuer, token)`、`session (issuer, session_id)` 等**协议态命名空间**，粒度是**租户/域名（issuer）**，不是单个应用。
   - **明确不做**：**person 表不引入"所属应用 / 作用域"列去放宽唯一性**（即"两个不同应用各有一个 `alice`"）。该诉求的本质是"多个身份域"，正解是上面的多 issuer（把该应用放进独立 issuer 域），而非让 person 退化为"每个应用一撮互不相识的人"——后者会同时击穿 `sub=person:<id>`、密码共享与多租户登录。若确需"同一人在不同应用用不同登录名"，那是新增 **person↔应用登录名别名表**（person 全局唯一性不动），仍非在 person 上加作用域列。
 - **字典值全部声明为具名类型 + 常量**（如 `TenantStatus`、`AppSource`、`RoleSource`、`AdminType`、`DeptUserRelationType`），实体/DAO/DTO/service 全链路复用该类型与常量，禁止硬编码字符串与 `string(x)` 强转；非法取值校验归 service 入口；
 - **布尔语义一律用枚举表达**：表达字典语义的开/关列（`...Flag` / `...Policy`，如 `menu.hidden`、`application.allow_join_by_invite`、`application_client.require_pkce`、`connector.allow_account_link`）一律是 `varchar(16)` + 具名类型 + `enable`/`disable` 常量，禁止 Go `bool`、禁止 `0/1`、禁止真值判断（比较必须写 `== XxxEnable`，`'disable'` 是非空字符串、真值恒为 true）；
@@ -202,27 +204,27 @@ app.MountConfig(engine, "/")    // 挂 /config.json 运行时配置端点（仅�
 
 > **本图为精简版实体关系图：每张表只列主键（`PK`）与逻辑外键（`FK`），不罗列普通字段**（完整字段清单见 §4.3 表说明），避免整库全字段堆叠后过于密集。连线两端标注 `1 : N` 关系基数。
 
-> 图中实体名即**物理表名**（统一 `iam_` 前缀；`user` 是例外——物理表名就是 `user`，PG 保留字，按方言引用）。正文叙述为可读性沿用去掉 `iam_` 前缀的逻辑名（如 `domain` 即 `iam_domain`、`console_binding` 即 `iam_console_binding`、`session` 即 `iam_session`），二者指向同一张表。所有表主键统一为 `varchar(36)` UUID v7（`gormdao.BaseEntity.StringID`）；`created_at/updated_at/deleted_at` 为所有表共有（`gormdao.BaseEntity`），`created_by/updated_by/deleted_by` 只在显式声明这几列的表上出现——这些通用列在图中省略，详见 §4.3。`user.user_id` 与 `iam_department_user.user_id`、`iam_user_role.user_id`、`iam_user_application.user_id`、`iam_api_key.owner_user_id` 指向的都是 `user`（**准入的主体是租户账号，不是自然人**：同一自然人在两个租户里的准入互不相干）。
+> 图中实体名即**物理表名**（统一 `iam_` 前缀，`iam_user` 亦然——历史上曾是 `user`/`tenant_user`，2026-11 已统一为 `iam_user`；`user` 是 PostgreSQL 保留字，注解与业务里沿用逻辑名 `user`，由 golib gormdao 按方言给 `iam_user` 及相关列加引号）。正文叙述为可读性沿用去掉 `iam_` 前缀的逻辑名（如 `domain` 即 `iam_domain`、`console_binding` 即 `iam_console_binding`、`session` 即 `iam_session`、`user` 即 `iam_user`），二者指向同一张表。所有表主键统一为 `varchar(36)` UUID v7（`gormdao.BaseEntity.StringID`）；`created_at/updated_at/deleted_at` 为所有表共有（`gormdao.BaseEntity`），`created_by/updated_by/deleted_by` 只在显式声明这几列的表上出现——这些通用列在图中省略，详见 §4.3。`iam_user.user_id` 与 `iam_department_user.user_id`、`iam_user_role.user_id`、`iam_user_application.user_id`、`iam_api_key.owner_user_id` 指向的都是 `iam_user`（**准入的主体是租户账号，不是自然人**：同一自然人在两个租户里的准入互不相干）。
 >
-> 多 issuer 相关的四张表在三处细节上不同于普通租户表：`iam_domain` 的 `domain` 是唯一键（部分唯一，排除 `released`），`alias` 行经 `target_domain_id` 指向同租户的 `primary` 行；`iam_console_binding` 的 `tenant_id` 是**真实租户 id**（平台行写平台种子租户 `t_platform` 的 id，不用字面量 `platform`），`(host, kind)` 唯一；`iam_session` 以 `(issuer, session_id)` 唯一、`iam_refresh_token` 以 `(issuer, token)` 定位；`iam_application_client` 以 `(issuer, code)` 唯一。`iam_domain` 与 `iam_console_binding` 都保留 `tenant_id` 列但读取走**跨租户作用域**、写入走该行自身租户的显式作用域（见 §7.1）。
+> 多 issuer 相关的四张表在三处细节上不同于普通租户表：`iam_domain` 的 `domain` 是唯一键（部分唯一，排除 `released`），`alias` 行经 `target_domain_id` 指向同租户的 `primary` 行；`iam_console_binding` 的 `tenant_id` 是**真实租户 id**（平台行写平台种子租户 `t_platform` 的 id，不用字面量 `platform`），`(host, kind)` 唯一；`iam_session` 以 `(issuer, session_id)` 唯一、`iam_refresh_token` 以 `(issuer, token)` 定位；`iam_application_client` 以 `(issuer, code)` 唯一。`iam_domain` 与 `iam_console_binding` 都保留 `tenant_id` 列但读取走**跨租户作用域**、写入走该行自身租户的显式作用域（见 §7.1）。另有 `iam_domain_ownership`（C3 历史归属账本，无 `tenant_id`、登记为 skip 表、`(scope, value)` 全局唯一）与 `iam_domain_issuer_retirement`（切主域后旧 issuer 的只读验签窗口，含 `tenant_id`）两张多 issuer 配套表，见 §4.3。
 
 ```mermaid
 erDiagram
-    iam_tenant ||--o{ user : "1:N 成员"
-    iam_person ||--o{ user : "1:N 成员"
+    iam_tenant ||--o{ iam_user : "1:N 成员"
+    iam_person ||--o{ iam_user : "1:N 成员"
     iam_tenant ||--o{ iam_tenant_invite : "1:N 加入邀请"
     iam_tenant ||--o{ iam_tenant_application : "1:N 开通"
     iam_application ||--o{ iam_tenant_application : "1:N"
-    user ||--o{ iam_user_application : "1:N 准入"
+    iam_user ||--o{ iam_user_application : "1:N 准入"
     iam_application ||--o{ iam_user_application : "1:N 准入"
     iam_application ||--o{ iam_application_client : "1:N"
     iam_application_client ||--o{ iam_application_client_secret : "1:N"
     iam_tenant ||--o{ iam_department : "1:N"
     iam_department ||--o{ iam_department_user : "1:N"
-    user ||--o{ iam_department_user : "1:N"
+    iam_user ||--o{ iam_department_user : "1:N"
     iam_tenant ||--o{ iam_role : "1:N"
     iam_application ||--o{ iam_role : "1:N 作用域"
-    user ||--o{ iam_user_role : "1:N"
+    iam_user ||--o{ iam_user_role : "1:N"
     iam_role ||--o{ iam_user_role : "1:N"
     iam_role ||--o{ iam_role_menu : "1:N"
     iam_menu ||--o{ iam_role_menu : "1:N"
@@ -232,8 +234,10 @@ erDiagram
     iam_person ||--o{ iam_user_identity : "1:N"
     iam_tenant ||--o{ iam_domain : "1:N"
     iam_tenant ||--o{ iam_console_binding : "1:N"
+    iam_tenant ||--o{ iam_domain_issuer_retirement : "1:N 退下的旧 issuer"
+    iam_person ||--o{ iam_person_email_verification : "1:N 可信邮箱"
     iam_tenant ||--o{ iam_api_key : "1:N"
-    user ||--o{ iam_api_key : "1:N 归属主体"
+    iam_user ||--o{ iam_api_key : "1:N 归属主体"
     iam_person ||--o{ iam_refresh_token : "1:N"
     iam_person ||--o{ iam_session : "1:N"
     iam_person ||--o{ iam_user_login_log : "1:N"
@@ -245,7 +249,7 @@ erDiagram
     iam_person {
         string id PK
     }
-    user {
+    iam_user {
         string id PK
         string tenant_id FK
         string person_id FK
@@ -325,6 +329,14 @@ erDiagram
         string id PK
         string tenant_id FK
     }
+    iam_domain_issuer_retirement {
+        string id PK
+        string tenant_id FK
+    }
+    iam_person_email_verification {
+        string id PK
+        string person_id FK
+    }
     iam_api_key {
         string id PK
         string tenant_id FK
@@ -363,9 +375,10 @@ erDiagram
 | 表 | 说明 |
 |---|---|
 | `iam_person` | **自然人**：全局唯一身份。username / primary_email / primary_phone 可空且全局唯一（NULL 不撞唯一索引）；密码 bcrypt 哈希；`password_status`（`PasswordStatus`：normal/must_change）标识"临时密码 / 被重置后必须先改密"（登录链路据此拦截）；`status`（`PersonStatus`：active/suspended）全局挂起 |
-| `user` | **租户账号**（领域实体 `UserEntity`，物理表名 `"user"`：`user` 是 PG 保留字）：member=真实用户（person × tenant 成员记录，可登录/入部门）；machine=服务账号（`person_id` 恒空，不可登录/无自然人/不可任部门负责人，但**从属部门**：主部门 primary 必填 + 参与部门 secondary 可多条，仅作角色主体与 API Key 归属）；`source` 区分 builtin（随租户创建由系统生成：平台建租户的管理员 / 自助开通租户的 owner / 首次引导写入的内置管理员）与 manual；`owner_type`（`OwnerType`：owner/normal）仅真实用户可持有；租户内资料仅 name/description/avatar |
+| `iam_user` | **租户账号**（领域实体 `UserEntity`，物理表名 `iam_user`；`user` 是 PG 保留字，注解/叙述沿用逻辑名 `user`，由 gormdao 按方言给表名与列加引号）：member=真实用户（person × tenant 成员记录，可登录/入部门）；machine=服务账号（`person_id` 恒空，不可登录/无自然人/不可任部门负责人，但**从属部门**：主部门 primary 必填 + 参与部门 secondary 可多条，仅作角色主体与 API Key 归属）；`source` 区分 builtin（随租户创建由系统生成：平台建租户的管理员 / 自助开通租户的 owner / 首次引导写入的内置管理员）与 manual；`owner_type`（`OwnerType`：owner/normal）仅真实用户可持有；租户内资料仅 name/description/avatar |
 | `iam_user_identity` | 外部身份关联：person 在外部 IdP（Connector）的身份映射，`external_subject` 为外部主体标识 |
 | `iam_user_login_log` | 登录日志：记录每次登录的时间/IP/UA/类型 |
+| `iam_person_email_verification` | **可信邮箱验证记录**（v3 §5.8 B1 / 邮箱域发现 S10 的前置）：`(person_id, normalized_email)` 唯一（同邮箱对同一 person 至多一条当前记录，换绑 = revoke 旧行 + 新增），`state`（`PersonEmailVerificationState`：`verified` 当前生效 / `pending` 已发起未完成不可信 / `revoked` 已撤销）；验证 token 只存 `sha256` 摘要（`token_hash`，明文仅在发信一次出现、绝不落库/日志），`expires_at`/`consumed_at` 支持过期与一次性消费。`OP` 的 `primary_email` 不作为控制权证明，故需本表独立验证态。本表**无 `tenant_id` 列**（身份域全局，按 `person_id` 归属），登记在 `pkg/dbclient` 的 `tenantScopeSkipTables` |
 
 #### 租户域
 
@@ -374,8 +387,10 @@ erDiagram
 | `iam_tenant` | 租户：`type` 分 customer/platform（分类标识，不参与隔离判定）；`code` 由服务端自动生成（`t_<12 位随机 hex>`，首次引导写入的平台租户固定为 `t_platform`），创建后不可改、未删除行内唯一；`status` 三值（`TenantStatus`：`provisioning` 建租中不可签发 / `active` 可服务 / `suspended` 已挂起）——`IsActive()` **只认 `active`**，登录租户列表、令牌签发、API Key 鉴权均按它 fail-closed，且是字段权威矩阵里的 `immutable`（平台租户被挂起会整栈失联，控制台拒写）；`isolation_mode`（`TenantIsolationMode`：`dedicated` 专属 = 自定义域 + 独立 issuer / `shared` 共享 = 中央 issuer）只在建租时写入，通用控制台 PUT 不可改；`issuer` 是 D 租户的**派生缓存**（事实源是 `iam_domain` 的 active primary 行），平台/共享租户为空；`domain_epoch` 是域名/issuer 变更版本号 |
 | `iam_tenant_invite` | 加入邀请：通道 B 的凭据，`code` 邀请码 + `status`（pending/accepted/revoked）+ 可空 `expires_at` |
 | `iam_tenant_application` | **订阅层**：租户-应用开通关系，`status` 开通状态（无 `config` / `granted_scope` 通用 JSON 列）。订阅是**准入的上界**：订阅不满足时该应用下的准入必然无效，但准入行**不做级联删除**（重新订阅即恢复，见权限域 `iam_user_application` 与 §5.4） |
-| `iam_domain` | **域名（Host → 租户 → issuer 的事实源）**：`domain` 是裸 host 字面量（入库只做去空白 + 小写归一，不剥离 scheme/端口/路径——调用方须传裸 host；国际化域名按其 punycode 形式传入）；`domain_role` 为 `primary` 主域（issuer 来源，每租户至多一个 active）或 `alias` 别名（经 `target_domain_id` 指向同租户 primary，命中即 302，不签 token）；`domain_usage` 为 `login` 登录宿主 / `email` 邮箱域 / `both`（primary 只能 login/both；email-only alias 允许从 `verified` 直接 active、跳过 tls_ready）；`status` 是单一状态机 7 态（`draft` → `verified` → `tls_ready` → `active` → `disabled` → `retired` → `released`，`active` 是唯一可用态，`retired` 作为墓碑仍占 host，`released` 为终态可重新登记）；`verification_method`（manual/dns_txt）与 `verification_token`、`verified_at`、`tls_ready_at`、`retired_at`、`released_at`、`release_approval`（正式 release 的审批单号）、`retire_reason` 记录每次流转的留证。**租户作用域**：本表含 `tenant_id` 但**不**登记 `tenantScopeSkipTables`，读取一律显式声明作用域（`ExplicitTenantContext` / `CrossTenantContext`），写入用该行自身租户的显式作用域——`tenant_id` 表达「域名归谁」，与「谁在操作」无关；唯一约束与索引语义见本节末「关键唯一约束与索引（多 issuer）」 |
+| `iam_domain` | **域名（Host → 租户 → issuer 的事实源）**：`domain` 是裸 host 字面量（入库只做去空白 + 小写归一，不剥离 scheme/端口/路径——调用方须传裸 host；国际化域名按其 punycode 形式传入）；`domain_role` 为 `primary` 主域（issuer 来源，每租户至多一个 active）/ `alias` 别名（经 `target_domain_id` 指向同租户 primary，命中即 302，不签 token）/ `discovery` 纯邮箱域发现（只登记邮箱域用于归属发现，不接 HTTP、不 302、不派生 issuer、不发 binding）/ `branded` 品牌域（预留角色，无写入路径）；`domain_usage` 为 `login` 登录宿主 / `email` 邮箱域 / `both`（**角色×用途约束**：`discovery` 必须 `usage=email` 且禁设 target；`usage=email` 只允许 `discovery`；`primary` 必须 `login`/`both`；`discovery` 允许从 `verified` 直接 active、跳过 tls_ready）；`status` 是单一状态机 7 态（`draft` → `verified` → `tls_ready` → `active` → `disabled` → `retired` → `released`，`active` 是唯一可用态，`retired` 作为墓碑仍占 host，`released` 为终态可重新登记）；`verification_method`（manual/dns_txt）与 `verification_token`、`verified_at`、`tls_ready_at`、`retired_at`、`released_at`、`release_approval`（正式 release 的审批单号）、`retire_reason` 记录每次流转的留证。**租户作用域**：本表含 `tenant_id` 但**不**登记 `tenantScopeSkipTables`，读取一律显式声明作用域（`ExplicitTenantContext` / `CrossTenantContext`），写入用该行自身租户的显式作用域——`tenant_id` 表达「域名归谁」，与「谁在操作」无关；唯一约束与索引语义见本节末「关键唯一约束与索引（多 issuer）」 |
 | `iam_console_binding` | **Host → 租户/issuer/client/audience 的绑定事实源**（`/config.json`、鉴权中间件、back-channel 读同一份）：`host` 为归一化 Host（可含端口）、`tenant_id` 是该 Host 的**真实租户 id**（平台行写平台种子租户 `t_platform` 的 id，不用字面量 `platform`）、`issuer`/`client_id`/`audience`/`redirect_uri` 是该 Host 用来服务 OIDC 的参数、`kind`（`ConsoleBindingKind`：`platform` 平台控制台 / `tenant` D 租户控制台 / `central` 中央入口；`central` 与 `platform` 一样放行平台专属路径）、`status`（`ConsoleBindingStatus`：`draft` 建租中不对外 / `enable` 可用 / `disable` 停用）、`created_by`/`updated_by` 为操作人审计列。`(host, kind)` 唯一（未删除行），因此同一 Host 可同时有 platform 与 tenant 两行；读取用 `CrossTenantContext`、写入用 `ExplicitTenantContext(binding.tenant_id)` |
+| `iam_domain_ownership` | **C3 不可变历史归属账本**（v3 §5.5 B5）：某 `scope`（`issuer` 完整 issuer URL / `host` 归一化 Host）上的某个 `value` **首次被某租户发布**时写一行，此后降级/停用/释放/软删**均不删不转**——它是「该 host/issuer 历史上归谁」的唯一事实源，与 `iam_domain` 当前角色无关（全路径按本表历史归属判定）。`(scope, value)` 跨租户全局唯一：保证「曾发布」的 host/issuer 只有原租户能再次使用，「从未发布」的 host 允许任意租户首次登记。`owner_tenant_id` 记录首次发布租户（不可变），`frozen`（`DomainOwnershipFrozen`：`enable` 历史缺失/冲突→冻结，全路径拒绝跨租户转让与发布 / `disable` 正常）。本表**无 `tenant_id` 列**（归属租户存 `owner_tenant_id` 语义列），读走 `CrossTenantContext`，故登记到 `pkg/dbclient` 的 `tenantScopeSkipTables` |
+| `iam_domain_issuer_retirement` | **切换主域后退下的旧 issuer 只读验签窗口**（v3 §5.9 S11）：每次 `SwitchPrimaryDomain` 把旧 issuer 退下时写一行，窗口 `[T0, Tend)`——`T0`=切换事务提交点起停签、`Tend`=`Emax + 30s`（`Emax`=已签旧 JWT 的 exp 安全上界，30s 为 RP 验签时钟容差）。窗口内旧 Host 只放行 discovery/JWKS 的 GET/HEAD（返回精确旧 issuer），旧 authorize/token/userinfo/logout 返 410；`Tend` 起旧只读端点也 410。旧 refresh / 在途授权码 / 旧 OP 会话切换即作废（按 issuer+登录代次），回切不复活。旧 JWT 验签依赖共享 keyset 的旧 `kid` 保留至窗口结束 |
 
 #### 部门架构域
 
@@ -429,6 +444,9 @@ erDiagram
 | `iam_idx_application_client_issuer_code_unique` | UNIQUE `(issuer, code)` | 同一 `code` 可跨 issuer 并存，同 issuer 内唯一 |
 | `iam_idx_session_issuer_sid_unique` | UNIQUE `(issuer, session_id)` | 会话审计按 issuer 隔离 |
 | `iam_idx_refresh_issuer_token` | 普通索引 `(issuer, token)` | refresh token 按 `(issuer, token)` 定位 |
+| `iam_idx_person_email_verification_unique` | UNIQUE `(person_id, normalized_email)` WHERE `deleted_at IS NULL` | 同一邮箱对同一 person 至多一条当前可信验证记录 |
+| `iam_idx_domain_issuer_retirement_unique` | UNIQUE `(old_issuer)` WHERE `deleted_at IS NULL` | 同一旧 issuer 的只读验签窗口唯一 |
+| `iam_idx_domain_ownership_scope_value_unique` | UNIQUE `(scope, value)` WHERE `deleted_at IS NULL` | 某 host/issuer 的历史归属跨租户全局唯一（「曾发布」只能原租户再用） |
 
 ### 4.4 Redis Key 设计
 
@@ -598,7 +616,7 @@ sequenceDiagram
     end
 ```
 
-**登录发生在哪个 issuer**：登录页与 `/oidc/*` 必须与协议端点同源。gateway 开启 `oidc.enableHostBinding` 时，`/oidc/login`、`selectTenant`、`authorize`、`token` 全部在**本次请求 Host 对应的 issuer** 下进行（D Host 即该租户的 issuer）；独立进程恒为静态 issuer。SSO 会话 cookie 是 host-only，因此在某个自定义域登录不会让另一个自定义域免登录。
+**登录发生在哪个 issuer**：登录页与 `/oidc/*` 必须与协议端点同源。gateway 常开 Host 解析时，`/oidc/login`、`selectTenant`、`authorize`、`token` 全部在**本次请求 Host 对应的 issuer** 下进行（D Host 即该租户的 issuer）；独立进程恒为静态 issuer。SSO 会话 cookie 是 host-only，因此在某个自定义域登录不会让另一个自定义域免登录。
 
 **租户状态门禁**：登录期只有 `IsActive()`（`status=active`）的租户会出现在租户选择列表、也才能成为默认租户（`provisioning` / `suspended` 一律跳过）；全部租户都不可用时返回 `TenantSuspendedError`。令牌签发期另有一道 `tenantTokenGate`（见 §5.4），因此租户在登录与签发之间被挂起也不会漏发令牌。
 
@@ -904,9 +922,9 @@ stateDiagram-v2
     [*] --> draft: POST /v1/platform/domains
     draft --> verified: POST /domains/{domainID}/verify
     verified --> tls_ready: POST /domains/{domainID}/tls-ready
-    tls_ready --> active: activate（primary / alias login,both）
-    verified --> active: activate（alias usage=email，跳过 tls_ready）
-    active --> disabled: disable（仅 alias）
+    tls_ready --> active: activate（primary / alias login,both）/ switch-primary
+    verified --> active: activate（discovery 纯邮箱域，跳过 tls_ready）
+    active --> disabled: disable（仅 alias）/ switch-primary（旧 primary 被替换）
     disabled --> active: enable（仅 alias，target 须 active）
     active --> retired: retire（alias）
     disabled --> retired: retire（primary 须 tenant=suspended）
@@ -923,7 +941,8 @@ stateDiagram-v2
 | `POST /domains/{id}/tls-ready` | verified → tls_ready | 写 `tls_ready_at` |
 | `POST /domains/{id}/activate` | primary：tls_ready → active | usage 必须 `login`/`both`、`target_domain_id` 为空、无其它 active primary、tenant ∈ {provisioning, active}；副作用：tenant → active、issuer 派生、`domain_epoch + 1`、D 控制台收尾（§5.9） |
 | 同上 | alias（login/both）：tls_ready → active | 必须带 target，target 是同租户且 active 的 primary；副作用 `domain_epoch + 1` |
-| 同上 | alias（usage=email）：verified → active | 可跳过 tls_ready；target 校验同上 |
+| 同上 | discovery（纯邮箱域，usage=email）：verified → active | 可跳过 tls_ready；只启用邮箱域发现，不派生 issuer、不发 binding、不接 HTTP/302 |
+| `POST /domains/{id}/switch-primary` | 目标 primary：tls_ready → active；原 active primary：active → disabled | 原子切主域（S11）：持租户写锁，锁内复核当前 active primary、目标须 primary+tls_ready、就绪回执新鲜（5 分钟内当前代次）、C3 归属允许；同事务降旧升新 + 重指向登录 alias + 切 `tenant.issuer` + 旧/新 Host binding `disable`/`enable` + 写新域 C3 归属 + `domain_epoch + 1`，并写旧 issuer 只读验签窗口（`iam_domain_issuer_retirement`）。**不提供 demotePrimary** |
 | `POST /domains/{id}/disable` | alias：active → disabled | **primary 一律拒绝**（active primary 只能经租户 offboard 停用） |
 | `POST /domains/{id}/enable` | alias：disabled → active | target 必须仍 active |
 | `POST /domains/{id}/retire` | primary：disabled → retired；alias：active/disabled → retired | 写 `retired_at`、`retire_reason`；primary 另要求 tenant=`suspended`，并级联把其 alias 置 `disabled` |
@@ -1016,7 +1035,7 @@ stateDiagram-v2
 - **更多授权类型**：`urn:ietf:params:oauth:grant-type:token-exchange`、jwt-bearer（当前显式拒绝，避免虚假宣称）；
 - **MFA**：TOTP/短信二次认证（按租户级配置承载）；
 - **准入层后续增强**：① 服务账号（M2M）的准入是否纳入同一门禁（当前机器通道豁免，其权限来自服务账号角色与凭证）；② 准入的**到期时间 / 审批流**（当前只有 enable/disable 两态）；③ 目录接口（`/v1/rp/directory/*`）按准入过滤（当前只做应用作用域）；④ 平台侧跨租户的批量准入运维（当前准入的写入口只在租户端，平台侧只回显影响人数）；
-- **域名与多 issuer**：域控证明与证书签发的自动化（DNS TXT / ACME）、按邮箱域做登录发现（email 用途域名只登记为域名行，不参与登录发现与 issuer 派生）、品牌级独立 issuer（同一租户多品牌各自登录/会话）、跨 issuer 的统一登出与中央路由发现、共享域（多租户共用一个登录入口）与 shared→dedicated 的迁移路径、每租户独立签名 keyset；
+- **域名与多 issuer**：域控证明与证书签发的自动化（**TXT 轮询已落地**为后台进程 `apps/domainctl` 推进 `draft→verified`、就绪实测推进 `tls_ready` 回执；ACME 证书签发仍在边缘工具链）、**组织级邮箱域发现已落地为「推荐」**（`pkg/core/persondomain` S10：按可信邮箱验证记录在本请求已合法的成员集合内**标记推荐**租户，绝不缩小候选集合；email 用途域名只登记为域名行、不参与 issuer 派生）、品牌级独立 issuer（同一租户多品牌各自登录/会话）、跨 issuer 的统一登出与中央路由发现、共享域（多租户共用一个登录入口）与 shared→dedicated 的迁移路径、每租户独立签名 keyset；
 - **SCIM 供给**：租户→应用的用户供给协议（准入层落地后它是天然的供给落点）；
 - **细粒度授权**：资源级（`resource`/`scope`）的 ABAC 策略引擎；
 - **auth 高可用**：共享认证 Redis 已支持多副本，后续补会话一致性看护与优雅降级；
@@ -1060,7 +1079,7 @@ stateDiagram-v2
 | primary（active） | `login.initech.com` |
 | issuer | `https://login.initech.com/oidc` |
 | alias | `id.initech.com`（target `login.initech.com`） |
-| email 域 | `initech.com`（alias + usage=email，target `login.initech.com`） |
+| email 域 | `initech.com`（`discovery` + usage=email，纯邮箱域发现，不接 HTTP） |
 
 | 应用 | callback | 注册在 |
 |---|---|---|
@@ -1070,9 +1089,9 @@ stateDiagram-v2
 
 要点：三个应用三个主域、三个 callback，全部在**同一个 issuer** 下注册；`iam_domain` 里只有 Initech 的 `login.initech.com` / `id.initech.com` / `initech.com` 三行，没有按应用建域。
 
-### A.3 email-only alias：可跳过证书就绪，但不产生新 issuer
+### A.3 纯邮箱域（discovery）：可跳过证书就绪，但不产生新 issuer
 
-`acme.com` 作为 `login.acme.com` 的 alias、`usage=email`：activate 允许从 `verified` 直接到 `active`（不需要 tls-ready），目标 primary 必须 active；它不参与 issuer 派生（issuer 只在 primary 上派生），但作为 Host 命中时仍按「alias + active」被路由（302 到 target 域名），因为 Host 解析只看角色与状态。
+纯邮箱域用独立的 `domain_role=discovery`（`domain_usage=email`，不设 `target_domain_id`、不 302）：activate 允许从 `verified` 直接到 `active`（不需要 tls-ready），只启用**邮箱域发现**（S10 推荐的前置），不派生 issuer（issuer 只在 primary 上派生）、不发 binding、不接 HTTP/302。注意它与「alias + login」是两种不同角色——email 用途只允许 discovery 角色（旧的 email-only alias 已由 discovery 取代）。
 
 ### A.4 offboard 后同 Host 重新登记
 

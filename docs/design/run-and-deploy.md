@@ -58,6 +58,16 @@ make run APP=gateway
 | tenantadmin | 8083 | 租户自服务 |
 | gateway | 8100 | 聚合部署（推荐日常使用）；同时挂载只读目录域 `/v1/rp/directory/*`（目录域由 `pkg/appassembly` 的 `DomainDirectory` 提供，无独立端口） |
 
+> **另一个 Go 进程：`apps/domainctl`（域名自动化后台编排）**：它不是 HTTP 服务、无端口，也不在 `make build APP=...` / `make run APP=...` 的 `APP` 取值内（`APP` 仍只有 `auth | platformadmin | tenantadmin | gateway`）。它是 `go.work` 中的第 8 个模块，自带 `apps/domainctl/go.mod`，只有一个 `main.go` 入口，需在其目录内单独构建运行：
+>
+> ```bash
+> cd apps/domainctl && go build -o domainctl .
+> # 运行：设 IAM_DSN（必填，IAM 主库 DSN）后执行；每 INTERVAL_SECONDS（默认 60）跑一轮
+> IAM_DSN="postgres://..." ./domainctl
+> ```
+>
+> 它轮询 `_iam-verify.<host>` TXT 推进域名 draft→verified、并跑就绪实测，启动时同样执行 `AutoMigrate`。
+
 > **两层可复用能力**：`apps/{auth,platformadmin,tenantadmin}` 是**可 import 的域库包**（各带 `cmd/` 进程入口，保留分体部署；`apps/gateway` 是纯 `cmd/main` 聚合器）；内部包 `pkg/appassembly` 是在其上的一层**内部装配层**（`package appassembly`，提供 `appassembly.New` / `App.Mount` / `App.RunMigrations` / `App.MountConfig` / `App.MountDirectory` 等，装配实现即为该包自身；**不对外发布**），仅供 ark-iam 自身各 app 把域库装配进同一进程（不单独起多进程）。**外部业务应用不内嵌该装配层**，走形态 1（`sdk/rp` 本地验签 + 自写中间件）。依赖方向（严格单向 DAG）：进程入口 → `pkg/appassembly` → `apps/*` 各域库 → `pkg` → `contract`；`pkg`、`apps/*`、`sdk/rp` 均只依赖 `contract`（`pkg` 的验签经 `contract.Verifier`/`contract.KeySource` 接口注入），**无 `pkg → sdk` / `apps → sdk` 反向依赖**，由 `make sdk-check-graph` 强制。接入说明见 [application-integration-guide.md](application-integration-guide.md) §11。
 
 ### 2.2 前端
@@ -478,6 +488,8 @@ flowchart TB
 
 ### 5.1 多 Host / 多 issuer（v3 定拓扑：公共 gateway + D 专用实例）
 
+> 术语：**「D 专用实例」**= 被 `pinnedTenant`（+`dedicatedD=true`）钉死、只承载某一个 D 专属租户域名/issuer 流量的 gateway 进程；相对地，**公共 gateway** 只承载 platform/central Host、收到 D 类型 Host 一律 404。
+
 ```mermaid
 flowchart LR
     B["浏览器"] -->|"Host: iam.example.com"| PUB["公共 gateway :8100 (无 pin)"]
@@ -538,9 +550,9 @@ flowchart LR
 3. **闸门③**：S11 原子切主域（T8）。
 4. 建 D 租户 → 域名 `verify` → `tls-ready`（消费实测回执）→ `activate`（同事务产生 D console client 并回填 tenant binding、写 C3 归属）→ `POST /v1/platform/console-bindings/{bindingID}/enable`；按 §5.2 逐项验证后切流量。
 
-**回滚**：不再有「关开关」的全局回退。受影响 D 实例置 `hostBindingKillSwitch=true` 只摘 D 流量（503），resolver 与路径/issuer 隔离仍在；静态回退仅限非 D 入口、且仍过 resolver。
+**回滚**：不再有「关开关」的全局回退。受影响 D 专用实例置 `hostBindingKillSwitch=true` 只摘 D 流量（503），resolver 与路径/issuer 隔离仍在；静态回退仅限非 D 入口、且仍过 resolver。
 
-> **探针与监控要带平台 Host**：未知 Host 一律 404，`/oidc/healthz`、`/install/status` 也在其内。用 IP / localhost 直连会 404，需按对应 binding 的 host 设置 `Host` 头（D 实例须带 pin 租户的 Host）。
+> **探针与监控要带平台 Host**：未知 Host 一律 404，`/oidc/healthz`、`/install/status` 也在其内。用 IP / localhost 直连会 404，需按对应 binding 的 host 设置 `Host` 头（D 专用实例须带 pin 租户的 Host）。
 
 ### 5.2 多 Host 验证与排障
 
@@ -581,7 +593,7 @@ cd pkg && go test ./appassembly/ -run 'TestE2EDualHost' -v
 cd pkg && go test ./appassembly/ -run 'TestResolveConsoleClientID' -v
 ```
 
-浏览器级双 Host 编排见 `e2e/dualhost/`（v3 拓扑：公共 gateway + D 专用实例）：`bash e2e/dualhost/run.sh` 会起一次性 Docker PG/Redis、以常开 Host 解析启动公共 gateway 与 D 专用实例（`PinnedTenant` 指向 D 租户）、用 Chromium 的 `--host-resolver-rules` 把 `*.test` 映射到 loopback（不改 `/etc/hosts`、不需要证书），断言公共 gateway 拒 D Host、D 实例各解析出正确 issuer/clientId、D Host 拒绝平台路径、未知 Host 404、跨域 Cookie 隔离。
+浏览器级双 Host 编排见 `e2e/dualhost/`（v3 拓扑：公共 gateway + D 专用实例）：`bash e2e/dualhost/run.sh` 会起一次性 Docker PG/Redis、以常开 Host 解析启动公共 gateway 与 D 专用实例（`PinnedTenant` 指向 D 租户）、用 Chromium 的 `--host-resolver-rules` 把 `*.test` 映射到 loopback（不改 `/etc/hosts`、不需要证书），断言公共 gateway 拒 D Host、D 专用实例各解析出正确 issuer/clientId、D Host 拒绝平台路径、未知 Host 404、跨域 Cookie 隔离。
 
 | 现象 | 排查 |
 |---|---|
