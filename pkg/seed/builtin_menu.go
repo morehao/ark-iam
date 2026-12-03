@@ -36,6 +36,8 @@ var builtinMenuDefs = []seedMenu{
 	{appCode: appCodeTenantAdmin, name: "API密钥", code: "tenant-api-key", path: "/api-key", icon: "apikey", sort: 4, component: "pages/apiKey", menuType: model.MenuTypeMenu, visibility: model.MenuVisibilityAdmin},
 	// 菜单管理：租户/平台管理员在此维护「归属自己的应用」的菜单（写能力已下放到归属租户）。
 	{appCode: appCodeTenantAdmin, name: "菜单管理", code: "tenant-menu", path: "/menu", icon: "menu", sort: 5, component: "pages/menu", menuType: model.MenuTypeMenu, visibility: model.MenuVisibilityAdmin},
+	// 域名与证书：只读展示本租户域名/边缘证书状态（v3 T9，不做自助建域）。
+	{appCode: appCodeTenantAdmin, name: "域名与证书", code: "tenant-domain", path: "/domain", icon: "link", sort: 6, component: "pages/domain", menuType: model.MenuTypeMenu, visibility: model.MenuVisibilityAdmin},
 }
 
 // BuiltinMenu 内置菜单的**完整字段清单**，与 objpermission.MenuBaseInfo 的 15 个字段一一对应。

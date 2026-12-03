@@ -57,13 +57,13 @@ func TestBootstrapSQLite(t *testing.T) {
 	assertCount(model.TableNameTenant, 1)
 	assertCount(model.TableNameApplication, 2)
 	assertCount(model.TableNameRole, 2)
-	assertCount(model.TableNameMenu, 16)
+	assertCount(model.TableNameMenu, 17)
 	assertCount(model.TableNamePerson, 1)
 	assertCount(model.TableNameUser, 1)
 	assertCount(model.TableNameApplicationClient, 2)
 	assertCount(model.TableNameUserRole, 2)
 	assertCount(model.TableNameUserApplication, 2)
-	assertCount(model.TableNameRoleMenu, 17)
+	assertCount(model.TableNameRoleMenu, 18)
 	assertCount(model.TableNameTenantApplication, 2)
 	assertCount(model.TableNameDepartment, 1)
 	assertCount(model.TableNameDepartmentUser, 1)
@@ -130,8 +130,8 @@ func TestBootstrapSQLite(t *testing.T) {
 		}
 	}
 
-	// tenant_admin 预授权租户管理后台应用全部 5 个菜单
-	wantMenuCodes := map[string]bool{"department": false, "tenant-user": false, "tenant-role": false, "tenant-api-key": false, "tenant-menu": false}
+	// tenant_admin 预授权租户管理后台应用全部 6 个菜单
+	wantMenuCodes := map[string]bool{"department": false, "tenant-user": false, "tenant-role": false, "tenant-api-key": false, "tenant-menu": false, "tenant-domain": false}
 	menuIDByCode := map[string]string{}
 	var menus []model.MenuEntity
 	if err := db.Find(&menus).Error; err != nil {

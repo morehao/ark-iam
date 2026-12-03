@@ -296,3 +296,18 @@ export interface TenantApiKeyCreateResp {
   keyPrefix: string
   expiredAt: number
 }
+
+/** 租户端域名/证书只读展示项（v3 T9；不出证书私钥/令牌等敏感字段） */
+export interface TenantDomainItem {
+  id: string
+  domain: string
+  domainRole: string // primary / alias / discovery
+  domainUsage: string // login / email / both
+  status: string // draft/verified/tls_ready/active/disabled/retired/released
+  certStatus: string // none/pending/ready/failed/expiring（边缘证书状态镜像）
+  certNotAfter: number | null // 证书到期（unix秒）
+  verifiedAt: number | null
+  tlsReadyAt: number | null
+  createdAt: number
+  updatedAt: number
+}
