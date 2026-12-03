@@ -33,6 +33,7 @@ const (
 // 判断标准：表结构不存在 tenant_id 列（见 pkg/model 各实体定义）。
 var tenantScopeSkipTables = []string{
 	model.TableNamePerson,
+	model.TableNamePersonEmailVerification,
 	model.TableNameTenant,
 	model.TableNameApplication,
 	model.TableNameMenu,

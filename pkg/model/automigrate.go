@@ -12,6 +12,7 @@ func AllEntities() []any {
 	return []any{
 		&TenantEntity{},
 		&PersonEntity{},
+		&PersonEmailVerificationEntity{},
 		&UserEntity{},
 		&UserIdentityEntity{},
 		&UserRoleEntity{},
@@ -117,6 +118,8 @@ var partialUniqueIndexes = []string{
 	fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS iam_idx_console_binding_host_kind_unique ON %s (host, kind) WHERE deleted_at IS NULL`, TableNameConsoleBinding),
 	// 会话审计按 (issuer, session_id) 隔离（替代删除的 session_id 全局唯一）。
 	fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS iam_idx_session_issuer_sid_unique ON %s (issuer, session_id) WHERE deleted_at IS NULL`, TableNameSession),
+	// person 邮箱验证记录：(person_id, normalized_email) 全局唯一（v3 §5.8 B1）。
+	fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS iam_idx_person_email_verification_unique ON %s (person_id, normalized_email) WHERE deleted_at IS NULL`, TableNamePersonEmailVerification),
 	// 旧 issuer 只读验签窗口：同一 old_issuer 全局唯一一段（v3 §5.9）。
 	fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS iam_idx_domain_issuer_retirement_unique ON %s (old_issuer) WHERE deleted_at IS NULL`, TableNameDomainIssuerRetirement),
 	// C3 不可变历史归属：同一 (scope, value) 跨租户全局唯一（v3 §5.5）。

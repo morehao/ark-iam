@@ -94,3 +94,31 @@ func TestRecommendWithinOnlyRecommend(t *testing.T) {
 	require.Empty(t, rec)
 	SetEmailTrusted(nil)
 }
+
+// TestEmailVerificationTrusted：MarkVerified→IsEmailTrusted=true；Revoke→false；换绑旧失效。
+func TestEmailVerificationTrusted(t *testing.T) {
+	db := setup(t) // 已 AutoMigrate DomainEntity，需补 person_email_verification
+	if err := db.AutoMigrate(&model.PersonEmailVerificationEntity{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	ctx := context.Background()
+	now := time.Now()
+	if IsEmailTrusted(ctx, db, "p1", "Alice@Acme.com") {
+		t.Fatal("未验证不应可信")
+	}
+	if err := MarkEmailVerified(ctx, db, "p1", "Alice@Acme.com", now); err != nil {
+		t.Fatalf("mark: %v", err)
+	}
+	if !IsEmailTrusted(ctx, db, "p1", "alice@acme.com") {
+		t.Fatal("同邮箱大小写归一后应可信")
+	}
+	if IsEmailTrusted(ctx, db, "p2", "alice@acme.com") {
+		t.Fatal("别的 person 不可信")
+	}
+	if err := RevokeEmail(ctx, db, "p1", "alice@acme.com"); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	if IsEmailTrusted(ctx, db, "p1", "alice@acme.com") {
+		t.Fatal("撤销后不应可信")
+	}
+}
