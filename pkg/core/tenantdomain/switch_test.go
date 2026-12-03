@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/model"
 	"github.com/stretchr/testify/require"
 )
@@ -76,4 +77,37 @@ func TestSwitchPrimaryDomainRejectsStaleReceipt(t *testing.T) {
 	// 状态不变：old 仍 active、new 仍 tls_ready。
 	require.Equal(t, model.DomainStatusActive, getDomain(t, db, "t1", "d-old").Status)
 	require.Equal(t, model.DomainStatusTLSReady, getDomain(t, db, "t1", "d-new").Status)
+}
+
+// TestSwitchWritesRetirementWindow：切换写旧 issuer 只读窗口，Tend=Emax+30s，max_issued_exp 抬高。
+func TestSwitchWritesRetirementWindow(t *testing.T) {
+	db := setupTD(t)
+	seedTenant(t, db, "t1", model.TenantStatusActive)
+	seedDomain(t, db, "t1", &model.DomainEntity{BaseEntity: be("d-old"), Domain: "old.acme.com", DomainRole: model.DomainRolePrimary, DomainUsage: model.DomainUsageLogin, Status: model.DomainStatusActive})
+	now := time.Now()
+	seedDomain(t, db, "t1", &model.DomainEntity{
+		BaseEntity: be("d-new"), Domain: "new.acme.com", DomainRole: model.DomainRolePrimary, DomainUsage: model.DomainUsageLogin, Status: model.DomainStatusTLSReady,
+		TLSReadyAt: &now, ReadyReceiptAt: &now,
+		ReadyReceipt: model.DomainReadyReceipt{DomainRecordID: "d-new", NormalizedHost: "new.acme.com", TenantID: "t1", ConfigEpoch: 0, ProbedAt: now.Unix(),
+			Entries: model.DomainReadyReceiptEntryList{{EntryPath: "/oidc", TargetInstance: "i1", CertFingerprint: "aa", NotAfter: now.Add(24 * time.Hour).Unix()}}},
+	})
+	_, err := withTx(t, db, func(tx *Tx) ([]string, error) {
+		tx.TenantID = "t1"
+		tx.Operator = "op"
+		tx.MaxTokenTTL = time.Hour
+		_, e := tx.SwitchPrimaryDomain(context.Background(), "d-new")
+		return nil, e
+	})
+	require.NoError(t, err)
+
+	var row model.DomainIssuerRetirementEntity
+	require.NoError(t, db.WithContext(dbclient.CrossTenantContext(context.Background())).
+		Where("old_host = ?", "old.acme.com").First(&row).Error)
+	require.Equal(t, "https://old.acme.com/oidc", row.OldIssuer)
+	require.Equal(t, "t1", row.TenantID)
+	// Tend = Emax + 30s，且 Emax >= now+1h。
+	require.Equal(t, row.EmaxExp+30, row.Tend.Unix())
+	require.GreaterOrEqual(t, row.EmaxExp, now.Add(time.Hour).Unix()-1)
+	// max_issued_exp 抬高至 Emax。
+	require.GreaterOrEqual(t, getTenant(t, db, "t1").MaxIssuedExp, row.EmaxExp)
 }

@@ -99,6 +99,9 @@ type TenantEntity struct {
 	Issuer string `gorm:"column:issuer;type:varchar(256);not null;default:'';comment:派生缓存issuer(事实源为active primary域)"`
 	// DomainEpoch 域名/issuer 变更版本号；host 缓存和签发门禁读它，域名写操作同事务 +1。
 	DomainEpoch int64      `gorm:"column:domain_epoch;type:bigint;not null;default:0;comment:域名/issuer变更版本号"`
+	// MaxIssuedExp 是签发路径持久化的「已签 JWT exp 高水位」（Unix 秒，0=未记录）。
+	// 供 S11 切主域计算旧 issuer 只读验签窗口 Emax（Tend=Emax+30s）；见 v3 §5.9。
+	MaxIssuedExp int64 `gorm:"column:max_issued_exp;type:bigint;not null;default:0;comment:已签JWT exp高水位(unix秒,切主域算旧只读窗口用)"`
 	Name        string     `gorm:"column:name;type:varchar(128);not null;default:'';comment:租户名称"`
 	Type        TenantType `gorm:"column:type;type:varchar(32);not null;default:'customer';comment:租户类型: customer-客户租户, platform-平台租户"`
 	Tag         string     `gorm:"column:tag;type:varchar(64);not null;default:'';comment:标签"`

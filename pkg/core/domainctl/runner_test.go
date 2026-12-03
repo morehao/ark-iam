@@ -28,7 +28,7 @@ func setupDB(t *testing.T) *gorm.DB {
 	dsn := fmt.Sprintf("file:domainctl_%d?mode=memory&cache=shared", time.Now().UnixNano())
 	db, err := gorm.Open(dbgormsqlite.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.TenantEntity{}, &model.DomainEntity{}, &model.ConsoleBindingEntity{}, &model.DomainOwnershipEntity{}))
+	require.NoError(t, db.AutoMigrate(&model.TenantEntity{}, &model.DomainEntity{}, &model.ConsoleBindingEntity{}, &model.DomainOwnershipEntity{}, &model.DomainIssuerRetirementEntity{}))
 	dbclient.RegisterDBForTest(dbclient.ServiceNameIam, db)
 	t.Cleanup(func() {
 		dbclient.ClearDBForTest(dbclient.ServiceNameIam)

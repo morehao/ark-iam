@@ -2,6 +2,8 @@ package tenantdomain
 
 import (
 	"context"
+	"time"
+
 	"github.com/morehao/ark-iam/pkg/dao"
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/model"
@@ -19,6 +21,9 @@ type Tx struct {
 	Operator string // 操作人 id（审计；应用层从 DTO.Operator 传入，不经 ctx）
 	// BasePath 部署挂载前缀（空或 "/iam"，不含 /oidc），用于派生 issuer；由应用层从部署配置注入。
 	BasePath   string
+	// MaxTokenTTL 是 token 最大生命周期安全上界（access/id/refresh 中最长者）；
+	// S11 切主域算旧 issuer 只读窗口 Emax 用（Tend = now+MaxTokenTTL+30s）。0 时取 24h 保守上界。
+	MaxTokenTTL time.Duration
 	Invalidate HostCacheInvalidator // 可选：提交后删 host 缓存
 }
 

@@ -7,7 +7,9 @@ import (
 
 	"github.com/morehao/ark-iam/pkg/core/domainauto"
 	"github.com/morehao/ark-iam/pkg/dao"
+	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/model"
+	"gorm.io/gorm"
 )
 
 // SwitchResult 是一次原子切主域的结果（供应用层提交后失效缓存/审计/旧验签窗口使用）。
@@ -104,6 +106,11 @@ func (t *Tx) SwitchPrimaryDomain(ctx context.Context, newDomainID string) (*Swit
 	if err := t.updateTenantIssuer(ctx, newIssuer, model.TenantStatusActive); err != nil {
 		return nil, err
 	}
+	// 旧 issuer 只读验签窗口：Emax = max(now + 最大 token TTL, 已记录 exp 高水位)，Tend = Emax + 30s。
+	oldIssuer := DeriveIssuer(old.Domain, t.BasePath)
+	if err := t.recordIssuerRetirement(ctx, old.Domain, oldIssuer, time.Now()); err != nil {
+		return nil, err
+	}
 	// 新旧 Host binding：旧 disable、新 enable（存在才改；binding 启停在应用层同事务，见 svcdomain）。
 	affected, err := t.swapHostBindings(ctx, old.Domain, target.Domain)
 	if err != nil {
@@ -187,4 +194,42 @@ func (t *Tx) swapHostBindings(ctx context.Context, oldHost, newHost string) ([]s
 		}
 	}
 	return []string{oldHost, newHost}, nil
+}
+
+// defaultMaxTokenTTL 是 token 生命周期缺省安全上界（无配置注入时的保守取值）。
+const defaultMaxTokenTTL = 24 * time.Hour
+
+// retirementClockTolerance 是 RP 验签时钟容差（Tend = Emax + 30s）。
+const retirementClockTolerance = 30 * time.Second
+
+// recordIssuerRetirement 在切换事务内写旧 issuer 只读验签窗口：
+// Emax = max(切换时刻 + 最大tokenTTL, 已记录 exp 高水位)，Tend = Emax + 30s。
+// 同时把 tenant 的 max_issued_exp 高水位抬到 Emax（供下次切换参考）。
+func (t *Tx) recordIssuerRetirement(ctx context.Context, oldHost, oldIssuer string, now time.Time) error {
+	// 读当前高水位（跨租户）。
+	var high int64
+	if err := t.DB.WithContext(dbclient.CrossTenantContext(ctx)).Model(&model.TenantEntity{}).
+		Select("max_issued_exp").Where("id = ?", t.TenantID).Scan(&high).Error; err != nil {
+		return err
+	}
+	ttl := t.MaxTokenTTL
+	if ttl <= 0 {
+		ttl = defaultMaxTokenTTL
+	}
+	emax := now.Add(ttl).Unix()
+	if high > emax {
+		emax = high
+	}
+	tend := time.Unix(emax, 0).Add(retirementClockTolerance)
+	row := &model.DomainIssuerRetirementEntity{
+		TenantID: t.TenantID, OldIssuer: oldIssuer, OldHost: oldHost,
+		T0: now, Tend: tend, EmaxExp: emax,
+	}
+	if err := dao.NewDomainIssuerRetirementDao().InsertWithTx(ctx, t.DB, t.TenantID, row); err != nil {
+		return err
+	}
+	// 抬高 max_issued_exp 高水位。
+	return t.DB.WithContext(dbclient.CrossTenantContext(ctx)).Model(&model.TenantEntity{}).
+		Where("id = ?", t.TenantID).
+		Update("max_issued_exp", gorm.Expr("CASE WHEN max_issued_exp < ? THEN ? ELSE max_issued_exp END", emax, emax)).Error
 }

@@ -47,6 +47,8 @@ type domainSvc struct {
 	// prober 是就绪实测探针（边缘/数据面产出）；nil 时 TLSReady fail-closed 拒绝推进（B6 门禁）。
 	// 真实实现在边缘/部署侧，测试注入 fake。
 	prober domainauto.Prober
+	// maxTokenTTL 是 token 最大生命周期安全上界（S11 旧 issuer 只读窗口 Emax 用）。
+	maxTokenTTL time.Duration
 }
 
 var _ DomainSvc = (*domainSvc)(nil)
@@ -55,7 +57,7 @@ func NewDomainSvc(db gormdao.DBGetter) DomainSvc {
 	if db == nil {
 		db = dbclient.IamDB
 	}
-	return &domainSvc{db: db}
+	return &domainSvc{db: db, maxTokenTTL: 24 * time.Hour}
 }
 
 // SetReadinessProber 注入就绪实测探针（真实实现在边缘/部署侧；未注入则 TLSReady fail-closed）。
@@ -63,7 +65,7 @@ func (svc *domainSvc) SetReadinessProber(p domainauto.Prober) { svc.prober = p }
 
 // newTx 构造 tenantdomain.Tx（在调用方事务内）。
 func (svc *domainSvc) tx(db *gorm.DB, targetTenantID, operator string) *tenantdomain.Tx {
-	return &tenantdomain.Tx{DB: db, TenantID: targetTenantID, Operator: operator, BasePath: svc.basePath}
+	return &tenantdomain.Tx{DB: db, TenantID: targetTenantID, Operator: operator, BasePath: svc.basePath, MaxTokenTTL: svc.maxTokenTTL}
 }
 
 // mapDomainErr 把领域哨兵映射为功能级错误码（101207–101213 / 通用域错误）。

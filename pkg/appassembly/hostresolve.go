@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/morehao/ark-iam/pkg/core/tenantdomain"
@@ -28,6 +29,11 @@ type resolveResult struct {
 	Kind      model.ConsoleBindingKind
 	// RedirectTo 非空表示 alias：应 302 到该 URL（path+query 已在中间件拼好）。
 	RedirectTo string
+	// ReadOnlyOldIssuer 表示该 Host 是「被切换退下的旧 issuer」的只读验签态（v3 §5.9 S11）：
+	// 只放行 discovery/JWKS 的 GET/HEAD（返回 Issuer=精确旧 issuer）；协议端点→410。
+	ReadOnlyOldIssuer bool
+	// OldIssuerWindowExpired 表示旧 issuer 只读窗口已过（now>=Tend）：连 discovery/JWKS 也 410。
+	OldIssuerWindowExpired bool
 }
 
 const (
@@ -171,13 +177,59 @@ func (a *App) resolveHost(ctx context.Context, host, rawPathAndQuery string) (*r
 			// active primary 但无 enable binding → 配置缺失，拒绝（不回退中央）。
 			return nil, true, http.StatusNotFound
 		default:
-			// disabled/retired/draft/verified/tls_ready 等 → 404。
-			return nil, true, http.StatusNotFound
+			// v3 §5.9 S11：旧 primary 被切换退下（disabled/retired）→ 旧 issuer 只读验签态。
+			// 活跃窗口内只放行 discovery/JWKS（GET/HEAD 返回精确旧 issuer）；协议端点→410；
+			// 窗口已过（now>=tend）→ 只读端点也 410（不能再拿到 discovery/JWKS）。从未退下→404。
+			retired, handled, rcode := a.resolveRetiredOldIssuer(ctx, host)
+			if handled {
+				return nil, true, rcode // 从未退下(404) / 存储错误(500)
+			}
+			return retired, false, 0 // 命中退下记录：交中间件按 path/方法施加只读/410
 		}
 	}
 
 	// 完全未知 Host → 404（不回退中央）。
 	return nil, true, http.StatusNotFound
+}
+
+// resolveRetiredOldIssuer 判定 host 是否为「被切换退下的旧 issuer」的只读验签态（v3 §5.9 S11）。
+//
+// 返回 (res, handled)：handled=true 表示非旧 issuer（调用方应 404）；handled=false 且 res!=nil 表示
+// 命中退下记录，返回只读结果（Issuer=精确旧 issuer；OldIssuerWindowExpired 标记窗口是否已过），
+// 由中间件按 path/方法施加「discovery/JWKS 放行、协议端点 410、窗口过后全 410」。存储错误 fail-closed 500。
+func (a *App) resolveRetiredOldIssuer(ctx context.Context, host string) (*resolveResult, bool, int) {
+	daoR := dao.NewDomainIssuerRetirementDao(dao.WithDBGetter(a.dbGetter))
+	ever, err := daoR.GetByHostEverRetired(ctx, host)
+	if err != nil {
+		glog.Errorf(ctx, "[appassembly.resolveRetiredOldIssuer] retirement query fail, host:%s, err:%v", host, err)
+		// fail-closed：存储错误返 500，不当作未知 Host 404。
+		return nil, true, http.StatusInternalServerError
+	}
+	if ever == nil {
+		return nil, true, http.StatusNotFound // 从未退下 → 非旧 issuer，调用方 404
+	}
+	now := time.Now()
+	active := !now.Before(ever.T0) && now.Before(ever.Tend)
+	return &resolveResult{
+		Host:                   host,
+		Issuer:                 ever.OldIssuer,
+		TenantID:               ever.TenantID,
+		ReadOnlyOldIssuer:      true,
+		OldIssuerWindowExpired: !active,
+	}, false, 0
+}
+
+// isDiscoveryOrJWKSPath 判定是否 discovery/JWKS 只读端点（旧 issuer 窗口内可 GET/HEAD 放行）。
+func isDiscoveryOrJWKSPath(p string) bool {
+	switch {
+	case strings.HasPrefix(p, "/.well-known/"):
+		return true
+	case p == "/oidc/keys" || strings.HasPrefix(p, "/oidc/keys/"):
+		return true
+	case p == "/oidc/.well-known" || strings.HasPrefix(p, "/oidc/.well-known/"):
+		return true
+	}
+	return false
 }
 
 // resolveAliasTarget 校验 alias 的 target 并返回其归一化 host。
@@ -303,6 +355,31 @@ func (a *App) HostResolveMiddleware() gin.HandlerFunc {
 			a.countStatus(code)
 			c.Status(code)
 			c.Abort()
+			return
+		}
+
+		// v3 §5.9 S11：旧 issuer 只读验签态。窗口内仅 discovery/JWKS 的 GET/HEAD 放行（返回精确旧 issuer），
+		// 协议端点(authorize/token/userinfo/logout 等)一律 410；窗口已过(now>=Tend)连只读端点也 410。
+		if res.ReadOnlyOldIssuer {
+			if res.OldIssuerWindowExpired {
+				a.Metrics().ExpiredOldIssuer.Add(1)
+				c.Status(http.StatusGone)
+				c.Abort()
+				return
+			}
+			isRO := c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead
+			if !isRO || !isDiscoveryOrJWKSPath(path) {
+				a.Metrics().ProtocolGone.Add(1)
+				c.Status(http.StatusGone)
+				c.Abort()
+				return
+			}
+			// discovery/JWKS 放行：写旧 issuer 到 oidcctx，供 OP discovery/keys 返回精确旧 issuer。
+			ctx := oidcctx.WithIssuer(c.Request.Context(), res.Issuer)
+			c.Request = c.Request.WithContext(ctx)
+			c.Set(resolveKey, res)
+			a.Metrics().OldIssuerRO.Add(1)
+			c.Next()
 			return
 		}
 

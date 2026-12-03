@@ -12,6 +12,7 @@ import (
 	"github.com/morehao/ark-iam/pkg/dao"
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/model"
+	"github.com/morehao/ark-iam/pkg/oidcctx"
 	dbgormsqlite "github.com/morehao/golib/dbaccess/dbgorm/driver/sqlite"
 	"github.com/morehao/golib/dbaccess/gormdao"
 	"gorm.io/gorm"
@@ -24,7 +25,7 @@ func newResolveTestApp(t *testing.T) (*App, *gorm.DB) {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := db.AutoMigrate(&model.ConsoleBindingEntity{}, &model.DomainEntity{}, &model.TenantEntity{}); err != nil {
+	if err := db.AutoMigrate(&model.ConsoleBindingEntity{}, &model.DomainEntity{}, &model.TenantEntity{}, &model.DomainIssuerRetirementEntity{}); err != nil {
 		t.Fatalf("automigrate: %v", err)
 	}
 	dbclient.RegisterDBForTest(dbclient.ServiceNameIam, db)
@@ -376,5 +377,69 @@ func TestDedicatedDKillSwitch(t *testing.T) {
 	r.ServeHTTP(rec, req)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("kill-switch should 503 D traffic, got %d", rec.Code)
+	}
+}
+
+// TestResolveOldIssuerReadOnly 覆盖 S11 旧 issuer 只读验签态：
+// 窗口内 discovery/JWKS GET → 放行(旧 issuer)；协议端点 → 410；窗口已过 → discovery 也 410。
+func TestResolveOldIssuerReadOnly(t *testing.T) {
+	app, db := newResolveTestAppPinned(t, "t1")
+	now := time.Now()
+	// 旧 primary 已被切换退下（disabled）。
+	seedDomain(t, db, &model.DomainEntity{TenantID: "t1", Domain: "old.acme.com", DomainRole: model.DomainRolePrimary, DomainUsage: model.DomainUsageLogin, Status: model.DomainStatusDisabled})
+	seedRetirement(t, db, "t1", "old.acme.com", "https://old.acme.com/oidc", now.Add(-time.Minute), now.Add(time.Hour))
+
+	gin.SetMode(gin.TestMode)
+	// 记录 oidcctx 里的 issuer，验证 discovery 返回旧 issuer。
+	var seenIssuer string
+	r := gin.New()
+	r.Use(app.HostResolveMiddleware())
+	handle := func(c *gin.Context) {
+		seenIssuer, _ = oidcctx.IssuerFromContext(c.Request.Context())
+		c.String(200, "ok")
+	}
+	r.GET("/oidc/.well-known/openid-configuration", handle)
+	r.GET("/oidc/keys", handle)
+	r.POST("/oidc/token", handle)
+	r.GET("/oidc/authorize", handle)
+
+	// 窗口内 discovery GET → 200 且 issuer=旧 issuer。
+	req := httptest.NewRequest(http.MethodGet, "http://old.acme.com/oidc/.well-known/openid-configuration", nil)
+	req.Host = "old.acme.com"
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("in-window discovery should 200, got %d", rec.Code)
+	}
+	if seenIssuer != "https://old.acme.com/oidc" {
+		t.Fatalf("discovery issuer = %q, want old issuer", seenIssuer)
+	}
+
+	// 窗口内协议端点 token POST → 410。
+	req = httptest.NewRequest(http.MethodPost, "http://old.acme.com/oidc/token", nil)
+	req.Host = "old.acme.com"
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusGone {
+		t.Fatalf("in-window token should 410, got %d", rec.Code)
+	}
+
+	// 窗口已过：discovery 也 410。
+	seedRetirement(t, db, "t1", "old2.acme.com", "https://old2.acme.com/oidc", now.Add(-2*time.Hour), now.Add(-time.Hour))
+	seedDomain(t, db, &model.DomainEntity{TenantID: "t1", Domain: "old2.acme.com", DomainRole: model.DomainRolePrimary, DomainUsage: model.DomainUsageLogin, Status: model.DomainStatusDisabled})
+	req = httptest.NewRequest(http.MethodGet, "http://old2.acme.com/oidc/keys", nil)
+	req.Host = "old2.acme.com"
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusGone {
+		t.Fatalf("expired-window discovery should 410, got %d", rec.Code)
+	}
+}
+
+func seedRetirement(t *testing.T, db *gorm.DB, tenant, host, issuer string, t0, tend time.Time) {
+	t.Helper()
+	row := &model.DomainIssuerRetirementEntity{TenantID: tenant, OldHost: host, OldIssuer: issuer, T0: t0, Tend: tend, EmaxExp: tend.Add(-30 * time.Second).Unix()}
+	if err := db.WithContext(dbclient.ExplicitTenantContext(context.Background(), tenant)).Create(row).Error; err != nil {
+		t.Fatalf("seed retirement: %v", err)
 	}
 }

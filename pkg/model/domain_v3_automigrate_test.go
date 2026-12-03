@@ -41,6 +41,16 @@ func TestDomainV3AutoMigrate(t *testing.T) {
 	if !db.Migrator().HasIndex(&DomainOwnershipEntity{}, "iam_idx_domain_ownership_scope_value_unique") {
 		t.Errorf("iam_domain_ownership 缺 (scope,value) 唯一索引")
 	}
+	// 旧 issuer 只读验签窗口表 + 唯一索引 + tenant.max_issued_exp 列。
+	if !db.Migrator().HasTable(TableNameDomainIssuerRetirement) {
+		t.Fatalf("缺表: %s", TableNameDomainIssuerRetirement)
+	}
+	if !db.Migrator().HasIndex(&DomainIssuerRetirementEntity{}, "iam_idx_domain_issuer_retirement_unique") {
+		t.Errorf("iam_domain_issuer_retirement 缺 old_issuer 唯一索引")
+	}
+	if !db.Migrator().HasColumn(&TenantEntity{}, "max_issued_exp") {
+		t.Errorf("iam_tenant 缺列: max_issued_exp")
+	}
 	// cert_status 默认 none：仅扩列、不据默认值判就绪。
 	dom := &DomainEntity{TenantID: "t1", Domain: "x.example.com", DomainRole: DomainRolePrimary, DomainUsage: DomainUsageLogin, Status: DomainStatusDraft}
 	if err := db.Create(dom).Error; err != nil {
