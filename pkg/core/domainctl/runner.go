@@ -26,6 +26,8 @@ const SystemActor = "system:domainctl"
 type Runner struct {
 	DB       *gorm.DB
 	Resolver domainauto.TXTResolver
+	// Prober 是就绪实测探针（边缘/数据面产出）。非 nil 时 RunReadinessOnce 会推进 verified→tls_ready。
+	Prober domainauto.Prober
 	// BasePath 部署挂载前缀（派生 issuer 用）。
 	BasePath string
 }
@@ -36,6 +38,13 @@ type VerifyResult struct {
 	Advanced  int
 	NoMatch   int
 	GenErrors int
+}
+
+// ReadinessResult 汇总一轮就绪实测推进结果。
+type ReadinessResult struct {
+	Scanned  int
+	Advanced int // verified→tls_ready
+	NotReady int // 无有效回执/探测失败
 }
 
 // RunVerifyOnce 遍历全部 draft 登录域，逐个发挑战并轮询 `_iam-verify.<host>` TXT，
@@ -108,4 +117,49 @@ var dNow = time.Now
 // isSentinel 判定 err 链中是否含 target 哨兵。
 func isSentinel(err, target error) bool {
 	return errors.Is(err, target)
+}
+
+// RunReadinessOnce 遍历全部 verified 登录域，逐个实测就绪并推进 verified→tls_ready（v3 §5.1 B6）。
+// 无 Prober 时直接返回（不推进）。每域独立事务：读主库当前代次→ProbeReadiness→ConsumeReadinessReceipt。
+// discovery 角色跳过（不适用证书态）。未就绪计入 NotReady，不中断整轮。
+func (r *Runner) RunReadinessOnce(ctx context.Context) (*ReadinessResult, error) {
+	res := &ReadinessResult{}
+	if r.Prober == nil {
+		return res, nil
+	}
+	var verified []model.DomainEntity
+	if err := r.DB.WithContext(dbclient.CrossTenantContext(ctx)).Model(&model.DomainEntity{}).
+		Where("deleted_at IS NULL AND status = ? AND domain_role <> ?", model.DomainStatusVerified, model.DomainRoleDiscovery).
+		Find(&verified).Error; err != nil {
+		return nil, err
+	}
+	res.Scanned = len(verified)
+	now := time.Now()
+	for i := range verified {
+		d := verified[i]
+		// 当前权威代次（主库直读）。
+		var epoch int64
+		if err := r.DB.WithContext(dbclient.CrossTenantContext(ctx)).Model(&model.TenantEntity{}).
+			Select("domain_epoch").Where("id = ?", d.TenantID).Scan(&epoch).Error; err != nil {
+			return nil, err
+		}
+		receipt, perr := domainauto.ProbeReadiness(ctx, r.Prober, domainauto.ReadyRequest{
+			DomainRecordID: d.ID, NormalizedHost: d.Domain, TenantID: d.TenantID, CurrentEpoch: epoch,
+		}, now)
+		if perr != nil {
+			res.NotReady++
+			continue
+		}
+		advErr := r.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			t := &tenantdomain.Tx{DB: tx, TenantID: d.TenantID, Operator: SystemActor, BasePath: r.BasePath}
+			_, e := t.ConsumeReadinessReceipt(ctx, d.ID, *receipt, epoch, now)
+			return e
+		})
+		if advErr != nil {
+			res.NotReady++
+			continue
+		}
+		res.Advanced++
+	}
+	return res, nil
 }

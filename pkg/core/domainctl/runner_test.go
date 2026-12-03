@@ -100,3 +100,32 @@ func TestRunVerifyOnceNoMatchLeavesDraft(t *testing.T) {
 	require.Equal(t, 1, out.NoMatch)
 	require.Equal(t, model.DomainStatusDraft, getDomain(t, db, "t1", "d1").Status)
 }
+
+// readyProber 返回单入口已认证的实测结果。
+type readyProber struct{}
+
+func (readyProber) Probe(_ context.Context, _ string) ([]domainauto.EntryProbe, error) {
+	return []domainauto.EntryProbe{{EntryPath: "/oidc", TargetInstance: "i1", CertFingerprint: "aa:bb", NotAfter: time.Now().Add(90 * 24 * time.Hour).Unix(), Authenticated: true}}, nil
+}
+
+// TestRunReadinessOnce：verified 域经实测回执推进 tls_ready（B6）。
+func TestRunReadinessOnce(t *testing.T) {
+	db := setupDB(t)
+	seedTenant(t, db, "t1")
+	d := &model.DomainEntity{BaseEntity: gormdao.BaseEntity{StringID: gormdao.StringID{ID: "d1"}}, TenantID: "t1", Domain: "login.acme.com", DomainRole: model.DomainRolePrimary, DomainUsage: model.DomainUsageLogin, Status: model.DomainStatusVerified}
+	require.NoError(t, db.WithContext(dbclient.ExplicitTenantContext(context.Background(), "t1")).Create(d).Error)
+
+	r := &Runner{DB: db, Prober: readyProber{}}
+	out, err := r.RunReadinessOnce(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, out.Scanned)
+	require.Equal(t, 1, out.Advanced)
+	require.Equal(t, model.DomainStatusTLSReady, getDomain(t, db, "t1", "d1").Status)
+	require.Equal(t, model.DomainCertStatusReady, getDomain(t, db, "t1", "d1").CertStatus)
+
+	// 无 Prober 时不推进。
+	r2 := &Runner{DB: db}
+	out2, err := r2.RunReadinessOnce(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 0, out2.Scanned)
+}

@@ -5,22 +5,21 @@
 //   - （就绪实测回执的触发可由运维/边缘工具链经同一门禁推进，见 pkg/core/domainauto/ready.go）。
 //
 // 运行：设置 IAM_DSN（如 postgres://...）后执行 `domainctl`；每 INTERVAL（默认 60s）跑一轮。
-// 真实 DNS 直查权威 NS 由 deploy 侧注入 TXTResolver（此处用系统解析器占位，生产建议按权威 NS 定制）。
+// 归属校验用 AuthoritativeResolver 直查权威 NS（不经递归缓存）；就绪实测探针（Prober）由部署侧注入。
 package main
 
 import (
 	"context"
-	"net"
 	"os"
 	"time"
 
+	"github.com/morehao/ark-iam/pkg/core/domainauto"
 	"github.com/morehao/ark-iam/pkg/core/domainctl"
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/model"
 	dbgorm "github.com/morehao/golib/dbaccess/dbgorm"
 	"github.com/morehao/golib/glog"
 	_ "github.com/morehao/golib/glog/driver/zap"
-	"gorm.io/gorm"
 )
 
 func main() {
@@ -41,7 +40,7 @@ func main() {
 			interval = d
 		}
 	}
-	r := &domainctl.Runner{DB: db, Resolver: systemResolver{}}
+	r := &domainctl.Runner{DB: db, Resolver: domainauto.AuthoritativeResolver{}}
 	glog.Infof(context.Background(), "[domainctl] start, interval=%s", interval)
 	for {
 		ctx := context.Background()
@@ -51,15 +50,12 @@ func main() {
 		} else {
 			glog.Infof(ctx, "[domainctl] verify scanned=%d advanced=%d noMatch=%d genErrors=%d", out.Scanned, out.Advanced, out.NoMatch, out.GenErrors)
 		}
+		if ros, rerr := r.RunReadinessOnce(ctx); rerr != nil {
+			glog.Errorf(ctx, "[domainctl] RunReadinessOnce fail, err:%v", rerr)
+		} else if ros.Scanned > 0 {
+			glog.Infof(ctx, "[domainctl] readiness scanned=%d advanced=%d notReady=%d", ros.Scanned, ros.Advanced, ros.NotReady)
+		}
 		time.Sleep(interval)
 	}
 }
 
-// systemResolver 使用系统解析器查 TXT（占位：生产建议注入「直查权威 NS、不经递归缓存」的实现）。
-type systemResolver struct{}
-
-func (systemResolver) LookupTXT(ctx context.Context, recordName string) ([]string, error) {
-	return net.LookupTXT(recordName)
-}
-
-var _ = gorm.ErrRecordNotFound
