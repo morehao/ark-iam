@@ -6,17 +6,15 @@ import (
 	"github.com/morehao/golib/dbaccess/gormdao"
 )
 
-// TableNameUser 租户内用户表的物理表名。
+// TableNameUser 租户内用户表的物理表名（`iam_user`；统一 iam_ 前缀）。
 // 领域实体保持 UserEntity（租户内用户，与 PersonEntity 自然人区分，贯穿 API/DTO/前端），
 // 由 UserEntity.TableName() 建立映射。
 //
-// user 是 PostgreSQL 保留字，直接拼 "user.xxx" 会语法错误；这里传**逻辑表名**，
-// 由 golib gormdao（v1.33.0+）按方言引用标识符，PostgreSQL 生成 "user"."tenant_id"。
-// 因此本仓库不得在表名/列名上手工加引号。
+// user 是 PostgreSQL 保留字，直接拼 "user.xxx" 会语法错误；这里物理名是 iam_user，
+// 由 golib gormdao（v1.33.0+）按方言引用标识符。本仓库表名/列名一律不做手工加引号。
 //
-// 历史：该表曾名 iam_user，后改为 tenant_user；2026-10-27 回归为 user，
-// 旧库由部署窗口内的一次性 `ALTER TABLE tenant_user RENAME TO "user"` 保数据（见
-// docs/design/run-and-deploy.md「升级到 user 表名」）。
+// 历史：该表曾名 iam_user，后改为 tenant_user，再回归 user；2026-11 随「IAM 表名与索引名
+// 统一加 iam_ 前缀」统一为 iam_user（见提交 #83）。
 const TableNameUser = "iam_user"
 
 // UserType 租户账号类型。

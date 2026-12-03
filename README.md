@@ -33,17 +33,17 @@ ark-iam/
 │   ├── platformadmin/     # Platform domain library + cmd (user/role/menu/tenant), :8082
 │   ├── tenantadmin/       # Tenant domain library + cmd (department/user/role), :8083
 │   ├── gateway/           # Pure cmd aggregator: appassembly.New(Domains=nil) + MountDirectory, :8100
+│   ├── domainctl/         # Background domain-automation process (DNS TXT verify + readiness probe); no port, own go.mod
 │   ├── login-web/         # Login portal frontend, :4000
 │   ├── platform-admin-web/# Platform admin console frontend, :4001
 │   └── tenant-admin-web/  # Tenant admin console frontend, :4002
 ├── packages/              # Shared frontend packages (pnpm workspace: types/api/auth/ui)
-├── go.work                # Root Go workspace (covers contract/ pkg/ sdk/ + apps/*)
+├── go.work                # Root Go workspace (covers contract/ pkg/ sdk/ + apps/* , incl. apps/domainctl)
 ├── contract/              # Framework-free data-contract module (github.com/morehao/ark-iam/contract): claims / Identity / KeySource+Verifier interfaces / directory DTOs
 ├── pkg/                   # Common packages module (github.com/morehao/ark-iam/pkg) — depends only on contract
-├── sdk/                   # RP-side SDK module (github.com/morehao/ark-iam/sdk) — the single go get target
-│   ├── rp/                # RP client: verify / M2M / introspect / revoke / userinfo / logout / directory (implements contract.Verifier/KeySource)
-│   └── server/            # Thin facade: New(Domains)/Mount/MountConfig/RunMigrations; public API uses contract types only
-│       └── internal/      # The only place that imports apps/* + pkg; wires the verifier, DB/Redis, migrations
+│   └── appassembly/       # Internal server assembly (formerly sdk/server): appassembly.New(Domains)/Mount/MountConfig/RunMigrations; the only place that imports apps/* + pkg
+├── sdk/                   # RP-side SDK module (github.com/morehao/ark-iam/sdk) — the single go get target (only `rp`)
+│   └── rp/                # RP client: verify / M2M / introspect / revoke / userinfo / logout / directory (implements contract.Verifier/KeySource)
 ├── examples/              # Minimal embeddable-IAM example project
 ├── e2e/                   # End-to-end tests
 ├── docs/                  # Documentation

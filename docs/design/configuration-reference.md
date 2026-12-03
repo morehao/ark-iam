@@ -1,6 +1,6 @@
 # 配置参考（Configuration Reference）
 
-> 本文说明 Ark IAM 各应用 `config.yaml` 的配置项。四个应用（auth / platformadmin / tenantadmin / gateway）共享同一套 `pkg/config.Config` 结构，差异主要在 `server.name/port`、OIDC 相关项，以及**仅 auth 生效**的登录限流（`security.login.ratePerMinute` / `burst`）与 `server.trustedProxies`、**仅 platformadmin / tenantadmin 各自声明**的 `oidc.backChannelLogoutPath`、**仅 auth / gateway 声明**的 `oidc.consoles`、**仅 gateway 声明且仅 gateway 组合根读取**的 Host 解析与 D 拓扑项（`oidc.pinnedTenant`/`oidc.dedicatedD`/`oidc.hostBindingKillSwitch`，四个应用 `oidc` 段的实际声明差异见 §1.3）。RP 侧（含外部应用）的 OIDC/目录能力另由 `sdk` 提供，旋钮见 §11；「装配进单个进程」的形态改用内部 `pkg/appassembly` 的 `appassembly.Config`（精简字段 + 可选透传完整 `pkgconfig.Config`，仅限 ark-iam 自身 app），见 §12。
+> 本文说明 Ark IAM 各应用 `config.yaml` 的配置项。四个应用（auth / platformadmin / tenantadmin / gateway）共享同一套 `pkg/config.Config` 结构，差异主要在 `server.name/port`、OIDC 相关项，以及**仅 auth 生效**的登录限流（`security.login.ratePerMinute` / `burst`）、`server.trustedProxies`（四个应用均读取并调用 `SetTrustedProxies`，见 §2）、**仅 platformadmin / tenantadmin 各自声明**的 `oidc.backChannelLogoutPath`、**仅 auth / gateway 声明**的 `oidc.consoles`、**仅 gateway 声明且仅 gateway 组合根读取**的 Host 解析与 D 专用实例拓扑项（`oidc.pinnedTenant`/`oidc.dedicatedD`/`oidc.hostBindingKillSwitch`，四个应用 `oidc` 段的实际声明差异见 §1.3）。RP 侧（含外部应用）的 OIDC/目录能力另由 `sdk` 提供，旋钮见 §11；「装配进单个进程」的形态改用内部 `pkg/appassembly` 的 `appassembly.Config`（精简字段 + 可选透传完整 `pkgconfig.Config`，仅限 ark-iam 自身 app），见 §12。
 >
 > 配置加载顺序：环境变量 `APP_CONFIG_PATH` 指定路径 → 相对**当前工作目录**的 `../config/config.yaml` → **可执行文件所在目录的上一级** `config/config.yaml`；三者皆无时仍按相对路径加载并启动失败（panic）。引导令牌有两个来源——环境变量 `BOOTSTRAP_TOKEN`（高优先级）与 YAML 的 `install.bootstrapToken`（回落），见 §1.1 / §1.2。
 
@@ -126,6 +126,8 @@ oidc:
 | `APP_CONFIG_PATH` | 指定 `config.yaml` 路径，优先级最高（见文首加载顺序） |
 | `BOOTSTRAP_TOKEN` | **首次初始化引导的一次性令牌**（仅 auth / gateway 消费）：`POST /install/initialize` 必须携带匹配的请求头 `X-Bootstrap-Token`；两个来源都为空时该端点整体不可用——`GET /install/status` 回 `tokenRequired=false`，提交返回 HTTP 503（`107002`），这是 fail-closed。**优先级高于 `install.bootstrapToken`**，因此置空此变量会自动回落到配置文件；只在全新库引导期间需要，完成初始化后应从运行环境移除（引导流程见 `run-and-deploy.md` §2.4） |
 
+> 以上两个变量属各应用（auth / platformadmin / tenantadmin / gateway）的 `config.yaml` 加载/引导链路。另有独立后台进程 `apps/domainctl`（域名自动化编排，**不读 `config.yaml`**），它直接读两个进程环境变量：`IAM_DSN`（必填，IAM 主库 DSN，如 `postgres://...`）与 `INTERVAL_SECONDS`（可选，轮询间隔秒数，默认 60），见 `apps/domainctl/main.go`。
+
 ### 1.2 install（首次初始化引导）
 
 | 配置项 | 说明 | 默认 |
@@ -158,7 +160,7 @@ install:
 | `enableSSOSessionValidation` | — | ✓ `true` | ✓ `true` | ✓ `true` | 读取点是 `pkg/appassembly` 的 platform / tenant 路由组；auth 的 `/v1/auth/*` 在代码里恒做 SSO 会话活性校验，不读该开关 |
 | `backChannelLogoutPath` | — | ✓ `/bc-logout/platform` | ✓ `/bc-logout/tenant` | — | gateway 聚合时由 `pkg/appassembly` 按内置常量挂两条接收端，不读该键 |
 | `audiences` | — | — | — | ✓ `["rpapi"]` | 只有目录域（`/v1/rp/directory/*`）消费该白名单（§8.3） |
-| `dedicatedD` / `pinnedTenant` / `hostBindingKillSwitch` | — | — | — | ✓ | **仅 gateway 组合根读取**；D 拓扑与 kill-switch 语义见 §8.5 |
+| `dedicatedD` / `pinnedTenant` / `hostBindingKillSwitch` | — | — | — | ✓ | **仅 gateway 组合根读取**；D 专用实例拓扑与 kill-switch 语义见 §8.5 |
 | `jwksURL` / `corsAllowOrigins` / `cookieDomain` / `enforceAppAccess` | — | — | — | — | 四份 `config.yaml` 均未声明，取代码默认（空 / 空=回显请求 Origin / 空=host-only Cookie / `false`） |
 
 ---
@@ -170,7 +172,7 @@ install:
 | `name` | 服务名，用于日志/追踪标识 | auth 等 |
 | `port` | HTTP 监听端口（auth 8081 / platformadmin 8082 / tenantadmin 8083 / gateway 8100） | - |
 | `env` | 环境标识：`dev`/`prod`。`dev` 启用 Swagger 文档、允许临时密钥、允许 insecure OIDC | 空 |
-| `trustedProxies` | 可信反向代理 CIDR 列表（如 `["10.0.0.0/8"]`）。配置后 gin 仅从这些代理透传的 `X-Forwarded-For` 取客户端 IP；**未配置则不信任任何代理**，直接使用 `RemoteAddr`，防止伪造 `X-Forwarded-For` 绕过按 IP 的限流与登录锁定。**仅 auth 应用读取并生效**，gateway 聚合部署下该项不生效 | 空 |
+| `trustedProxies` | 可信反向代理 CIDR 列表（如 `["10.0.0.0/8"]`）。配置后 gin 仅从这些代理透传的 `X-Forwarded-For` 取客户端 IP；**未配置则不信任任何代理**，直接使用 `RemoteAddr`，防止伪造 `X-Forwarded-For` 绕过按 IP 的限流与登录锁定。**四个应用（auth / platformadmin / tenantadmin / gateway）的 `cmd/main.go` 均读取并调用 `engine.SetTrustedProxies`，各自生效** | 空 |
 
 ---
 
@@ -280,7 +282,7 @@ install:
 | `cookieSameSite` | SSO Cookie SameSite：`lax`/`strict`/`none`（跨站 SSO 需 none + Secure） | lax |
 | `cookieDomain` | SSO Cookie Domain（跨子域共享时设置） | 空 |
 | `enableSSOSessionValidation` | 是否开启请求粒度 SSO 会话活性校验（需共享 Redis）。读取点是 `pkg/appassembly` 的 platform / tenant 路由组 | false |
-| `dedicatedD` / `pinnedTenant` / `hostBindingKillSwitch` | D 拓扑三件套（**仅 gateway 组合根读取**）：`dedicatedD=true` 标记 D 专用实例（此时 `pinnedTenant` 必填、缺则拒绝启动），`pinnedTenant` 绑定该实例承载的租户，`hostBindingKillSwitch=true` 只对 D 专用实例摘 D 流量返 503（不跳 resolver、不回退公共 gateway）。Host 解析本身**常开**（v3 去开关）。详见 §8.5 | `dedicatedD=false` / `pinnedTenant=""` / `hostBindingKillSwitch=false` |
+| `dedicatedD` / `pinnedTenant` / `hostBindingKillSwitch` | D 专用实例拓扑三件套（**仅 gateway 组合根读取**）：`dedicatedD=true` 标记 D 专用实例（此时 `pinnedTenant` 必填、缺则拒绝启动），`pinnedTenant` 绑定该实例承载的租户，`hostBindingKillSwitch=true` 只对 D 专用实例摘 D 流量返 503（不跳 resolver、不回退公共 gateway）。Host 解析本身**常开**（v3 去开关）。详见 §8.5 | `dedicatedD=false` / `pinnedTenant=""` / `hostBindingKillSwitch=false` |
 | `enforceAppAccess` | 是否开启**应用准入门禁**（`iam_user_application`）：登录期（`CompleteLogin`/`SelectTenant`/静默登录）与令牌签发兜底（`personPrivateClaims`）按判定式 `application.Usable` 校验，失败 fail-closed（登录期报 `110016`；授权码流 `access_denied`、刷新流 `invalid_grant`；静默登录渲染无权限页）。**关闭时准入数据照常写入但读取点不生效**。按「铺数据 → 观察 → 开门禁」三步上线，回滚只需改回 `false`；长期保留属技术债，见 [run-and-deploy.md](run-and-deploy.md) §2.5 | false |
 | `backChannelLogoutPath` | 本应用 back-channel logout 接收端基础路径（挂载在 `/oidc` 组下） | platformadmin 兜底 `/bc-logout/platform`、tenantadmin 兜底 `/bc-logout/tenant`；`pkg/oidckit` 通用兜底 `/oidc/bc-logout`；auth / gateway 未配置 |
 | `consoles` | **两个内置控制台的入口与 OIDC 回调地址**（`platformAdminWeb`/`tenantAdminWeb`，各含 `initiateLoginURI`（浏览器入口，RFC 7591）/ `redirectURIs` / `postLogoutRedirectURIs` / `backChannelLogoutURI`）；三处消费：首次引导写内置 OAuth 客户端、`/config.json` 运行时判定返回哪个控制台的 `client_id`、`/config.json` 与 `/install/status` 下发控制台入口（留空＝内置默认值，见 §8.4） | 空（回落 `:4001`/`:4002` 本地默认） |
@@ -419,8 +421,10 @@ oidc:
   5. 都不命中 / 无来源 / 配置为空 / 进程未声明该节 → 回退 `platform_admin_web`（例如分体部署的 platformadmin / tenantadmin 进程，其 `config.yaml` 没有 `consoles` 节，`/config.json` 恒返回平台 client）。判定矩阵的回归用例见 `pkg/appassembly/config_endpoint_resolve_test.go`；
 - **分体部署要显式配 `backChannelLogoutURI`**：auth 与 platformadmin/tenantadmin 不同主机时，单靠 `issuer` 派生不出正确的接收端地址。
 
-### 8.5 Host 解析（常开）与 D 拓扑（v3 去开关）
+### 8.5 Host 解析（常开）与 D 专用实例拓扑（v3 去开关）
 
+> **术语**：「D 租户」= `isolation_mode=dedicated` 的专属租户（自有 primary 域名 + 独立 issuer）；**「D 专用实例」**= 用 `dedicatedD=true` + `pinnedTenant=<某 D 租户 id>` 钉死、**只承载该租户域名/issuer 流量**的 gateway 专用进程（本章其余「D 专用实例」均指后者）。
+>
 > v3 已删除 `oidc.enableHostBinding`。Host 解析中间件在 gateway 组合根**恒挂载**；拓扑由
 > `appassembly.Config.PinnedTenant` / `DedicatedD` 与 `oidc.hostBindingKillSwitch` 决定。
 
@@ -441,8 +445,8 @@ oidc:
 | 登录页地址 | `SSOLogin`/`LoggedOut` 按请求 issuer 派生 `{issuerOrigin}/login`，未命中回落 `oidc.frontendLoginURL`（回归见 `TestLoginPageURLFollowsRequestIssuer`） |
 | 平台前端域 binding | `iam-platform`/`iam-tenant` 是平台 issuer 的合法入口 Host，`pkg/seed.seedPlatformConsoleBinding` 首次初始化时为三类 Host 各播一条 `kind=platform` binding；存量库不重跑种子，需手工补 binding |
 | 首次上线 | 空库启动即常开，`BootstrapGuard` 放行精确列举的安装入口（`GET /install/status`、`POST /install/initialize`）与 `/oidc` 健康/发现；完成初始化后 platform binding 就绪。**闸门顺序见 run-and-deploy §5.1**（C3 回填/冻结与存量对账先于任何新 D 发布） |
-| 回滚 | 无全局开关回退；受影响 D 实例置 `hostBindingKillSwitch=true` 只摘 D 流量（503），resolver 与路径/issuer 隔离仍在 |
-| 失败表现 | 未知/越界 Host → 404（含 `/config.json`、`/oidc/healthz`、`/install/status`）；DB 不可达等无法确认权威配置 → **503**，不回落中央。探针须带对应实例的 Host（D 实例须带 pin 租户 Host） |
+| 回滚 | 无全局开关回退；受影响 D 专用实例置 `hostBindingKillSwitch=true` 只摘 D 流量（503），resolver 与路径/issuer 隔离仍在 |
+| 失败表现 | 未知/越界 Host → 404（含 `/config.json`、`/oidc/healthz`、`/install/status`）；DB 不可达等无法确认权威配置 → **503**，不回落中央。探针须带对应 D 专用实例的 Host（pin 实例须带 pin 租户 Host） |
 | 归一化须确认 | binding 的 `host` 与请求 Host 都按 `NormalizeHost` 归一后比对。若 `oidc.issuer` 带端口（仅 dev），播种值与请求侧归一化结果不一致时先校正 `iam_console_binding.host` 为去端口 host |
 
 ---

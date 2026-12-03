@@ -4,14 +4,14 @@
 OIDC 登录（PKCE）与租户能力。**不搬目录**：npm 包身份由 `package.json` 的 `name` + registry 决定，
 与仓库目录无关，消费者 `pnpm add` 即可。
 
-> 包源在 ark-iam 仓库 `packages/react`，发布名 `@morehao/ark-iam-react`，当前 `0.2.0`。
+> 包源在 ark-iam 仓库 `packages/react`，发布名 `@morehao/ark-iam-react`，当前 `0.5.0`。
 
 ## 1. 安装
 
 ```bash
-pnpm add @morehao/ark-iam-react@^0.2.0
+pnpm add @morehao/ark-iam-react@^0.5.0
 # peer 依赖由宿主提供：
-pnpm add antd@^5.22.0 react@^18.3.1 react-dom@^18.3.1 react-router-dom@^7.15.0
+pnpm add antd@^6.7.0 react@^19.3.1 react-dom@^19.3.1 react-router-dom@^7.15.0
 ```
 
 按 ESM 子路径暴露，可按需引入：
@@ -22,9 +22,12 @@ pnpm add antd@^5.22.0 react@^18.3.1 react-dom@^18.3.1 react-router-dom@^7.15.0
 | `@morehao/ark-iam-react/api` | axios 客户端 + 拦截器 |
 | `@morehao/ark-iam-react/auth` | OIDC 登录（PKCE）+ 租户切换/登出钩子 |
 | `@morehao/ark-iam-react/ui` | 设计令牌 + 列表页列工厂 + 骨架组件 |
+| `@morehao/ark-iam-react/login` | OP 账密登录页（含 axios/表单） |
+| `@morehao/ark-iam-react/console` | 页面级门面（整站管理台：Provider + Routes + 页面） |
+| `@morehao/ark-iam-react/install` | `/install` 初始化协议/工具 |
 
 > 追求体积用子路径（`import { BizCode } from '@morehao/ark-iam-react/types'` 不会拉入 antd）；
-> 图省事用根入口 `@morehao/ark-iam-react` 全量 re-export。
+> 根入口 `@morehao/ark-iam-react` 只 re-export 基础层 `types / api / auth / ui`，**不含** `login / console / install`（页面级能力走显式子路径）。
 
 ## 2. AuthProvider（登录门面）
 
@@ -43,7 +46,7 @@ export default function Root() {
 }
 ```
 
-`createAuthProvider` 参数：`clientID / clientSecret / issuer / redirectPath / postLogoutRedirectPath /
+`createAuthProvider` 参数：`clientID / issuer / redirectPath / postLogoutRedirectPath /
 getExtraQueryParams / useRuntimeConfig / runtimeConfigBase`。
 
 **配置优先级：props > `/config.json` > `VITE_*` > 相对默认值。**

@@ -75,7 +75,7 @@ flowchart TB
 
 ### 1.2 每租户自定义域即 issuer 时的接入事实
 
-> 前提：以下事实对应**已开启 Host 绑定**（`oidc.enableHostBinding: true`，仅 `gateway` 组合根生效）的部署——此时每租户自定义域才作为独立 issuer 出现。该开关默认 `false`，关闭时全系统只有一个中央 issuer，下述第 2–6 条都不适用。
+> 前提：以下事实对应**承载了 D 租户自定义域**的部署——此时每租户自定义域才作为独立 issuer 出现。v3 起 Host 解析**常开（`oidc.enableHostBinding` 开关已删除）**，拓扑「公共 gateway + D 专用实例」由 `pinnedTenant`/`dedicatedD`/`hostBindingKillSwitch` 决定；只承载 platform/central 的平台部署里，对普通 RP 而言仍只有一个中央 issuer，下述第 2–6 条对纯平台接入方不适用。
 
 平台 issuer 与每个 D（专属）租户的 issuer 是**两套 issuer、同一个 OP**：平台 issuer 取配置项 `oidc.issuer`；D 租户 issuer 固定为 `https://<归一化域名>/oidc`（无端口、无路径），由该租户的 primary 域名派生。租户域名为 alias 时，请求先 302 到 primary 域名，最终落在 primary issuer 上。RP 侧按下面六条事实接入：
 
@@ -778,7 +778,7 @@ func main() {
 **挂载顺序**：`MountHostResolver`（仅在启用 Host 绑定时）→ `Mount` → `MountConfig` → `MountDirectory`。
 
 - `MountHostResolver(engine)` 挂的是「按请求 Host 解析 issuer/audience/client」的入口中间件，**必须先于 `Mount`**：它每个请求解析一次并写入 `pkg/oidcctx`，之后 `/config.json`、`/v1/platform|tenant` 的鉴权 aud、`/oidc/*` 协议栈的 issuer 才按请求 Host 生效。晚于 `Mount` 注册会让业务路由先命中、请求级 issuer 不生效。
-- 是否调用它由宿主组合根按配置 `oidc.enableHostBinding` 决定：**默认 `false`**（不做 Host 解析，全系统恒为配置的静态 issuer）。ark-iam 里只有 `apps/gateway` 的组合根这么做，其余分体 app 不启用。
+- 是否挂载它由宿主组合根决定：v3 起 Host 解析**常开**（开关 `oidc.enableHostBinding` 已删除），ark-iam 里只有 `apps/gateway` 的组合根恒挂载，其余分体 app 不做 Host 解析、恒用配置的静态 issuer。
 - `MountConfig` 的 `/config.json` 读取的正是 Host 解析结果（命中已启用的控制台绑定时，绑定里的 `issuer`/`client_id` 覆盖配置值），因此两者要成对使用。
 
 ```go
@@ -802,7 +802,7 @@ if err := application.MountConfig(engine, ""); err != nil {
 | `App.RunMigrations(ctx)` | 建表（AutoMigrate 只增不删；`SameDatabase=true` 时含撞名检测） |
 | `App.Mount(rg *gin.RouterGroup)` | 按 `Domains` 挂 `/v1/{platform,tenant,auth}` + `/oidc` + `/install`，并套鉴权中间件 |
 | `App.MountConfig(engine, basePath)` | 挂 `/config.json` 运行期配置端点（仅出配置，不托管静态前端） |
-| `App.MountHostResolver(engine)` | 挂按请求 Host 解析 issuer/audience/client 的入口中间件（结果写入 `pkg/oidcctx`）；**必须先于 `Mount`**，仅由组合根按 `oidc.enableHostBinding` 决定是否调用 |
+| `App.MountHostResolver(engine)` | 挂按请求 Host 解析 issuer/audience/client 的入口中间件（结果写入 `pkg/oidcctx`）；**必须先于 `Mount`**；v3 起 Host 解析常开，仅 `apps/gateway` 组合根恒挂载（开关 `oidc.enableHostBinding` 已删除） |
 | `App.MountDirectory(engine)` | 挂只读目录 API `/v1/rp/directory/*`（在 `Mount` 之后调用，复用其解析出的 KeySource） |
 | `App.DBGetter()` / `App.KeySource()` / `App.Redis()` | 供宿主复用连接 / OP 公钥 / Redis 客户端 |
 | `App.Close()` | 释放 DB / Redis |
@@ -839,9 +839,9 @@ if err := application.MountConfig(engine, ""); err != nil {
 
 ## 12. 前端组件接入（@morehao/ark-iam-react 门面包）
 
-> 本节面向**外部业务前端**（React + antd 5），讲如何把本仓的前端能力当第三方库引入，快速获得统一的**登录跳转（OIDC PKCE）+ 请求封装（401 自动跳登录）+ 列表页操作列（actionColumn）+ 设计令牌（themeConfig）**。
+> 本节面向**外部业务前端**（React + antd 6），讲如何把本仓的前端能力当第三方库引入，快速获得统一的**登录跳转（OIDC PKCE）+ 请求封装（401 自动跳登录）+ 列表页操作列（actionColumn）+ 设计令牌（themeConfig）**。
 >
-> 对外只发布**一个**包 `@morehao/ark-iam-react`（聚合了内部 `@ark-iam/{types,api,auth,ui,login}`，代码与类型均已打进其 `dist`，消费者无需再装内部包）。它以 **ESM 子路径**暴露各层：`@morehao/ark-iam-react/types`、`/api`、`/auth`、`/ui`、`/login`，可按需引入以减小打包体积；根入口 `@morehao/ark-iam-react` 一把梭 re-export 全部（含 antd 依赖）。
+> 对外只发布**一个**包 `@morehao/ark-iam-react`（聚合了内部 `@ark-iam/{types,api,auth,ui,login,console,install}`，代码与类型均已打进其 `dist`，消费者无需再装内部包）。它以 **ESM 子路径**暴露各层：`@morehao/ark-iam-react/types`、`/api`、`/auth`、`/ui`、`/login`、`/console`、`/install`，可按需引入以减小打包体积；根入口 `@morehao/ark-iam-react` 只 re-export 基础层 `types / api / auth / ui`（**不含** `login / console / install`，页面级能力走显式子路径）。
 >
 > 它区别于 §4「手工手写 oidcConfig」：§4 演示的是不依赖本仓包的通用接法；本节演示的是**复用 `@morehao/ark-iam-react` 门面包**的接法——两者都能完成 OIDC 登录，后者更省心、且视觉/交互与本仓控制台一致。
 >
@@ -852,7 +852,7 @@ if err := application.MountConfig(engine, ""); err != nil {
 ```bash
 pnpm add @morehao/ark-iam-react
 # antd / react / react-dom / react-router-dom 作为 peer 由宿主提供（见 §12.7）：
-pnpm add antd@^5.22.0 react@^18.3.1 react-dom@^18.3.1 react-router-dom@^7.15.0
+pnpm add antd@^6.7.0 react@^19.3.1 react-dom@^19.3.1 react-router-dom@^7.15.0
 ```
 
 对外**只装一个包** `@morehao/ark-iam-react`。它按 ESM 子路径暴露四层能力，可按需引入（减小打包体积）：
@@ -865,9 +865,10 @@ pnpm add antd@^5.22.0 react@^18.3.1 react-dom@^18.3.1 react-router-dom@^7.15.0
 | `@morehao/ark-iam-react/ui` | 设计令牌 + 列表页列工厂 + 骨架组件（重依赖） | `themeConfig`、`tokens`、`actionColumn`、`tableScrollX`、`AppShell`、`MainLayout` 等 |
 | `@morehao/ark-iam-react/login` | OP 账密登录页（凭证表单 + 多租户选择 + 自助注册/建租户/改密）+ runtime config / 认证 API / install 错误映射 | `LoginPage`、`ensureRuntimeConfig`、`oidcLogin`、`getInstallStatus`、`resolveInstallError` 等 |
 | `@morehao/ark-iam-react/console` | 页面级门面（整站管理台：IamProvider / IamRoutes / IamConsoleApp + 平台/租户页面，见 §12.10） | `IamProvider`、`IamRoutes`、`IamConsoleApp`、`OAUTH_CLIENT_DETAIL_ROUTE` |
-| `@morehao/ark-iam-react`（根） | 上面各层全部 re-export（一把梭） | 全部 |
+| `@morehao/ark-iam-react/install` | `/install` 初始化协议/工具 | `installApi`、`getInstallStatus`、`initializeInstall`、`INSTALL_MESSAGES` 等 |
+| `@morehao/ark-iam-react`（根） | 只 re-export 基础层 `types / api / auth / ui`（**不含** `login / console / install`） | 基础层全部导出 |
 
-> 建议：**追求体积时用子路径**（如只 `import { BizCode } from '@morehao/ark-iam-react/types'` 不会拉入 antd）；仅图省事时才从根入口全量引入。
+> 建议：**追求体积时用子路径**（如只 `import { BizCode } from '@morehao/ark-iam-react/types'` 不会拉入 antd）；图省事时从根入口引入基础层（`types/api/auth/ui`），页面级能力（`login/console/install`）仍须走对应子路径。
 >
 > 与 Go「一个 module 多 package 按需计入二进制」的差异：npm 单包靠 ESM 子路径 + tree-shaking 只能减小**打进 bundle 的 JS**，`node_modules` 安装体积与 peer 约束仍是整包粒度——这是 npm 与 Go 的根本差异，门面包已用子路径把「按需」做到最接近。
 
@@ -909,7 +910,6 @@ const AuthProvider = createAuthProvider({
 | 参数 | 类型 | 说明 |
 |---|---|---|
 | `clientID` | `string` | OIDC `client_id`（= 控制台 `application_client.code`）。未传时依次回退 `/config.json.clientId` → `VITE_OIDC_CLIENT_ID` → `''` |
-| `clientSecret` | `string` | 仅机密客户端需要；纯前端 SPA 是 public 客户端，**不要传** |
 | `issuer` | `string` | OP 地址（如 `https://iam.example.com/oidc`）。未传时 `/config.json.issuer` → `VITE_OIDC_ISSUER` → `'/oidc'` |
 | `redirectPath` | `string` | 授权回调路径（拼在 `window.location.origin` 后）。未传时 `/config.json.callbackPath` → `'/auth/callback'` |
 | `postLogoutRedirectPath` | `string` | 登出后回跳路径。未传时 `'/login'` |
@@ -943,7 +943,7 @@ const AuthProvider = createAuthProvider({
 
 > **服务端行为（按请求计算，不是固定常量）**：
 >
-> - `issuer` 优先级：配置项 `oidc.issuer` → 装配参数的 `Issuer` → 兜底按请求派生 `{scheme}://{host}{basePath}/oidc`（scheme 认 `X-Forwarded-Proto`，host 取请求 `Host`、**含端口**）；若命中已启用的控制台绑定（仅 `gateway` 开启 `oidc.enableHostBinding` 时），绑定里的 `issuer`/`client_id` **覆盖**上述结果。
+> - `issuer` 优先级：配置项 `oidc.issuer` → 装配参数的 `Issuer` → 兜底按请求派生 `{scheme}://{host}{basePath}/oidc`（scheme 认 `X-Forwarded-Proto`，host 取请求 `Host`、**含端口**）；若命中已启用的控制台绑定（gateway 常开 Host 解析时），绑定里的 `issuer`/`client_id` **覆盖**上述结果。
 > - `clientId`（两个内置控制台是不同应用、各有独立 client 与回调白名单）：按请求来源的 `Origin`（缺省用 `Referer`）解析出 `scheme://host`，命中租户控制台回调白名单 → `tenant_admin_web`，命中平台控制台 → `platform_admin_web`（同一 host 两者都命中时优先租户），都不命中回退 `platform_admin_web`。
 > - `apiBase` / `oidcBase` / `installBase` / `loginPath` 会带上挂载前缀；`callbackPath` 固定为 `/auth/callback`（不随前缀变化）。
 > - `enabledDomains` 是本实例实际挂载的业务域清单（见 §12.10 的域裁剪）。
@@ -1097,14 +1097,14 @@ export default function App() {
 
 ### 12.7 peerDependencies 版本口径
 
-`@morehao/ark-iam-react` 的 `ui`/`auth` 层深度依赖 antd 5 的 `ConfigProvider` / `theme` / `Table`，且设计令牌是代码事实源。为避免消费者装出**两份 antd**（主题错乱、Context 断裂），React 生态依赖应声明为 **`peerDependencies`**（宿主提供）而非随包打包：
+`@morehao/ark-iam-react` 的 `ui`/`auth` 层深度依赖 antd 6 的 `ConfigProvider` / `theme` / `Table`，且设计令牌是代码事实源。为避免消费者装出**两份 antd**（主题错乱、Context 断裂），React 生态依赖应声明为 **`peerDependencies`**（宿主提供）而非随包打包：
 
 | 依赖 | 建议 peer 版本 | 说明 |
 |---|---|---|
-| `antd` | `^5.22.0` | 收紧到 5.22+，与 `themeConfig` 使用的 token 对齐；**不要**跨大版本（antd 6 主题契约不同） |
-| `@ant-design/icons` | `^5.4.0` | 与 antd 5 配套 |
-| `react` | `^18.3.1` | React 18 |
-| `react-dom` | `^18.3.1` | 与 react 同版本 |
+| `antd` | `^6.7.0` | 与 `themeConfig` 使用的 token 对齐；**不要**跨大版本（antd 7 主题契约可能不同） |
+| `@ant-design/icons` | `^6.3.4` | 与 antd 6 配套 |
+| `react` | `^19.3.1` | React 19 |
+| `react-dom` | `^19.3.1` | 与 react 同版本 |
 | `react-router-dom` | `^7.15.0` | `AuthProvider` 内部用 `BrowserRouter`；宿主若已有路由需同版本 |
 | `oidc-client-ts` / `react-oidc-context` | 由 `@morehao/ark-iam-react` 依赖带入 | 一般不必由宿主重复声明 |
 
@@ -1113,8 +1113,8 @@ export default function App() {
 ### 12.8 包构建、仓内 dev 与发布通道
 
 - **构建（门面包）**：`@morehao/ark-iam-react` 的 `pnpm build` = `vite build --config vite.config.lib.ts && tsc -p tsconfig.build.json && node scripts/bundle-dts.mjs`。
-  - 多入口 ESM：`dist/{index,types,api,auth,ui}.js`。
-  - **代码打进 dist**：内部 `@ark-iam/{types,api,auth,ui,login}` 的源码被 rollup **打包进** `@morehao/ark-iam-react` 的 dist（不 external），只有第三方依赖（react/antd/axios/oidc-client-ts/react-oidc-context/react-router-dom 等）external——这样才能做到「对外只一个包」，消费者无需再装内部四包。
+  - 多入口 ESM：`dist/{index,types,api,auth,ui,login,console,install}.js`。
+  - **代码打进 dist**：内部 `@ark-iam/{types,api,auth,ui,login,console,install}` 的源码被 rollup **打包进** `@morehao/ark-iam-react` 的 dist（不 external），只有第三方依赖（react/antd/axios/oidc-client-ts/react-oidc-context/react-router-dom 等）external——这样才能做到「对外只一个包」，消费者无需再装内部包。
   - **类型打进 dist**：`bundle-dts.mjs` 把内部各包的 `.d.ts` 复制到 `dist/_types/<pkg>/` 并改写其 `@ark-iam/*` 引用为相对路径，各入口 `d.ts` re-export `./_types/<pkg>/index`，消费者拿到自包含类型（不依赖内部包声明）。
   - 依赖解析注意：`_types/api/*.d.ts` 里 `import ... from 'axios'` 等外部模块需能从 `packages/react` 的 node_modules 解析到（真实 `pnpm install` 会依据 `@morehao/ark-iam-react` 的 dependencies/peer 建立链接；仓内手动联调时可临时软链）。
 - **仓内 dev 走 src**：各 app 的 `vite.config.ts` 引入 `vite.alias.ts` 的 `arkIamAlias`，把 `@morehao/ark-iam-react/{types,api,auth,ui}`（及内部 `@ark-iam/*`）alias 到对应包 `src`，开发期无需 build；发布/外部消费走 `dist`。这是「双轨」的唯一约定——不要让仓内 app 直接消费 dist，否则改包就要频繁 build。
@@ -1177,7 +1177,7 @@ createRoot(el).render(
 
 > 适用场景：宿主希望**直接复用 ark-iam 的整套管理台页面**（登录 → 侧栏动态菜单 → 各业务页/详情页），而不是自己搭 `MainLayout`、自己维护「菜单树 → 路由」映射。这是「1 行接入页面级能力」，比 §12.3（只给认证 + 请求封装）、§12.9（只给账密页）更上层。
 >
-> 子路径：`@morehao/ark-iam-react/console`（根入口也 re-export 了 `IamProvider` / `IamRoutes` / `IamConsoleApp`）。
+> 子路径：`@morehao/ark-iam-react/console`（须走该显式子路径；根入口只 re-export 基础层 `types/api/auth/ui`，**不含** `IamProvider` / `IamRoutes` / `IamConsoleApp`）。
 > 事实源：`packages/console/src/console.tsx`（`IamProvider` / `IamRoutes` / `IamConsoleApp` 与纯函数 `buildMenuItems` / `collectRoutes` / `firstRoutablePath` / `filterByDomains`）。
 
 **三个导出与职责**：

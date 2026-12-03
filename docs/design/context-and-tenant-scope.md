@@ -60,7 +60,7 @@
 
 ### 规则 3：新增全局表必须登记（双向守卫）
 
-不含 `tenant_id` 列的新表要同步登记到 `pkg/dbclient/gorm.go` 的 `tenantScopeSkipTables`（当前：`person`、`tenant`、`application`、`menu`、`user_identity`、`application_client_secret`、`connector`），否则带租户上下文的查询会报 `no such column`。外部组件自建、非 `pkg/model` 实体的全局表登记在 `componentSkipTables`（当前：`core_setting`），与前者运行时合并生效。
+不含 `tenant_id` 列的新表要同步登记到 `pkg/dbclient/gorm.go` 的 `tenantScopeSkipTables`（当前：`person`、`person_email_verification`、`tenant`、`application`、`menu`、`user_identity`、`application_client_secret`、`connector`、`domain_ownership`），否则带租户上下文的查询会报 `no such column`。外部组件自建、非 `pkg/model` 实体的全局表登记在 `componentSkipTables`（当前：`core_setting`），与前者运行时合并生效。
 
 登记清单由 `pkg/dbclient/tenant_scope_registry_test.go` 的 `TestTenantScopeSkipTablesRegistryMatchesEntities` 双向守卫，三种偏差都直接失败：
 

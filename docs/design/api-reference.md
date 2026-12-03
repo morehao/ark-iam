@@ -120,7 +120,7 @@ issuer 有两种形态，互不混用：
 | 平台租户 / 中央（共享）租户 | 取配置项 `oidc.issuer`，**可以是 http、可以带端口**（如 `http://localhost:8100/oidc`） | 静态配置 |
 | D（dedicated）租户 | 恒为 `https://<归一化域名>/oidc`：**固定 https、无端口、无额外的路径前缀** | `iam_domain` 的 active primary host 派生 |
 
-Host → issuer/client/audience 的解析由 `oidc.enableHostBinding` 控制，**默认 `false`**，且**只有 gateway 组合根读取该开关**（auth / platformadmin / tenantadmin 独立进程不读它、其配置也不声明该键）：
+Host → issuer/client/audience 的解析**v3 起常开（`oidc.enableHostBinding` 开关已删除）**，且**只有 gateway 组合根挂载解析中间件**（auth / platformadmin / tenantadmin 独立进程不做 Host 解析、恒为静态 issuer）：
 
 - **关闭时**：不做任何 Host 解析，一律静态 `oidc.issuer`；`/config.json` 回退静态 issuer，`/v1/auth`、`/v1/tenant`、`/v1/platform` 按静态 issuer/aud 验签。
 - **开启后**（每请求解析一次，结果写入 `pkg/oidcctx` 供 `/config.json`、鉴权、`/oidc/*` 协议栈共用）：
@@ -172,7 +172,7 @@ Host → issuer/client/audience 的解析由 `oidc.enableHostBinding` 控制，*
 
 | 端点 | 方法 | 说明 |
 |---|---|---|
-| `/oidc/login` | POST | 登录页提交凭证（identifier + password + authRequestID）；按 IP 限流 |
+| `/oidc/login` | POST | 登录页提交凭证（identifier + password + authRequestID）；按 IP 限流。响应 `OIDCLoginResp`：`continueURL`/`sessionID`/`tenantID`/`personID`/`requiresTenantSelection`/`requiresPasswordChange`/`tenants`/`allowPersonCreateTenant`，以及 **`recommendedTenantID`**（S10 邮箱域发现推荐：按**可信邮箱验证记录**在本请求已合法的成员集合内**标记推荐**租户，仅用于界面高亮，**不缩小候选集合、不授权、不改 issuer**；无可信记录/无匹配/多命中时为空） |
 | `/oidc/login/selectTenant` | POST | 多租户用户选择租户（authRequestID + tenantID）；SSO 会话在此步建立 |
 | `/oidc/login-config` | POST | 登录页前置策略查询（authRequestID）：返回该应用是否允许自助注册 / 自助建租户 |
 | `/oidc/registerPerson` | POST | **自助注册自然人**（用户名/邮箱/手机号、密码、姓名）：person find-or-create，返回 `personID` |
@@ -214,10 +214,14 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 |---|---|---|
 | GET | `/v1/auth/me` | 当前自然人详情 |
 | POST | `/v1/auth/me/changePassword` | 修改密码（按 IP 限流） |
+| POST | `/v1/auth/me/email-verification` | 发起**可信邮箱验证**：对本人 `primary_email` 发送一次性验证链接（按 IP 限流）。邮箱不由入参指定，只允许验证本人主邮箱（防乱投/SSRF，同 notify 层约束）。未设置 `primary_email` 报 `110041`；无可用发信渠道时**回显** `verifyLink`/`echoToken`（`delivered=false`，仅供无 SMTP 的 dev/测试闭环），有渠道时投递并令二者为空（`delivered=true`）；响应 `{delivered, verifyLink?, echoToken?, expiresAt}`。该链路是「邮箱域发现（可信判定）」的前置——只有 `state=verified` 且未被换绑/撤销的记录才可信 |
 | GET | `/v1/auth/me/tenants` | 我的租户列表 |
 | GET | `/v1/auth/me/sessions` | 我的会话列表 |
 | DELETE | `/v1/auth/me/sessions` | 撤销全部会话 |
 | DELETE | `/v1/auth/me/sessions/{sessionID}` | 撤销指定会话 |
+| GET | `/v1/auth/email-verification/confirm` | 邮箱验证**回调确认**（**免鉴权**，挂在协议根而非 `/v1/auth` 鉴权组——点邮件链接到达时无 access token）。入参 `?token=`；一次性 token 换 `verified`，成功后该 `(person, 规范化邮箱)` 记录置 `verified`。token 无效/已用报 `110042`、过期报 `110043`、存储错误报 `110044` |
+
+> 邮箱验证的持久化记录表为 `iam_person_email_verification`（`(person_id, normalized_email)` 唯一，`state` 三态 `pending`/`verified`/`revoked`；token 只存 `sha256` 摘要，明文仅在发信一次出现，见 [system-design.md](system-design.md) §4.3）。
 
 ### 4.2 认证操作
 
@@ -228,7 +232,7 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 | POST | `/v1/auth/logoutAll` | 全局登出：仅当「请求 issuer 非空 **且** 不等于配置的中央 issuer `oidc.issuer`」时拒绝，返回业务码 **`110017`**（`AuthLogoutAllDisabledError`，「D 租户不支持全局登出」，**HTTP 200**）；否则等价于 `logout`（自然人级全撤） |
 | GET | `/v1/auth/userinfo` | 当前用户信息（personInfo + userInfo） |
 
-> `logoutAll` 的判定条件是「请求 issuer 非空且 ≠ `oidc.issuer`」，因此在 `enableHostBinding` 关闭（无请求级 issuer）或请求落在中央 issuer 时它照常执行，行为与 `logout` 一致。登出链路细节见 [system-design.md](system-design.md) §5.5。
+> `logoutAll` 的判定条件是「请求 issuer 非空且 ≠ `oidc.issuer`」，因此在无请求级 issuer（独立进程）或请求落在中央 issuer 时它照常执行，行为与 `logout` 一致。登出链路细节见 [system-design.md](system-design.md) §5.5。
 
 ### 4.3 Connector（外部身份源，运行时）
 
@@ -352,13 +356,14 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/v1/platform/domains` | 创建域名（`{tenantId, domain, domainRole, domainUsage, targetDomain?, verificationMethod?}`，`tenantId`/`domain`/`domainRole`/`domainUsage` 均必填）：落库恒为 `status=draft`、`verificationMethod` 缺省 `manual`。`domainRole` 只接受 `primary`/`alias`（否则 `101213`）；`domainUsage` ∈ `login`/`email`/`both`（否则 `101212`），`primary` 不得用 `email`（否则 `101212`）；`alias` 必须带 `targetDomain` 且能解析为**同租户 primary** 行（否则 `101211`）。`domain`/`targetDomain` 传**裸 host**：入库只做 trim + 小写，不剥离 scheme/端口/路径。响应 `{id}` |
+| POST | `/v1/platform/domains` | 创建域名（`{tenantId, domain, domainRole, domainUsage, targetDomain?, verificationMethod?}`，`tenantId`/`domain`/`domainRole`/`domainUsage` 均必填）：落库恒为 `status=draft`、`verificationMethod` 缺省 `manual`。`domainRole` ∈ `primary`/`alias`/`discovery`（否则 `101213`；`branded` 为预留角色、无写入路径）；`domainUsage` ∈ `login`/`email`/`both`（否则 `101212`）。**角色×用途约束**：`discovery`（纯邮箱域发现）必须 `usage=email`、禁设 `targetDomain`、不发 binding、不派生 issuer；`usage=email` 只允许 `discovery`；`primary` 必须 `login`/`both`；`alias` 必须带 `targetDomain` 且能解析为**同租户 primary** 行（否则 `101211`）。**C3 归属（建域即占用 host）**：按历史归属账本判定，曾发布给其他租户的 host 报 `101214`、归属冻结（历史不明/冲突）报 `101215`；从未发布允许首次登记。`domain`/`targetDomain` 传**裸 host**：入库只做 trim + 小写，不剥离 scheme/端口/路径。响应 `{id}` |
 | GET | `/v1/platform/domains` | 域名分页（`tenantId`/`domain`/`status`/`domainRole`/`domainUsage` 过滤） |
 | GET | `/v1/platform/domains/{domainID}` | 域名详情（`{id, tenantId, domain, domainRole, domainUsage, targetDomainId, status, verificationMethod, verifiedAt, tlsReadyAt, retiredAt, releasedAt, retireReason, releaseApproval, createdAt, updatedAt}`） |
 | DELETE | `/v1/platform/domains/{domainID}` | 取消/删除（`draft`/`verified`/`tls_ready` → `released`，不发审批单）；有未 `released` 的 alias 引用时拒绝（`101209`）；`active`/`disabled`/`retired` 不走此路径（alias 先 `disable`、primary 走 offboard，退役后的释放走 `release`） |
 | POST | `/v1/platform/domains/{domainID}/verify` | 域控证明 `draft → verified`（`{method?, token?}`） |
 | POST | `/v1/platform/domains/{domainID}/tls-ready` | 证书就绪 `verified → tls_ready`（`{certRef?}`） |
 | POST | `/v1/platform/domains/{domainID}/activate` | 激活（见下表三路分派） |
+| POST | `/v1/platform/domains/{domainID}/switch-primary` | **原子切换租户主域**（v3 §5.9 S11 / 闸门③，入参仅 path `domainID`、无 body）：把目标 `tls_ready` primary 切成当前主域，**同事务**降旧 primary（`active→disabled`，退出签发、进入旧 issuer 只读验签窗口）→ 升新（`tls_ready→active`）→ 重指向全部登录 alias → 切 `tenant.issuer` → 旧 Host binding 置 `disable`、新 Host binding 置 `enable`（若存在）→ 写新域 C3 归属 → `domain_epoch + 1`。前置：目标为 primary 且 `tls_ready`、有 5 分钟内当前代次的就绪回执、新 host/issuer 的 C3 归属允许本租户（曾发布给他人则拒）。当前无 active primary 报 `101212`、目标未就绪报 `101212`；响应 `{domainId}`。**不提供 demotePrimary**（降主域只发生在切换事务内） |
 | POST | `/v1/platform/domains/{domainID}/disable` | 停用（仅 alias `active → disabled`；**primary 不允许直接 disable**，只能走 offboard） |
 | POST | `/v1/platform/domains/{domainID}/enable` | 恢复（仅 alias `disabled → active`，target 必须 active） |
 | POST | `/v1/platform/domains/{domainID}/retire` | 退役（`{reason?}`，写 `retired_at`/`retire_reason`） |
@@ -372,7 +377,8 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 | `tls-ready` | `verified → tls_ready` | — |
 | `activate`（primary） | `tls_ready → active` | 租户为 `provisioning`/`active`；无其它 active primary；`usage` 为 `login`/`both`；成功后同事务置租户 `active` + 写派生 issuer + `domain_epoch + 1`，并创建 D 控制台 client、回填 tenant binding |
 | `activate`（alias，`login`/`both`） | `tls_ready → active` | target 必须是同租户 active primary；`domain_epoch + 1` |
-| `activate`（alias，`email`） | `verified → active`（**跳过 `tls_ready`**） | target 必须是同租户 active primary；`domain_epoch + 1` |
+| `activate`（discovery，纯邮箱域） | `verified → active`（**跳过 `tls_ready`**） | `domain_role=discovery` 且 `usage=email`；只登记用于邮箱域发现，不接 HTTP、不派生 issuer、不发 binding |
+| `switch-primary` | 目标 primary `tls_ready → active`，且原 active primary `active → disabled`（同一事务降旧升新） | 目标为 primary 且 `tls_ready`；有 5 分钟内当前代次就绪回执；新 host/issuer 的 C3 归属允许本租户；当前须已有一个 active primary（否则 `101212`） |
 | `disable` | alias `active → disabled` | primary 一律拒绝 |
 | `enable` | alias `disabled → active` | target 必须 active |
 | `retire` | primary `disabled → retired`；alias `active`/`disabled` → `retired` | primary 退役要求租户已 `suspended`；primary 退役级联其 alias → `disabled` |
@@ -382,7 +388,7 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 >
 > 域名的 `domain` / `domain_role` / `domain_usage` 创建后不可改（改名 = 退役 + 新登记），**没有通用 PUT**：状态只走动作端点。状态机 7 态：`draft`/`verified`/`tls_ready`/`active`/`disabled`/`retired`/`released`。
 >
-> **错误码**（`pkg/code` 的 `1012xx` 段）：`101200` 创建失败 / `101201` 删除失败 / `101202` 列表失败 / `101203` 域名不存在 / `101204` 域名已存在 / `101205` 更新失败 / `101206` 详情失败 / `101207` 域名格式非法（host 为空或超过 256 字符）/ `101208` 租户不存在或已挂起 / `101209` 域名保留或不可用 / `101210` 验证失败 / `101211` issuer 或 tier 不匹配（alias 缺 target 或 target 不是同租户 primary）/ `101212` 状态或用途非法 / `101213` 域名角色非法。
+> **错误码**（`pkg/code` 的 `1012xx` 段）：`101200` 创建失败 / `101201` 删除失败 / `101202` 列表失败 / `101203` 域名不存在 / `101204` 域名已存在 / `101205` 更新失败 / `101206` 详情失败 / `101207` 域名格式非法（host 为空或超过 256 字符）/ `101208` 租户不存在或已挂起 / `101209` 域名保留或不可用 / `101210` 验证失败 / `101211` issuer 或 tier 不匹配（alias 缺 target 或 target 不是同租户 primary）/ `101212` 状态或用途非法 / `101213` 域名角色非法 / `101214` host/issuer 曾被其他租户发布（拒绝跨租户复用）/ `101215` host/issuer 归属冻结（历史不明/冲突）。
 
 ### 5.8 身份连接器（平台级全局对象）
 
@@ -684,7 +690,7 @@ roles, err := client.Roles(ctx)                          // client.RolesTruncate
 
 **clientId 解析顺序**：取请求来源 origin（`Origin` 优先、其次 `Referer`，解析出 `scheme://host`）→ 命中 `oidc.consoles.tenantAdminWeb.redirectURIs` 的 origin 返回 `tenant_admin_web` → 再命中 `oidc.consoles.platformAdminWeb.redirectURIs` 返回 `platform_admin_web` → 都不命中（含无配置、无 Origin/Referer、非法 URL）回退 `platform_admin_web`。只比 `scheme://host`、忽略 path，因此同一 host 上两个控制台时优先租户控制台。
 
-**按 Host 的差异**：`oidc.enableHostBinding=true` 且本请求 Host 命中启用中的 console binding 时，`issuer` 与 `clientId` **以 binding 为准**（覆盖上面的静态/派生结果）——于是平台 Host 与 D 租户 Host 各自拿到自己的 issuer 与 `client_id`（D 为 `tenant_console`）。开关关闭或未命中 binding 时按上述静态与派生顺序取值，见 §2.3。
+**按 Host 的差异**：Host 解析常开，本请求 Host 命中启用中的 console binding 时，`issuer` 与 `clientId` **以 binding 为准**（覆盖上面的静态/派生结果）——于是平台 Host 与 D 租户 Host 各自拿到自己的 issuer 与 `client_id`（D 为 `tenant_console`）。未命中 binding 或独立进程时按上述静态与派生顺序取值，见 §2.3。
 
 > `/config.json` 的响应是**裸 JSON**（不是 `{code,requestID,msg,data}` 信封），前端按字段直接消费；它是公开端点，不需要鉴权，也不受控制台应用准入门禁影响。
 >

@@ -332,7 +332,7 @@ flowchart LR
 **一个 OP 服务多个 issuer 的四个层面**：
 
 1. **请求级 issuer**：入口中间件按请求 Host 解析 `iam_console_binding`（已启用的绑定）/ `iam_domain`（域名状态），把本次请求的 issuer 写入请求上下文（`pkg/oidcctx`）。OP 的 `IssuerFromRequest` 优先读该值，未命中则回退启动期静态 issuer。因此 authorize / token / userinfo / end_session / keys / discovery 在同一个进程里按请求 Host 给出各自的 issuer 与端点地址。
-   是否启用 Host 解析由 `oidc.enableHostBinding` 决定（**默认 `false`**）：关闭时不做任何 Host 解析，全系统恒为配置的静态 issuer；开启后未知 Host 一律 404、不回退中央。
+   Host 解析**v3 起常开（`oidc.enableHostBinding` 开关已删除）**：gateway 组合根恒挂载解析中间件，未知 Host 一律 404、不回退中央；独立进程（auth/platformadmin/tenantadmin）不做 Host 解析、恒用配置的静态 issuer。
 2. **client 按 `(issuer, code)` 定位**：`application_client` 的 `issuer` 列 + 唯一键 `(issuer, code)`。同一 `code` 可在不同 issuer 下各有一行（各自的 `redirect_uris` 白名单、PKCE 策略、aud）。协议栈内的客户端查询一律带 issuer，跨 issuer 拿同一 `client_id` 串用不成立。
 3. **授权码按 issuer 命名空间隔离**：授权码与「已消费」标记的存储键带 issuer——`iam:oidc:auth_code:{issuer}:{code}`、`iam:oidc:auth_code:spent:{issuer}:{code}`。A issuer 签发的 code，在 B issuer 的换令牌请求里既定位不到、也无法重复消费。授权请求本身（`iam:oidc:auth_req:{id}`）仍是全局键，靠创建时记录的状态与 code 命名空间串联。
 4. **会话与令牌记录 issuer**：SSO 会话记录所属 issuer，校验时与请求 issuer 比对（不同 issuer 的会话不可复用）；`refresh_token` 与 `session` 审计表带 `issuer` 列，按 `(issuer, token)` / `(issuer, session_id)` 定位与撤销。
