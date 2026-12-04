@@ -240,6 +240,7 @@ func (m *identityMapper) Resolve(ctx context.Context, input identityResolveInput
 		user := &model.UserEntity{
 			TenantID:  input.Connector.DefaultTenantID,
 			PersonID:  person.ID,
+			UserType:  model.UserTypeMember, // 外部自动开户一律为真实租户成员（空 user_type 会让 IsMachine/成员列表等判定落空）
 			Name:      person.Name,
 			JoinedAt:  &now,
 			CreatedBy: "",

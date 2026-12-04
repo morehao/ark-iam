@@ -205,6 +205,9 @@ func (svc *externalExchangeSvc) issueAccessToken(ctx context.Context, personID, 
 		Scopes:       exchangeCfg.Scopes,
 		Audience:     exchangeCfg.Audiences,
 		ResponseType: "", // 留空 → 走纯 access-token 分支（不进 refresh 分支）
+		// 系统级静默签发：豁免应用准入门禁（exchange 的 client 不对应成员登录的业务应用，
+		// 不开内网 idp 桥接的 application 准入；否则开 enforceAppAccess 后全量签发失败）。
+		SystemIssued: true,
 	}
 
 	accessToken, _, validity, err := op.CreateAccessToken(ctx, authReq, op.AccessTokenTypeJWT, svc.provider.Provider, client, "")

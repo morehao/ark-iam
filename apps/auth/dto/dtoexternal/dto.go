@@ -22,7 +22,8 @@ type ExternalExchangeReq struct {
 	Issuer string `json:"issuer" binding:"required"`
 	// ExternalSubject 外部主体（微信 openid），落 user_identity.external_subject。
 	ExternalSubject string `json:"externalSubject" binding:"required"`
-	// TenantID 目标租户（可选）：缺省取 connector.default_tenant_id；显式传入必须与之一致（首版单租户）。
+	// TenantID 目标租户（可选，仅作**显式确认**）：缺省取 connector.default_tenant_id；
+	// 显式传入时必须与该 connector 的默认租户**完全相等**，否则拒绝（首版单租户，不支持跨租户兑换）。
 	TenantID string `json:"tenantId"`
 	// Profile 可选建档资料。
 	Profile *ExternalProfile `json:"profile"`

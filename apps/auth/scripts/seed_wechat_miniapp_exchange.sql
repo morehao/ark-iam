@@ -23,6 +23,9 @@ ON CONFLICT (id) DO NOTHING;
 
 -- 2) exchange 签发用的 OIDC 客户端（application_client）：仅用于取 AccessTokenTTL 与 client_id，
 --    issuer 必须等于本 OP issuer（GetClientByClientID 按 (issuer, code) 定位）。
+--    注意：app_id 刻意留空 —— 该 client 是系统签发用的「非业务应用」客户端，exchange 签发时
+--    以 SystemIssued 标记豁免应用准入门禁（见 oidcop.appAccessTokenGate），因此即便开启
+--    oidc.enforceAppAccess 也不影响本入口（不会因「client 未绑定应用」拒绝签发）。
 INSERT INTO iam_application_client (id, tenant_id, app_id, code, issuer, name, redirect_uris, post_logout_redirect_uris,
     back_channel_logout_uri, grant_types, response_types, token_endpoint_auth_method, allowed_origins, default_scopes,
     require_pkce, require_auth_time, access_token_ttl, status, source, created_by, updated_by, deleted_by)

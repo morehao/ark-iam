@@ -6,6 +6,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/morehao/ark-iam/apps/auth/core/oidcop"
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/model"
 	"github.com/morehao/ark-iam/pkg/oidckit"
@@ -105,6 +106,34 @@ func TestExchangeConnectorNotFound(t *testing.T) {
 	}
 }
 
+// TestExchangeSucceedsUnderAppAccessGate 回归 P1：exchange 客户端 app_id 为空、且开启
+// enforceAppAccess 时，Exchange 仍应成功签发（SystemIssued 豁免应用准入门禁）。
+func TestExchangeSucceedsUnderAppAccessGate(t *testing.T) {
+	svc, _, provider, tenantID := setupExchangeFixtureWithAppGate(t)
+	ctx := context.Background()
+
+	resp, err := svc.Exchange(ctx, newExchangeReq("wechat_miniapp", "openid-gate-ok"))
+	if err != nil {
+		t.Fatalf("Exchange under app-access gate failed: %v", err)
+	}
+	if resp.AccessToken == "" || resp.PersonID == "" {
+		t.Fatal("expected non-empty accessToken/personId under gate")
+	}
+	// 签发出来的 token 仍应可验签且三元组非空（豁免门禁不影响 claim 生成）。
+	ks := oidckit.NewKeysFromSet(provider.Storage.PublishedKeys())
+	verifier := rp.NewVerifier(ks, rp.WithIssuer(provider.issuer), rp.WithAudiences(exchangeAudience))
+	ident, err := verifier.Verify(ctx, resp.AccessToken)
+	if err != nil {
+		t.Fatalf("Verify failed: %v", err)
+	}
+	if ident.PersonID == "" || ident.UserID == "" || ident.TenantID == "" {
+		t.Fatalf("expected non-empty person/user/tenant claims, got %+v", ident)
+	}
+	if ident.TenantID != tenantID {
+		t.Fatalf("tenant mismatch: got %s want %s", ident.TenantID, tenantID)
+	}
+}
+
 // --- helpers ---
 
 // setupExchangeFixture 起一个内存 SQLite + 真实 OP provider，播种租户/machine 用户/
@@ -120,6 +149,31 @@ func setupExchangeFixture(t *testing.T) (*externalExchangeSvc, *gorm.DB, *OIDCPr
 	tenantID := "tenant-om"
 	seedTenant(t, gdb, tenantID)
 	seedExchangeClient(t, gdb, exchangeClientID)
+	seedMachineUser(t, gdb, tenantID, machineOwnerUserID)
+	seedWechatConnector(t, gdb, tenantID)
+
+	svc := &externalExchangeSvc{
+		db:       func(ctx context.Context) *gorm.DB { return gdb.WithContext(ctx) },
+		provider: provider,
+	}
+	svc.identity = newExchangeIdentitySvc(gdb)
+	return svc, gdb, provider, tenantID
+}
+
+// setupExchangeFixtureWithAppGate 与 setupExchangeFixture 相同，但开启应用准入门禁
+// （enforceAppAccess=true）。用于回归「exchange 客户端 app_id 为空时仍能签发」：
+// exchange 是系统级静默签发，以 SystemIssued 豁免门禁，不因「client 未绑定应用」失败。
+func setupExchangeFixtureWithAppGate(t *testing.T) (*externalExchangeSvc, *gorm.DB, *OIDCProvider, string) {
+	t.Helper()
+
+	gdb := openExchangeTestDB(t)
+	setExchangeTestConf(t)
+	provider := setupExchangeProvider(t, gdb, oidcop.WithAppAccessEnforcement(true))
+	bindExchangeDB(t, gdb)
+
+	tenantID := "tenant-om"
+	seedTenant(t, gdb, tenantID)
+	seedExchangeClient(t, gdb, exchangeClientID) // app_id 为空
 	seedMachineUser(t, gdb, tenantID, machineOwnerUserID)
 	seedWechatConnector(t, gdb, tenantID)
 

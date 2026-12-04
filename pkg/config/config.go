@@ -333,7 +333,8 @@ type OIDC struct {
 	CORSAllowOrigins []string `yaml:"corsAllowOrigins"`
 }
 
-// EffectiveSigningKeys 返回生效的签名密钥列表：// 配置了 keys 时用它；否则把单 key 三元组归一为"只有一项且 active"的列表。
+// EffectiveSigningKeys 返回生效的签名密钥列表：
+// 配置了 keys 时用它；否则把单 key 三元组归一为"只有一项且 active"的列表。
 func (o OIDC) EffectiveSigningKeys() []SigningKeyConfig {
 	if len(o.Keys) > 0 {
 		out := make([]SigningKeyConfig, len(o.Keys))

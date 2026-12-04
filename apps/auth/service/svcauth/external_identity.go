@@ -8,6 +8,7 @@ import (
 	"github.com/morehao/ark-iam/pkg/code"
 	"github.com/morehao/ark-iam/pkg/model"
 	"github.com/morehao/golib/dbaccess/gormdao"
+	"gorm.io/gorm"
 )
 
 // ExternalIdentityResolveInput 是「外部主体 → 统一 Person」的编排入参。
@@ -52,14 +53,22 @@ type externalIdentitySvc struct {
 
 var _ ExternalIdentitySvc = (*externalIdentitySvc)(nil)
 
-// NewExternalIdentitySvc 构造外部身份编排服务（依赖全走 svcdb.DB 默认实现）。
+// NewExternalIdentitySvc 构造外部身份编排服务。
+//
+// 注入的 db 必须透传给 identityMapper 的 DBProvider（WithIdentityMapperDBProvider），
+// 否则 newIdentityMapper(nil,nil) 会退回到全局 svcdb.DB —— 那是一条隐式的进程级单例
+// 依赖：任何未先 svcdb.Set 的装配路径都会拿到 nil/串库。构造器注入的 db 才是唯一事实源。
 func NewExternalIdentitySvc(db gormdao.DBGetter) ExternalIdentitySvc {
 	return &externalIdentitySvc{db: db}
 }
 
 func (svc *externalIdentitySvc) getMapper() *identityMapper {
 	if svc.mapper == nil {
-		svc.mapper = newIdentityMapper(nil, nil)
+		svc.mapper = newIdentityMapper(nil, nil,
+			WithIdentityMapperDBProvider(func(ctx context.Context) *gorm.DB {
+				return svc.db(ctx)
+			}),
+		)
 	}
 	return svc.mapper
 }

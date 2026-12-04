@@ -47,7 +47,8 @@ func setExchangeTestConf(t *testing.T) {
 
 // setupExchangeProvider 手工装配一个真实 op.Provider（不依赖 Redis 协议态存储）：
 // 用内存 stub 作为 ProtocolStateStore，签名密钥用固定 RSA key，其余走 PersistentStore 默认实现。
-func setupExchangeProvider(t *testing.T, gdb *gorm.DB) *OIDCProvider {
+// extraOpts 追加 PersistentStore 选项（如 WithAppAccessEnforcement(true)）。
+func setupExchangeProvider(t *testing.T, gdb *gorm.DB, extraOpts ...oidcop.PersistentStoreOption) *OIDCProvider {
 	t.Helper()
 	dbGetter := func(ctx context.Context) *gorm.DB { return gdb.WithContext(ctx) }
 
@@ -57,10 +58,12 @@ func setupExchangeProvider(t *testing.T, gdb *gorm.DB) *OIDCProvider {
 	}
 	kid := DeriveKeyID(&privKey.PublicKey)
 
-	persistentStore := oidcop.NewPersistentStore(
+	storeOpts := []oidcop.PersistentStoreOption{
 		oidcop.WithDB(dbGetter),
 		oidcop.WithIssuer(exchangeTestIssuer),
-	)
+	}
+	storeOpts = append(storeOpts, extraOpts...)
+	persistentStore := oidcop.NewPersistentStore(storeOpts...)
 	storage := oidcop.NewOIDCStorage(&stubProtocolStateStore{}, persistentStore, privKey, kid)
 
 	encKey, encKeyID, err := loadEncryptionKey()
