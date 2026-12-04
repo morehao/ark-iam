@@ -106,6 +106,20 @@ type LoginGuardConfig struct {
 //   - BackChannelLogoutURI 之外的全部公钥都会经 /oidc/keys 发布，SDK 侧按 kid 取键，
 //     因此"追加 → 切 active → 等 ≥2×TTL → 摘除"可实现例行零中断轮换；
 //   - 紧急轮换（疑似泄露）= 追加新 key + 切 active + **立即删除旧 key 条目**。
+type ExternalExchangeConfig struct {
+	// ClientID 是签发 exchange token 时写入 AuthRequest.ClientID 的应用客户端编码
+	// （= OIDC client_id），同时用于取该 client 的 AccessTokenTTL 与 aud 明细。
+	// 可留空：留空时 Audience 仍按 Audiences 签发，client 侧仅用于缩短有效期。
+	ClientID string `yaml:"clientID"`
+	// Audiences 是签发 exchange token 时写入 AuthRequest.Audience 的值，必须与 RP（om）
+	// 的 NewVerifier(WithAudiences(...)) 配置一致，否则 RP 以 ErrBadAudience 拒。
+	// 留空表示不设 aud（RP 也未配 aud 时成立）。
+	Audiences []string `yaml:"audiences"`
+	// Scopes 是签发 exchange token 时写入 AuthRequest.Scopes 的 scope 集合（可选，
+	// 仅影响 userinfo 等按 scope 派生的下行，不影响 person_id/user_id/tenant_id 私有 claim）。
+	Scopes []string `yaml:"scopes"`
+}
+
 type SigningKeyConfig struct {
 	// Kid 是密钥标识（JWKS 的 kid）。留空时按公钥派生（RFC 7638 风格 thumbprint），
 	// 避免"换 key 忘改 kid"导致验签方拿到错误公钥。
@@ -306,6 +320,10 @@ type OIDC struct {
 	// 留空表示不校验 aud（如 auth 的 /v1/auth/*：它服务的是多个内置控制台客户端）。
 	// 注意是 per-app 的：gateway 聚合某应用时，gateway 配置也须为该应用声明同样的白名单。
 	Audiences []string `yaml:"audiences"`
+	// ExternalExchange 是外部主体换取入口(POST /v1/auth/external/exchange)签发 token 的签名参数：
+	// 调用方(RP，如 om)用 sdk/rp.NewVerifier 验签时以其自身配置的 issuer/audience 为准，
+	// 因此本端签发必须与之一致——audience 由 RP 提供、在本端此处配置，禁止硬编码。
+	ExternalExchange ExternalExchangeConfig `yaml:"externalExchange"`
 	// CORSAllowOrigins 是 /oidc/* 协议端点允许的跨域来源白名单（完整 origin，如
 	// "https://login.example.com"）。/oidc/* 需读写 SSO 会话 cookie（iam_sso_session），
 	// golib v1.36.2 起 CORS 默认不再下发 Access-Control-Allow-Credentials，故这里显式

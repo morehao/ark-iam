@@ -150,7 +150,9 @@ type connectorUserRepoAdapter struct {
 
 func (r *connectorPersonRepoAdapter) GetByID(ctx context.Context, id string) (*model.PersonEntity, error) {
 	var entity model.PersonEntity
-	err := r.mapper.repoDB(ctx).First(&entity, id).Error
+	// 显式 Where 主键等值：person.id 是 UUID v7 字符串，First(&entity, id) 会把字符串当
+	// 内联 SQL 条件解析（"unrecognized token"），必须用参数化等值查询。
+	err := r.mapper.repoDB(ctx).Where("id = ?", id).First(&entity).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
@@ -238,6 +240,7 @@ func (m *identityMapper) Resolve(ctx context.Context, input identityResolveInput
 		user := &model.UserEntity{
 			TenantID:  input.Connector.DefaultTenantID,
 			PersonID:  person.ID,
+			UserType:  model.UserTypeMember, // 外部自动开户一律为真实租户成员（空 user_type 会让 IsMachine/成员列表等判定落空）
 			Name:      person.Name,
 			JoinedAt:  &now,
 			CreatedBy: "",

@@ -133,6 +133,15 @@ oidc:
   # 跨站 SSO 场景 cookieSameSite: none（且必须配合 cookieSecure: true）。
   cookieSecure: false
   cookieSameSite: lax
+  # 外部主体换取入口（POST /v1/auth/external/exchange）签发 token 的参数：
+  # 调用方（如 om）用 sdk/rp.NewVerifier 验签，aud 必须是它配置的 iam.audience；
+  # clientID 必须是本 OP 下的一个已启用 OIDC 客户端（= application_client.code，
+  # 且其 issuer 等于本 OP issuer），用于取 AccessTokenTTL。部署时按实际值填写。
+  externalExchange:
+    clientID: ""
+    audiences: []
+    scopes: []
+
 
 # 临时凭据投递（邮件/短信）通道。出厂默认关闭：false = 保持现状（响应回显明文、零外部调用）。
 # 运维验证通道可用后应置 enabled=true 并把 requireDelivery 按安全口径设为 true（目标默认），

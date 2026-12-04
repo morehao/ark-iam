@@ -61,6 +61,12 @@ type AuthRequest struct {
 	// prompt=login 强制重新认证；authTime+max_age 超期后禁止静默完成。
 	Prompt []string `json:"prompt,omitempty"`
 	MaxAge *uint    `json:"max_age,omitempty"`
+	// SystemIssued 标记本授权请求是**系统级静默签发**（如 external/exchange 外部身份联邦），
+	// 而非终端用户登录某个业务应用的授权码流。置真时豁免应用准入门禁（appAccessTokenGate）：
+	// 该 token 服务的是外部 IdP 与服务端之间的身份桥接，不对应成员对某个 application 的准入
+	// （不变式 I4 的语义是「成员是否被准入其登录的业务应用」，系统签发无此语义）。
+	// 仅内存构造时设置，不持久化、不下发。
+	SystemIssued bool `json:"-"`
 }
 
 func (a *AuthRequest) GetID() string                         { return a.ID }
@@ -208,7 +214,7 @@ func (s *OIDCStorage) GetPrivateClaimsFromRequest(ctx context.Context, request o
 	if authReq, ok := request.(*AuthRequest); ok {
 		if claims, err := s.personPrivateClaims(ctx, personClaimsRequest{
 			tenantID: authReq.GetTenantID(), subject: authReq.GetSubject(), sessionID: authReq.SessionID,
-			clientID: authReq.GetClientID(),
+			clientID: authReq.GetClientID(), skipAppAccess: authReq.SystemIssued,
 		}, oidc.ErrAccessDenied()); claims != nil || err != nil {
 			return claims, err
 		}
@@ -234,6 +240,8 @@ type personClaimsRequest struct {
 	subject   string
 	sessionID string
 	clientID  string
+	// skipAppAccess 为系统级静默签发（external/exchange）时置真，豁免应用准入门禁。
+	skipAppAccess bool
 }
 
 // personPrivateClaims 依据 (租户, 自然人, 客户端) 定位 `"user"` 行并产出人令牌私有声明。
@@ -272,7 +280,7 @@ func (s *OIDCStorage) personPrivateClaims(ctx context.Context, req personClaimsR
 	}
 	// 应用准入门禁（兜底）：租户正常但成员未被准入该客户端所属应用时拒绝签发。
 	// 放在租户门禁之后：租户级问题优先报租户错误，便于区分"租户挂了"与"没权限"。
-	if aErr := s.appAccessTokenGate(ctx, tenantID, users[0].ID, req.clientID, denyErr); aErr != nil {
+	if aErr := s.appAccessTokenGate(ctx, tenantID, users[0].ID, req.clientID, req.skipAppAccess, denyErr); aErr != nil {
 		return nil, aErr
 	}
 	claims := objauth.TokenClaims{
@@ -320,13 +328,19 @@ func (s *OIDCStorage) AppAccessEnforced() bool {
 // 判定式唯一实现在 pkg/core/application（订阅启用 ∧ 应用启用 ∧ 准入启用），本处只负责
 // 解析客户端所属应用并 fail-closed 地拒绝：
 //   - 开关关闭 → 直接放行，行为等价于门禁上线前（AC-13）；
+//   - 系统级静默签发（skipAppAccess，external/exchange）→ 放行：该 token 不对应成员登录
+//     某个业务应用，无「应用准入」语义（I4）；
 //   - client_id 为空 / 客户端不存在 / 客户端未绑定应用 → 拒绝（应用作用域不明即不许签发，
 //     与 appendRoleGroupClaims 的 fail-closed 同口径）；
 //   - 判定查询出错 → 如实上抛（系统错误不伪装成"无权限"）。
 //
 // denyErr 由调用方按授权类型给定（授权码流 access_denied、刷新流 invalid_grant）。
-func (s *OIDCStorage) appAccessTokenGate(ctx context.Context, tenantID, userID, clientID string, denyErr *oidc.Error) error {
+func (s *OIDCStorage) appAccessTokenGate(ctx context.Context, tenantID, userID, clientID string, skipAppAccess bool, denyErr *oidc.Error) error {
 	if !s.persistentStore.enforceAppAccess {
+		return nil
+	}
+	if skipAppAccess {
+		glog.Warnf(ctx, "[oidcop.appAccessTokenGate] skip app access gate for system-issued token, clientID:%s, tenantID:%s", clientID, tenantID)
 		return nil
 	}
 	appID, err := s.persistentStore.resolveClientAppID(ctx, clientID)
