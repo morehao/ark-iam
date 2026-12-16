@@ -90,4 +90,8 @@ export interface OIDCLoginConfigReq {
 export interface OIDCLoginConfigResp {
   /** 计算结果（应用策略），后端 dtooidc 为 bool，非字典列 */
   allowPersonCreateTenant: boolean
+  /** 应用品牌素材（供接入方自定义登录页渲染；旧后端可能不下发） */
+  appName?: string
+  appLogoURL?: string
+  appHomepageURL?: string
 }

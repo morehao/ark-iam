@@ -10,9 +10,9 @@ import (
 	"github.com/morehao/ark-iam/apps/auth/core/oidcop"
 	"github.com/morehao/ark-iam/apps/auth/dto/dtooidc"
 	"github.com/morehao/ark-iam/apps/auth/service/svcauth"
-	"github.com/morehao/ark-iam/pkg/core/persondomain"
 	"github.com/morehao/ark-iam/pkg/audit"
 	"github.com/morehao/ark-iam/pkg/code"
+	"github.com/morehao/ark-iam/pkg/core/persondomain"
 	"github.com/morehao/ark-iam/pkg/model"
 	"github.com/morehao/ark-iam/pkg/object/objauth"
 	"github.com/morehao/ark-iam/pkg/object/objidentity"
@@ -28,6 +28,9 @@ type OIDCAuthSvc interface {
 	CreateTenant(ctx context.Context, req *dtooidc.CreateTenantReq) (*dtooidc.CreateTenantResp, error)
 	ChangePassword(ctx context.Context, req *dtooidc.OIDCChangePasswordReq) error
 	LoginConfig(ctx context.Context, authRequestID string) (*dtooidc.OIDCLoginConfigResp, error)
+	// ResolveLoginPageURL 返回 authRequest 对应的自定义登录页跳转地址（已带 authRequestID）；
+	// 无自定义配置 / 任一校验不通过返回 ""，调用方回落 loginPageURL(ctx)（统一登录页）。
+	ResolveLoginPageURL(ctx context.Context, authRequestID string) string
 }
 
 // errSilentLoginNotAllowed 标记静默登录被拒（prompt=login / max_age 超期），

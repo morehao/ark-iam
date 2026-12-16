@@ -597,7 +597,7 @@ cd pkg && go test ./appassembly/ -run 'TestResolveConsoleClientID' -v
 
 | 现象 | 排查 |
 |---|---|
-| 开启后**所有** Host 都 404（含 `/install/*`、健康检查） | ① 库还没初始化（没有任何 binding）；② 开关刚打开但 binding 的 `status` 是 draft/disable；③ `iam_console_binding.host` 与请求 Host 归一化结果不一致（大小写、末尾点、**端口**）：运行时按小写、去端口、去末尾点比对，而平台 binding 的 host 取自 `url(oidc.issuer).Host`（**带端口**）——issuer 带端口时需把 issuer 改成无端口，或把该行 host 手改成归一化域名 |
+| 开启后**所有** Host 都 404（含 `/install/*`、健康检查） | ① 库还没初始化（没有任何 binding）；② 开关刚打开但 binding 的 `status` 是 draft/disable；③ `iam_console_binding.host` 与请求 Host 归一化结果不一致（大小写、末尾点）：binding 查找先按**保留端口**的 hostWithPort 精确匹配、再回退去端口归一化 host（dev 的 localhost:8100/4001/4002 各自命中；已修，无需再手改 binding host） |
 | D Host 的 `/config.json` 仍返回平台 issuer | 开关未开（改完必须重启）或该 Host 没命中 enable 的 binding（bind 行不存在 / host 拼写 / 含端口） |
 | D Host 访问 `/v1/platform/*`、`/v1/rp/*`、`/install/*` 404 | **预期行为**：这些前缀只允许平台/中央 Host。平台管理走平台 Host，目录 M2M 调用也只在平台 Host 上可用 |
 | alias 域名 302 后打不开 | 302 目标固定 `https://<target.domain>`：确认 target 是同租户 active primary、该域名的证书已就绪（否则浏览器报证书错误），且请求原 path 在目标 Host 上存在 |

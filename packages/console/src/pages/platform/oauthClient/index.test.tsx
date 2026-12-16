@@ -53,6 +53,7 @@ const detail: OAuthClientDetailType = {
   redirectURIs: ['http://localhost:4001/auth/callback'],
   postLogoutRedirectURIs: ['http://localhost:4001/login'],
   backChannelLogoutURI: 'http://localhost:8100/oidc/bc-logout/platform',
+  loginPageURL: '',
   responseTypes: ['code'],
   allowedOrigins: [],
   requirePKCE: 'enable',
@@ -303,6 +304,99 @@ describe('客户端协议参数（回调地址 / 授权类型 / Scopes / PKCE）
     expect(within(modal).getByTitle('openid')).toBeInTheDocument()
     expect(within(modal).getByTitle('profile')).toBeInTheDocument()
     expect(within(modal).getByTitle('email')).toBeInTheDocument()
+  })
+})
+
+/**
+ * 自定义登录页（设计稿 D6）：空串 = 使用统一登录页；非空必须与已登记的 HTTPS 回调地址同源。
+ * 编辑接口是全量覆盖，initialValues / payload 必须同时带上 loginPageURL，否则保存会把已配置的地址清空。
+ */
+describe('自定义登录页地址（loginPageURL）', () => {
+  const customClient: OAuthClientItem = {
+    ...clients[0],
+    applicationClientID: 'c-custom',
+    code: 'my_client',
+    name: '自建客户端',
+    source: 'third_party',
+  }
+  const customDetail: OAuthClientDetailType = {
+    ...detail,
+    ...customClient,
+    redirectURIs: ['https://app.example.com/auth/callback'],
+    loginPageURL: 'https://app.example.com/login',
+  }
+  const loginPageHelp = '留空 = 使用统一登录页；必须与该客户端已登记的 HTTPS 回调地址同源'
+
+  beforeEach(() => {
+    mockGetOAuthClientPageList.mockResolvedValue({ list: [customClient], total: 1 })
+    mockGetOAuthClientDetail.mockResolvedValue(customDetail)
+  })
+
+  it('编辑态回填详情值，提交时原样带回', async () => {
+    renderApp(OAUTH_CLIENT_LIST_PATH)
+
+    fireEvent.click(await screen.findByText('编辑'))
+    const loginPageInput = await screen.findByPlaceholderText('https://app.example.com/login')
+    await waitFor(() => expect(loginPageInput).toHaveValue('https://app.example.com/login'))
+    expect(screen.getByText('自定义登录页地址')).toBeInTheDocument()
+    expect(screen.getByText(loginPageHelp)).toBeInTheDocument()
+
+    const modal = document.querySelector('.ant-modal') as HTMLElement
+    fireEvent.click(modal.querySelector('.ant-modal-footer .ant-btn-primary') as HTMLElement)
+
+    await waitFor(() => expect(mockUpdateOAuthClient).toHaveBeenCalledTimes(1))
+    const payload = mockUpdateOAuthClient.mock.calls[0][0] as Record<string, unknown>
+    expect(payload.loginPageURL).toBe('https://app.example.com/login')
+  })
+
+  it('清空后提交空串（回落统一登录页）', async () => {
+    renderApp(OAUTH_CLIENT_LIST_PATH)
+
+    fireEvent.click(await screen.findByText('编辑'))
+    const loginPageInput = await screen.findByPlaceholderText('https://app.example.com/login')
+    await waitFor(() => expect(loginPageInput).toHaveValue('https://app.example.com/login'))
+    fireEvent.change(loginPageInput, { target: { value: '' } })
+
+    const modal = document.querySelector('.ant-modal') as HTMLElement
+    fireEvent.click(modal.querySelector('.ant-modal-footer .ant-btn-primary') as HTMLElement)
+
+    await waitFor(() => expect(mockUpdateOAuthClient).toHaveBeenCalledTimes(1))
+    const payload = mockUpdateOAuthClient.mock.calls[0][0] as Record<string, unknown>
+    expect(payload.loginPageURL).toBe('')
+  })
+
+  it('非法 URL 被表单拦下，不发更新请求', async () => {
+    renderApp(OAUTH_CLIENT_LIST_PATH)
+
+    fireEvent.click(await screen.findByText('编辑'))
+    const loginPageInput = await screen.findByPlaceholderText('https://app.example.com/login')
+    await waitFor(() => expect(loginPageInput).toHaveValue('https://app.example.com/login'))
+    fireEvent.change(loginPageInput, { target: { value: 'not-a-url' } })
+
+    const modal = document.querySelector('.ant-modal') as HTMLElement
+    fireEvent.click(modal.querySelector('.ant-modal-footer .ant-btn-primary') as HTMLElement)
+
+    expect(await screen.findByText('请输入合法的 URL')).toBeInTheDocument()
+    expect(mockUpdateOAuthClient).not.toHaveBeenCalled()
+  })
+
+  it('详情页展示自定义登录页地址', async () => {
+    mockGetOAuthClientDetail.mockResolvedValue(customDetail)
+
+    renderApp(oauthClientDetailPath(customClient.applicationClientID))
+
+    const label = await screen.findByText('自定义登录页地址')
+    const row = label.closest('tr') as HTMLElement
+    expect(within(row).getByText('https://app.example.com/login')).toBeInTheDocument()
+  })
+
+  it('详情页未配置时显示 -', async () => {
+    mockGetOAuthClientDetail.mockResolvedValue({ ...customDetail, loginPageURL: '' })
+    renderApp(oauthClientDetailPath(clients[0].applicationClientID))
+
+    const label = await screen.findByText('自定义登录页地址')
+    const row = label.closest('tr') as HTMLElement
+    expect(within(row).getByText('-')).toBeInTheDocument()
   })
 })
 

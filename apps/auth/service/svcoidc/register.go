@@ -10,6 +10,7 @@ import (
 	"github.com/morehao/ark-iam/apps/auth/core/oidcop"
 	"github.com/morehao/ark-iam/apps/auth/dto/dtooidc"
 	"github.com/morehao/ark-iam/pkg/code"
+	"github.com/morehao/ark-iam/pkg/core/application"
 	"github.com/morehao/ark-iam/pkg/core/person"
 	"github.com/morehao/ark-iam/pkg/core/tenant"
 	"github.com/morehao/ark-iam/pkg/core/user"
@@ -228,7 +229,16 @@ func (svc *oidcAuthSvc) LoginConfig(ctx context.Context, authRequestID string) (
 		return nil, code.GetError(code.OIDCSessionNotFound)
 	}
 	clientID := clientIDFromAuthRequest(authReq)
-	return &dtooidc.OIDCLoginConfigResp{
-		AllowPersonCreateTenant: svc.appAllowsPersonCreateTenant(ctx, clientID),
-	}, nil
+	resp := &dtooidc.OIDCLoginConfigResp{}
+	appEntity, appErr := application.GetByClientIDWithDB(svc.db, ctx, requestIssuer(ctx), clientID)
+	if appErr != nil {
+		// 品牌字段取不到只是少展示，不阻断登录前查询（向后兼容）；allowPersonCreateTenant 同样回落 false。
+		glog.Errorf(ctx, "[oidcAuthSvc.LoginConfig] resolve application by clientID fail, clientID:%s, err:%v", clientID, appErr)
+	} else if appEntity != nil {
+		resp.AppName = appEntity.Name
+		resp.AppLogoURL = appEntity.LogoURL
+		resp.AppHomepageURL = appEntity.HomepageURL
+		resp.AllowPersonCreateTenant = application.AllowsPersonCreateTenant(appEntity)
+	}
+	return resp, nil
 }

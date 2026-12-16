@@ -47,6 +47,20 @@ func normalizeHost(h string) string {
 	return tenantdomain.NormalizeHost(h)
 }
 
+// hostWithPort 归一化「保留端口」的 Host（去空白、去尾点、小写；**不去端口**）。
+//
+// 为什么需要它：dev 部署的 console binding 同一 hostname 上按端口区分多个控制台
+// （localhost:8100 = 平台 issuer、localhost:4001 = 平台控制台、localhost:4002 = 租户控制台，
+// seed 写的就是 url(oidc.issuer).Host / redirect_uri 的 Host，都带端口）；
+// 而 NormalizeHost 会把端口全去掉 → 三条绑定全塌成 "localhost" → 查不到（或只能命中一条）。
+// 所以 resolveHost 的 binding 匹配先按本函数结果精确匹配，未命中再回退到 normalizeHost 的去端口值
+// （生产域名无端口，两者一致；旧写法/手改的去端口行也能命中）。
+func hostWithPort(h string) string {
+	h = strings.TrimSpace(h)
+	h = strings.TrimSuffix(h, ".")
+	return strings.ToLower(h)
+}
+
 // resolveHost 两段式解析 Host（DG-ALIAS-1 / §6）：
 //  1. 查 iam_console_binding（CrossTenant）命中 kind=platform/tenant/central 且 enable；
 //  2. 未命中查 iam_domain：active alias → 302 target；active primary 无 binding → 拒绝；其他 → 404。
@@ -61,7 +75,11 @@ func (a *App) resolveHost(ctx context.Context, host, rawPathAndQuery string) (*r
 	if db == nil {
 		return nil, false, http.StatusInternalServerError
 	}
-	host = normalizeHost(host)
+	hostNorm := normalizeHost(host)
+	host = hostWithPort(host)
+	if host == "" {
+		host = hostNorm
+	}
 	cfg := a.cfg
 
 	// 路由缓存快路径（v3 §5.2 B7）：命中缓存后**直读主库权威 domain_epoch** 比对，
@@ -88,8 +106,12 @@ func (a *App) resolveHost(ctx context.Context, host, rawPathAndQuery string) (*r
 		}
 	}
 
-	// 1) binding 命中（跨租户读）。
+	// 1) binding 命中（跨租户读）：先按「保留端口」的 Host 精确匹配（dev 多端口控制台），
+	//    未命中再回退到去端口的归一化 host（生产域名无端口时两者一致；旧手改行也能命中）。
 	bindings, err := dao.NewConsoleBindingDao(dao.WithDBGetter(a.dbGetter)).GetByHost(ctx, host)
+	if err == nil && len(bindings) == 0 && hostNorm != host {
+		bindings, err = dao.NewConsoleBindingDao(dao.WithDBGetter(a.dbGetter)).GetByHost(ctx, hostNorm)
+	}
 	if err != nil {
 		glog.Errorf(ctx, "[appassembly.resolveHost] binding query fail, host:%s, err:%v", host, err)
 		return nil, true, http.StatusInternalServerError

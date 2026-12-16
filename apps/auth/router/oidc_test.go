@@ -99,7 +99,7 @@ func TestOIDCCORSSendsCredentialsForCookie(t *testing.T) {
 
 	// 用真实的 POST 请求（登录端点）验证：跨源请求会带上 Origin，CORS 中间件应回显
 	// Origin 并下发 Allow-Credentials。注意 gin 仅在路由命中时才执行分组中间件，
-	// 故这里用已注册的 POST 方法（预检 OPTIONS 在本项目部署上由反向代理/同源处理）。
+	// 故这里用已注册的 POST 方法（OPTIONS 预检见 TestOIDCCORSPreflightForLoginEndpoints）。
 	req := httptest.NewRequest(http.MethodPost, "/oidc/login", nil)
 	req.Header.Set("Origin", "https://login.example.com")
 	resp := httptest.NewRecorder()
@@ -139,5 +139,62 @@ func TestOIDCCORSAllowlistRejectsUnknownOrigin(t *testing.T) {
 
 	if got := resp.Header().Get("Access-Control-Allow-Origin"); got != "" {
 		t.Fatalf("expected no Allow-Origin for non-allowlisted origin, got %q", got)
+	}
+}
+
+// TestOIDCCORSPreflightForLoginEndpoints 跨源自定义登录页的 CORS 预检。
+//
+// /oidc 的登录端点是 POST-only：Gin 对 OPTIONS 没有匹配路由 → 落到 NoRoute、
+// group 级的 oidcCORS() 根本不执行 → preflight 没有 Access-Control-Allow-Origin，
+// 浏览器会拦下自定义登录页的 fetch。这里给 6 个登录相关端点补了 OPTIONS 路由后，
+// 预检应回 204 + 回显 Origin（白名单）+ Allow-Credentials。
+func TestOIDCCORSPreflightForLoginEndpoints(t *testing.T) {
+	testsetup.Initialize(testsetup.AppNameAuth)
+	defer testsetup.Done(testsetup.AppNameAuth)
+
+	gin.SetMode(gin.TestMode)
+	config.Conf = &pkgconfig.Config{
+		JWT: pkgconfig.JWT{SignKey: "test-sign-key"},
+		OIDC: pkgconfig.OIDC{
+			Issuer:           "http://localhost:8099/oidc",
+			AllowInsecure:    true,
+			CORSAllowOrigins: []string{"http://localhost:4099"},
+		},
+	}
+
+	engine := gin.New()
+	router.InitOIDC(engine.Group("/"), ctroidc.NewOIDCCtrWithProvider(nil, nil))
+
+	paths := []string{
+		"/oidc/login", "/oidc/login-config", "/oidc/login/selectTenant",
+		"/oidc/login/changePassword", "/oidc/registerPerson", "/oidc/createTenant",
+	}
+	for _, p := range paths {
+		req := httptest.NewRequest(http.MethodOptions, p, nil)
+		req.Header.Set("Origin", "http://localhost:4099")
+		req.Header.Set("Access-Control-Request-Method", "POST")
+		req.Header.Set("Access-Control-Request-Headers", "content-type")
+		resp := httptest.NewRecorder()
+		engine.ServeHTTP(resp, req)
+
+		if resp.Code != http.StatusNoContent {
+			t.Fatalf("OPTIONS %s status = %d, want 204 (preflight must hit CORS middleware)", p, resp.Code)
+		}
+		if got := resp.Header().Get("Access-Control-Allow-Origin"); got != "http://localhost:4099" {
+			t.Fatalf("OPTIONS %s Access-Control-Allow-Origin = %q, want allowlisted origin", p, got)
+		}
+		if got := resp.Header().Get("Access-Control-Allow-Credentials"); got != "true" {
+			t.Fatalf("OPTIONS %s Access-Control-Allow-Credentials = %q, want true", p, got)
+		}
+	}
+
+	// 非白名单 origin 的预检不得拿到 ACAO。
+	req := httptest.NewRequest(http.MethodOptions, "/oidc/login", nil)
+	req.Header.Set("Origin", "https://evil.example.com")
+	req.Header.Set("Access-Control-Request-Method", "POST")
+	resp := httptest.NewRecorder()
+	engine.ServeHTTP(resp, req)
+	if got := resp.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("non-allowlisted preflight got ACAO=%q", got)
 	}
 }

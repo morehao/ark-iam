@@ -28,6 +28,7 @@ type fakeOIDCAuthSvc struct {
 	createTenant           func(ctx context.Context, req *dtooidc.CreateTenantReq) (*dtooidc.CreateTenantResp, error)
 	changePassword         func(ctx context.Context, req *dtooidc.OIDCChangePasswordReq) error
 	loginConfig            func(ctx context.Context, authRequestID string) (*dtooidc.OIDCLoginConfigResp, error)
+	resolveLoginPageURL    func(ctx context.Context, authRequestID string) string
 }
 
 func (f *fakeOIDCAuthSvc) CompleteLogin(ctx context.Context, req *dtooidc.OIDCLoginReq) (*dtooidc.OIDCLoginResp, error) {
@@ -74,6 +75,13 @@ func (f *fakeOIDCAuthSvc) LoginConfig(ctx context.Context, authRequestID string)
 		return f.loginConfig(ctx, authRequestID)
 	}
 	return nil, errors.New("loginConfig not implemented in fake")
+}
+
+func (f *fakeOIDCAuthSvc) ResolveLoginPageURL(ctx context.Context, authRequestID string) string {
+	if f.resolveLoginPageURL != nil {
+		return f.resolveLoginPageURL(ctx, authRequestID)
+	}
+	return ""
 }
 
 func TestLoginReturnsContinueURLOnSuccess(t *testing.T) {
@@ -423,5 +431,156 @@ func TestLoginPageURLFollowsRequestIssuer(t *testing.T) {
 	ctxD.Request = reqD
 	if got := loginPageURL(ctxD); got != "https://tenant-a.example.com/login" {
 		t.Fatalf("D 域 issuer 应派生自身域 /login，got %q", got)
+	}
+
+	// 中央（静态）issuer：登录门户是独立部署的 login-web，必须用 oidc.frontendLoginURL，
+	// 不能按 issuer 派生（本地 dev 的 issuer 在 :8100、login-web 在 :4000 —— #143 后的回归）。
+	config.Conf.OIDC.Issuer = "https://iam.example.com/oidc"
+	ctxC, _ := gin.CreateTestContext(httptest.NewRecorder())
+	reqC := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqC = reqC.WithContext(oidcctx.WithIssuer(reqC.Context(), "https://iam.example.com/oidc"))
+	ctxC.Request = reqC
+	if got := loginPageURL(ctxC); got != "https://iam.example.com/login" {
+		t.Fatalf("中央 issuer 应走 frontendLoginURL，got %q", got)
+	}
+}
+
+// TestSSOLoginNoCookieUsesCustomLoginPageURL 无 Cookie 分支：client 配了自定义登录页 →
+// 302 到 ResolveLoginPageURL 返回的地址（已带 authRequestID），不再走统一登录页。
+func TestSSOLoginNoCookieUsesCustomLoginPageURL(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	config.Conf = &pkgconfig.Config{OIDC: pkgconfig.OIDC{FrontendLoginURL: "http://localhost:4000/oidc/login"}}
+	var gotAuthRequestID string
+	engine := gin.New()
+	ctr := &OIDCCtr{oidcAuthSvc: &fakeOIDCAuthSvc{resolveLoginPageURL: func(ctx context.Context, authRequestID string) string {
+		gotAuthRequestID = authRequestID
+		return "https://custom.example.com/login?authRequestID=" + authRequestID
+	}}}
+	engine.GET("/oidc/sso", ctr.SSOLogin)
+
+	req := httptest.NewRequest(http.MethodGet, "/oidc/sso?authRequestID=ar-1", nil)
+	resp := httptest.NewRecorder()
+	engine.ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusFound {
+		t.Fatalf("expected 302, got %d", resp.Code)
+	}
+	if loc := resp.Header().Get("Location"); loc != "https://custom.example.com/login?authRequestID=ar-1" {
+		t.Fatalf("expected custom login page, got %q", loc)
+	}
+	if gotAuthRequestID != "ar-1" {
+		t.Fatalf("resolver got authRequestID %q", gotAuthRequestID)
+	}
+}
+
+// TestSSOLoginSilentLoginFailureUsesCustomLoginPageURL 静默续登失败（prompt=login / max_age 超期等）
+// 分支同样要用自定义登录页（不然品牌不一致、逻辑分裂）。
+func TestSSOLoginSilentLoginFailureUsesCustomLoginPageURL(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	config.Conf = &pkgconfig.Config{OIDC: pkgconfig.OIDC{FrontendLoginURL: "http://localhost:4000/oidc/login"}}
+	engine := gin.New()
+	ctr := &OIDCCtr{oidcAuthSvc: &fakeOIDCAuthSvc{
+		completeLoginBySession: func(ctx context.Context, authRequestID string, sessionID string) (string, error) {
+			return "", errors.New("silent login not allowed")
+		},
+		resolveLoginPageURL: func(ctx context.Context, authRequestID string) string {
+			return "https://custom.example.com/login?authRequestID=" + authRequestID
+		},
+	}}
+	engine.GET("/oidc/sso", ctr.SSOLogin)
+
+	req := httptest.NewRequest(http.MethodGet, "/oidc/sso?authRequestID=ar-1", nil)
+	req.AddCookie(&http.Cookie{Name: sso.SessionCookieName, Value: "session-1"})
+	resp := httptest.NewRecorder()
+	engine.ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusFound {
+		t.Fatalf("expected 302, got %d", resp.Code)
+	}
+	if loc := resp.Header().Get("Location"); loc != "https://custom.example.com/login?authRequestID=ar-1" {
+		t.Fatalf("expected custom login page, got %q", loc)
+	}
+}
+
+// TestSSOLoginSilentLoginSuccessNeverResolvesCustomLoginPage 有有效 Cookie 可静默续登时，
+// 直接回 continueURL，绝不能先跳自定义登录页。
+func TestSSOLoginSilentLoginSuccessNeverResolvesCustomLoginPage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	config.Conf = &pkgconfig.Config{OIDC: pkgconfig.OIDC{FrontendLoginURL: "http://localhost:4000/oidc/login"}}
+	resolved := false
+	engine := gin.New()
+	ctr := &OIDCCtr{oidcAuthSvc: &fakeOIDCAuthSvc{
+		completeLoginBySession: func(ctx context.Context, authRequestID string, sessionID string) (string, error) {
+			return "http://localhost:8099/oidc/authorize/callback?id=ar-1", nil
+		},
+		resolveLoginPageURL: func(ctx context.Context, authRequestID string) string {
+			resolved = true
+			return "https://custom.example.com/login?authRequestID=" + authRequestID
+		},
+	}}
+	engine.GET("/oidc/sso", ctr.SSOLogin)
+
+	req := httptest.NewRequest(http.MethodGet, "/oidc/sso?authRequestID=ar-1", nil)
+	req.AddCookie(&http.Cookie{Name: sso.SessionCookieName, Value: "session-1"})
+	resp := httptest.NewRecorder()
+	engine.ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusFound {
+		t.Fatalf("expected 302, got %d", resp.Code)
+	}
+	if loc := resp.Header().Get("Location"); loc != "http://localhost:8099/oidc/authorize/callback?id=ar-1" {
+		t.Fatalf("expected continueURL, got %q", loc)
+	}
+	if resolved {
+		t.Fatal("静默续登成功分支不得调用 ResolveLoginPageURL（会绕过 SSO 续登）")
+	}
+}
+
+// TestSSOLoginNoAuthRequestIDKeepsUnifiedLoginPage authRequestID 为空时没有票据可解析 client，
+// 仍走统一登录页 loginPageURL(ctx)，且不调用 resolver。
+func TestSSOLoginNoAuthRequestIDKeepsUnifiedLoginPage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	config.Conf = &pkgconfig.Config{OIDC: pkgconfig.OIDC{FrontendLoginURL: "http://localhost:4000/oidc/login"}}
+	resolved := false
+	engine := gin.New()
+	ctr := &OIDCCtr{oidcAuthSvc: &fakeOIDCAuthSvc{resolveLoginPageURL: func(ctx context.Context, authRequestID string) string {
+		resolved = true
+		return "https://custom.example.com/login"
+	}}}
+	engine.GET("/oidc/sso", ctr.SSOLogin)
+
+	req := httptest.NewRequest(http.MethodGet, "/oidc/sso", nil)
+	resp := httptest.NewRecorder()
+	engine.ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusFound {
+		t.Fatalf("expected 302, got %d", resp.Code)
+	}
+	if loc := resp.Header().Get("Location"); loc != "http://localhost:4000/oidc/login" {
+		t.Fatalf("expected unified login page, got %q", loc)
+	}
+	if resolved {
+		t.Fatal("authRequestID 为空时不应调用 ResolveLoginPageURL")
+	}
+}
+
+// TestSSOLoginNoCookieFallsBackToUnifiedLoginPage resolver 返回空（无配置/校验不过）→
+// 回落既有 loginPageURL(ctx) + ?authRequestID=…（与现状逐字节一致）。
+func TestSSOLoginNoCookieFallsBackToUnifiedLoginPage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	config.Conf = &pkgconfig.Config{OIDC: pkgconfig.OIDC{FrontendLoginURL: "http://localhost:4000/oidc/login"}}
+	engine := gin.New()
+	ctr := &OIDCCtr{oidcAuthSvc: &fakeOIDCAuthSvc{}}
+	engine.GET("/oidc/sso", ctr.SSOLogin)
+
+	req := httptest.NewRequest(http.MethodGet, "/oidc/sso?authRequestID=ar-1", nil)
+	resp := httptest.NewRecorder()
+	engine.ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusFound {
+		t.Fatalf("expected 302, got %d", resp.Code)
+	}
+	if loc := resp.Header().Get("Location"); loc != "http://localhost:4000/oidc/login?authRequestID=ar-1" {
+		t.Fatalf("expected unified login page fallback, got %q", loc)
 	}
 }

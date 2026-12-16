@@ -121,6 +121,10 @@ oidc:
   encryptionKey: "oidc-dev-encryption-key-32bytes"
   encryptionKeyID: "dev-enc-key"
   allowInsecure: true
+  # 自定义登录页 e2e（e2e/tests/custom-login-page.spec.ts）的本地自定义页 origin：
+  # 跨源自定义登录页的 origin 必须显式列入本白名单，否则 /oidc/sso-login 回落统一登录页（fail-closed）。
+  corsAllowOrigins:
+    - "http://localhost:4099"
   authRequestTTL: 600
   authCodeTTL: 300
   spentCodeTTL: 86400

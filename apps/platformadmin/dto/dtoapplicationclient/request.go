@@ -19,6 +19,7 @@ type ApplicationClientCreateReq struct {
 	RedirectURIs            []string                        `json:"redirectURIs"`            // 授权回调地址
 	PostLogoutRedirectURIs  []string                        `json:"postLogoutRedirectURIs"`  // 登出回调地址
 	BackChannelLogoutURI    string                          `json:"backChannelLogoutURI"`    // OIDC背信道登出通知地址
+	LoginPageURL            string                          `json:"loginPageURL"`            // 自定义登录页地址（留空 = 统一登录页；须与已登记 HTTPS redirect_uris 同源）
 	GrantTypes              []model.GrantType               `json:"grantTypes"`              // 授权类型
 	ResponseTypes           []string                        `json:"responseTypes"`           // 响应类型
 	TokenEndpointAuthMethod model.TokenEndpointAuthMethod   `json:"tokenEndpointAuthMethod"` // 令牌端点认证方式
@@ -45,6 +46,7 @@ type ApplicationClientUpdateReq struct {
 	RedirectURIs            []string                        `json:"redirectURIs"`            // 授权回调地址
 	PostLogoutRedirectURIs  []string                        `json:"postLogoutRedirectURIs"`  // 登出回调地址
 	BackChannelLogoutURI    string                          `json:"backChannelLogoutURI"`    // OIDC背信道登出通知地址
+	LoginPageURL            string                          `json:"loginPageURL"`            // 自定义登录页地址（留空 = 统一登录页；须与已登记 HTTPS redirect_uris 同源）
 	GrantTypes              []model.GrantType               `json:"grantTypes"`              // 授权类型
 	ResponseTypes           []string                        `json:"responseTypes"`           // 响应类型
 	TokenEndpointAuthMethod model.TokenEndpointAuthMethod   `json:"tokenEndpointAuthMethod"` // 令牌端点认证方式

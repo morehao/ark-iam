@@ -82,6 +82,12 @@ const (
 	// ApplicationClientPublicClientSecretForbiddenError 公共客户端（token_endpoint_auth_method=none）
 	// 不得签发客户端密钥：密钥随产物下发给用户即公开，且令牌端点不校验它（RFC 6749 §10.1）。
 	ApplicationClientPublicClientSecretForbiddenError = 100826
+	// ApplicationClientLoginPageURLInvalidError 自定义登录页地址非法：必须是 HTTPS 绝对 URL，
+	// 且与该客户端已登记的 HTTPS redirect_uris 同源（allowed_origins 不算）。
+	ApplicationClientLoginPageURLInvalidError = 100827
+	// ApplicationClientBuiltInLoginPageURLImmutableError 内置客户端的登录页地址不可修改：
+	// 内置客户端是控制台的登录入口，改错会把控制台锁死。
+	ApplicationClientBuiltInLoginPageURLImmutableError = 100828
 	ApplicationClientSecretCreateError                = 100816
 	ApplicationClientSecretGetListError               = 100817
 	ApplicationClientSecretDeleteError                = 100818
@@ -166,6 +172,8 @@ var permissionErrorMsgMap = gerror.CodeMsgMap{
 	ApplicationClientBuiltInAuthMethodImmutableError:  "内置OAuth客户端是浏览器公共客户端，其令牌端点认证方式与强制 PKCE 由平台版本定义，不可修改",
 	ApplicationClientPublicClientSecretForbiddenError: "公共客户端（token_endpoint_auth_method=none）不支持客户端密钥",
 	ApplicationClientCodeInvalidError:                 "客户端编码格式不正确（以小写字母开头，仅含小写字母与下划线）",
+	ApplicationClientLoginPageURLInvalidError:         "自定义登录页地址不合法（须为 HTTPS 绝对 URL，且与该客户端已登记的 HTTPS 回调地址同源，不带参数）",
+	ApplicationClientBuiltInLoginPageURLImmutableError: "内置OAuth客户端的登录页地址由平台版本定义，不可修改",
 	ApplicationClientSecretCreateError:                "创建OAuth客户端密钥失败",
 	ApplicationClientSecretGetListError:               "查看OAuth客户端密钥列表失败",
 	ApplicationClientSecretDeleteError:                "删除OAuth客户端密钥失败",

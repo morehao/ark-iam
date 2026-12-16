@@ -174,11 +174,11 @@ Host → issuer/client/audience 的解析**v3 起常开（`oidc.enableHostBindin
 |---|---|---|
 | `/oidc/login` | POST | 登录页提交凭证（identifier + password + authRequestID）；按 IP 限流。响应 `OIDCLoginResp`：`continueURL`/`sessionID`/`tenantID`/`personID`/`requiresTenantSelection`/`requiresPasswordChange`/`tenants`/`allowPersonCreateTenant`，以及 **`recommendedTenantID`**（S10 邮箱域发现推荐：按**可信邮箱验证记录**在本请求已合法的成员集合内**标记推荐**租户，仅用于界面高亮，**不缩小候选集合、不授权、不改 issuer**；无可信记录/无匹配/多命中时为空） |
 | `/oidc/login/selectTenant` | POST | 多租户用户选择租户（authRequestID + tenantID）；SSO 会话在此步建立 |
-| `/oidc/login-config` | POST | 登录页前置策略查询（authRequestID）：返回该应用是否允许自助注册 / 自助建租户 |
+| `/oidc/login-config` | POST | 登录页前置策略查询（authRequestID）：返回该应用是否允许自助注册 / 自助建租户；另返回 `appName` / `appLogoURL` / `appHomepageURL`（供自定义登录页渲染品牌） |
 | `/oidc/registerPerson` | POST | **自助注册自然人**（用户名/邮箱/手机号、密码、姓名）：person find-or-create，返回 `personID` |
 | `/oidc/createTenant` | POST | **自助开通租户**（租户名）：按 `application.allow_person_create_tenant`（枚举 `enable`/`disable`，NULL≡`disable`）门禁，事务创建租户 + 根部门 + 内置管理员，返回 `{tenantID, personID}` |
 | `/oidc/login/changePassword` | POST | **首次登录强制改密**（authRequestID + currentPassword + newPassword）：`/oidc/login` 对持临时密码的账号返回 `requiresPasswordChange=true` 且不完成授权，改密成功后需重新登录（会话已全局撤销） |
-| `/oidc/sso-login` | GET | SSO 免密续登（携带 `iam_sso_session` Cookie，`?authRequestID=`） |
+| `/oidc/sso-login` | GET | SSO 免密续登（携带 `iam_sso_session` Cookie，`?authRequestID=`）；该 client 配了 `loginPageURL` 且校验通过时，「需重新认证」的 302 目标为 `loginPageURL?authRequestID=…`（否则统一登录页） |
 | `/oidc/logged-out` | GET | 登出落地页（清除 SSO Cookie 后跳前端登录页） |
 | `/oidc/bc-logout/platform`、`/oidc/bc-logout/tenant` | POST | **反向通道登出接收端**（接收端实现在 `pkg/oidckit`）：两条**固定路由按内置 client 区分**（platform → `platform_admin_web`、tenant → `tenant_admin_web`），**不按 issuer 分发**；期望的 `logout_token.iss` 恒为静态配置的 `oidc.issuer`。gateway 聚合时两条都在 `:8100` |
 | `/oidc/bc-logout/platform/recent`、`/oidc/bc-logout/tenant/recent` | GET | 最近接收记录（调试 / e2e 断言用） |
@@ -341,6 +341,8 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 | DELETE | `/v1/platform/application-clients/{applicationClientID}/secrets/{secretID}` | 删除密钥 |
 
 > 客户端唯一键是 **`(issuer, code)`**（不是全局 `code`）：同一 `code` 可在不同 issuer 下并存（如内置 `tenant_admin_web` 绑平台 issuer，D 控制台的 `tenant_console` 绑 D issuer）。
+
+> **自定义登录页地址（`loginPageURL`，POST/PUT 可写；详情回显）**：空串 = 使用统一登录页。非空必须是 HTTPS 绝对 URL（无 query / fragment / userinfo，≤2048），且 origin 与某条已登记的 HTTPS `redirect_uris` 相同（**不含 `allowedOrigins`**）；非法报 `100827`。内置客户端拒写，报 `100828`。写它即平台授权该 origin 收口令；`/oidc/sso-login` 会在需要重新认证时按该 client 解析并 302 到它。跨源时该 origin 还必须显式列在 `oidc.corsAllowOrigins` 里（否则回落统一登录页）。详见 [application-integration-guide.md](application-integration-guide.md) §13。
 >
 > **`roleTemplate` 的全量语义（撤权操作）**：模板是应用契约角色的**单一事实源**，更新即全量替换——
 > 新增的编码会在**所有已开通该应用的租户**里物化出新角色（`source=builtin`、`admin_type=normal`，租户侧只读）；
