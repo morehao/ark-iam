@@ -35,6 +35,15 @@ const ResourceHintKey ctxKey = "iam.resource"
 // 供 TerminateSessionFromRequest 在无 id_token_hint 时仍能确定撤销目标 person。
 const SSOSessionHintKey ctxKey = "iam.ssoSession"
 
+// ExplicitPostLogoutRedirectKey 承载 end_session 请求「是否显式提供了 post_logout_redirect_uri」
+// 的请求元数据（query 或 POST form 任一处给出即 true，由 ctroidc.EndSession 在进 op.Provider
+// 之前解析，经 req.Context() 传递）。
+//
+// 只用于**限制自定义登出落地页的替换**：只有「默认登出路径」（本次未显式提供回调）才允许被
+// logged_out_page_url 替换。绝不能把它当成目标地址或身份来源——目标始终来自已验证的配置 /
+// OP 校验过的 post_logout_redirect_uri。
+const ExplicitPostLogoutRedirectKey ctxKey = "iam.explicitPostLogoutRedirect"
+
 type AuthRequest struct {
 	ID            string              `json:"id"`
 	ClientID      string              `json:"client_id"`
@@ -537,6 +546,11 @@ func (s *OIDCStorage) SigningPrivateKey() *rsa.PrivateKey { return s.signingKey 
 //
 // 撤销该 person 的 SSO 会话与全部 refresh token，并将待通知的 back-channel 登出任务入队。
 // M3 阶段 ID token 尚不携带 sid，统一按 person 级执行；M4 注入 sid 后按 id_token_hint 精确到中心会话。
+//
+// 返回值是 OP 最终 302 的 RedirectURI：原有撤销 / 通知全部做完之后，若本次走的是「默认登出
+// 路径」（未显式提供 post_logout_redirect_uri）且 client 可信（OP 验签过的 id_token_hint 的
+// azp）且该 client 的 logged_out_page_url 有效 → 换成自定义落地页（不透传 state）；
+// 其余一切情况 → 原 endSessionRequest.RedirectURI（详见 finalLogoutRedirectURI）。
 func (s *OIDCStorage) TerminateSessionFromRequest(ctx context.Context, endSessionRequest *op.EndSessionRequest) (string, error) {
 	userID := endSessionRequest.UserID
 	// H15：无 id_token_hint 时（如 OP 自家登出页），回退用 SSO cookie 会话确定撤销目标，
@@ -555,8 +569,10 @@ func (s *OIDCStorage) TerminateSessionFromRequest(ctx context.Context, endSessio
 	}
 
 	// 撤销 SSO 会话 + 吊销该 person 全部 refresh（D2=A 防续命兜底）
+	sessionTerminated := true
 	if tErr := s.persistentStore.TerminateSession(ctx, userID, endSessionRequest.ClientID); tErr != nil {
 		glog.Warnf(ctx, "[oidcop.TerminateSessionFromRequest] terminate session fail, personID:%s, err:%v", personID, tErr)
+		sessionTerminated = false
 	}
 
 	// 取待通知的登记：优先按 sid 精确（M4 后），否则按 person 全部
@@ -592,7 +608,12 @@ func (s *OIDCStorage) TerminateSessionFromRequest(ctx context.Context, endSessio
 		}
 	}
 
-	return endSessionRequest.RedirectURI, nil
+	// 页面分流放在原有撤销 / 通知全部做完之后：页面解析失败 / 未配置 → 原 RedirectURI，
+	// 绝不中断登出。主会话撤销失败（或上面 subject 无法解析）→ 同样沿用原默认回跳。
+	if !sessionTerminated {
+		return endSessionRequest.RedirectURI, nil
+	}
+	return finalLogoutRedirectURI(ctx, endSessionRequest), nil
 }
 
 var _ op.CanTerminateSessionFromRequest = (*OIDCStorage)(nil)

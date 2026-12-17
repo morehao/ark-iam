@@ -192,6 +192,8 @@ export default function OAuthClientList() {
           postLogoutRedirectURIs: detail.postLogoutRedirectURIs || [],
           backChannelLogoutURI: detail.backChannelLogoutURI || '',
           loginPageURL: detail.loginPageURL || '',
+          noAppAccessPageURL: detail.noAppAccessPageURL || '',
+          loggedOutPageURL: detail.loggedOutPageURL || '',
           grantTypes: detail.grantTypes || [],
           responseTypes: detail.responseTypes || [],
           defaultScopes: detail.defaultScopes || [],
@@ -219,6 +221,8 @@ export default function OAuthClientList() {
         defaultScopes: cleanStringList(values.defaultScopes),
         backChannelLogoutURI: String(values.backChannelLogoutURI || '').trim(),
         loginPageURL: String(values.loginPageURL || '').trim(),
+        noAppAccessPageURL: String(values.noAppAccessPageURL || '').trim(),
+        loggedOutPageURL: String(values.loggedOutPageURL || '').trim(),
       }
       setSubmitLoading(true)
       if (editing) {
@@ -426,6 +430,22 @@ export default function OAuthClientList() {
             rules={[{ type: 'url', message: '请输入合法的 URL' }]}
           >
             <Input placeholder="https://app.example.com/login" />
+          </Form.Item>
+          <Form.Item
+            name="noAppAccessPageURL"
+            label="无应用准入提示页地址"
+            extra="留空 = 使用平台默认页面；须与该客户端已登记的 HTTPS 回调地址同源"
+            rules={[{ type: 'url', message: '请输入合法的 URL' }]}
+          >
+            <Input placeholder="https://app.example.com/no-access" />
+          </Form.Item>
+          <Form.Item
+            name="loggedOutPageURL"
+            label="登出落地页地址"
+            extra="留空 = 使用平台默认页面；须与该客户端已登记的 HTTPS 回调地址同源"
+            rules={[{ type: 'url', message: '请输入合法的 URL' }]}
+          >
+            <Input placeholder="https://app.example.com/logged-out" />
           </Form.Item>
 
           <Form.Item

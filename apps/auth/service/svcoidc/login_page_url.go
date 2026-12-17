@@ -3,16 +3,12 @@ package svcoidc
 import (
 	"context"
 	"net/url"
-	"strings"
 
 	"github.com/morehao/golib/glog"
 
 	"github.com/morehao/ark-iam/apps/auth/config"
 	"github.com/morehao/ark-iam/apps/auth/core/oidcop"
-	"github.com/morehao/ark-iam/pkg/dao"
-	"github.com/morehao/ark-iam/pkg/dbclient"
-	"github.com/morehao/ark-iam/pkg/model"
-	"github.com/morehao/ark-iam/pkg/oidcctx"
+	"github.com/morehao/ark-iam/pkg/oidcpage"
 )
 
 // ResolveLoginPageURL 返回 authRequest 对应的自定义登录页跳转地址（已带 authRequestID）。
@@ -22,74 +18,23 @@ import (
 //  1. authRequestID → AuthRequest（Redis 票据）——读不到/过期 → 回落；
 //  2. authReq.Issuer 必须 == 请求 issuer（hostresolve 写 oidcctx，与 loginPageURL 同源）
 //     —— AuthRequestByID 不校验 issuer，这一步是分流前新增的 issuer 绑定校验；
-//  3. clientID → application_client 行（按 issuer + code + status=enable；跨租户显式上下文）；
-//  4. builtin → 回落（写路径已拒写，这里是运行期兜底）；
-//  5. login_page_url 为空 → 回落；
-//  6. 跨源时该 origin 必须显式命中 oidc.corsAllowOrigins → 否则回落（fail-closed）；
-//  7. 返回 url + ?authRequestID=…。
+//  3. clientID → 共用解析 oidcpage.Resolve（issuer+code+status=enable 查 client、builtin /
+//     空字段 / URL 结构 / 与现存 redirect_uris 同源 / 跨源 corsAllowOrigins 白名单 → 回落）；
+//  4. 返回 url + ?authRequestID=…。
 //
 // 任何失败都只 log + 返回 ""：不把 /oidc/sso-login 打进 500，也不阻断登录（统一页仍可用）。
 func (svc *oidcAuthSvc) ResolveLoginPageURL(ctx context.Context, authRequestID string) string {
-	if authRequestID == "" {
+	clientID, reqIssuer, ok := svc.authRequestClientID(ctx, authRequestID, "ResolveLoginPageURL")
+	if !ok {
 		return ""
 	}
-	reqIssuer, ok := oidcctx.IssuerFromContext(ctx)
-	if !ok || reqIssuer == "" {
-		// 单 issuer 部署（未挂 Host 解析中间件，如独立 auth）没有 oidcctx：
-		// 回落静态 issuer（与 provider 的 customIssuerFromRequest / loginPageURL 口径一致）。
-		if svc.provider != nil {
-			reqIssuer = svc.provider.issuer
-		}
-		if reqIssuer == "" {
-			reqIssuer = configIssuer()
-		}
-		if reqIssuer == "" {
-			return ""
-		}
-	}
-	if svc.provider == nil || svc.provider.Storage == nil {
+	raw := oidcpage.Resolve(ctx, svc.db, reqIssuer, clientID, oidcpage.PageKindLoginPage, svc.pageURLPolicy())
+	if raw == "" {
 		return ""
 	}
-	authReq, err := svc.provider.Storage.AuthRequestByID(ctx, authRequestID)
+	u, err := url.Parse(raw)
 	if err != nil {
-		glog.Warnf(ctx, "[oidcAuthSvc.ResolveLoginPageURL] AuthRequestByID fail, authRequestID:%s, err:%v", authRequestID, err)
-		return ""
-	}
-	ar, ok := authReq.(*oidcop.AuthRequest)
-	if !ok || ar.Issuer == "" || ar.Issuer != reqIssuer {
-		glog.Warnf(ctx, "[oidcAuthSvc.ResolveLoginPageURL] auth request issuer mismatch, authRequestID:%s, want:%s, got:%q",
-			authRequestID, reqIssuer, arIssuer(authReq))
-		return ""
-	}
-	clientID := clientIDFromAuthRequest(authReq)
-	if clientID == "" {
-		return ""
-	}
-	clientEntity, err := dao.NewApplicationClientDao(dao.WithDBGetter(svc.db)).GetByCond(
-		dbclient.CrossTenantContext(ctx),
-		&dao.ApplicationClientCond{Code: clientID, Issuer: reqIssuer, Status: model.ApplicationClientStatusEnable},
-	)
-	if err != nil {
-		glog.Warnf(ctx, "[oidcAuthSvc.ResolveLoginPageURL] application_client GetByCond fail, clientID:%s, err:%v", clientID, err)
-		return ""
-	}
-	if clientEntity == nil || clientEntity.ID == "" {
-		return ""
-	}
-	if clientEntity.Source.IsBuiltin() {
-		return ""
-	}
-	if clientEntity.LoginPageURL == "" {
-		return ""
-	}
-	u, err := url.Parse(clientEntity.LoginPageURL)
-	if err != nil {
-		glog.Warnf(ctx, "[oidcAuthSvc.ResolveLoginPageURL] invalid login_page_url in db, clientID:%s, err:%v", clientID, err)
-		return ""
-	}
-	if !loginPageURLCORSAllowed(u, reqIssuer) {
-		glog.Warnf(ctx, "[oidcAuthSvc.ResolveLoginPageURL] cross-origin login page not in oidc.corsAllowOrigins, clientID:%s, origin:%s",
-			clientID, urlOrigin(u))
+		// oidcpage.Resolve 已校验过 url.Parse，这里仅是防御性兜底。
 		return ""
 	}
 	q := u.Query()
@@ -98,62 +43,78 @@ func (svc *oidcAuthSvc) ResolveLoginPageURL(ctx context.Context, authRequestID s
 	return u.String()
 }
 
+// ResolveNoAppAccessPageURL 返回 authRequest 对应的「无应用准入 403 页」自定义地址。
+// 无自定义配置 / 任一校验不通过 → ""，调用方保持原 HTTP 403 + noAppAccessHTML。
+//
+// 与 ResolveLoginPageURL 同款校验链（AuthRequest → issuer 绑定 → clientID → oidcpage.Resolve），
+// 但返回的地址**不带任何参数**：接入方另行按固定展示契约拼接 ?error=no_app_access（见 ctroidc）。
+func (svc *oidcAuthSvc) ResolveNoAppAccessPageURL(ctx context.Context, authRequestID string) string {
+	clientID, reqIssuer, ok := svc.authRequestClientID(ctx, authRequestID, "ResolveNoAppAccessPageURL")
+	if !ok {
+		return ""
+	}
+	return oidcpage.Resolve(ctx, svc.db, reqIssuer, clientID, oidcpage.PageKindNoAppAccessPage, svc.pageURLPolicy())
+}
+
+// authRequestClientID 读 AuthRequest 并绑定「票据 issuer == 请求可信 issuer」，返回 clientID
+// 与 reqIssuer。任何一步不通过 → ok=false（调用方回落对应默认页）。
+//   - 请求 issuer：oidcctx（hostresolve 写）优先；单 issuer 部署回落 provider.issuer / configIssuer()；
+//   - 票据 issuer 必须非空且严格等于请求 issuer（D8 issuer 绑定）；
+//   - clientID 由 clientIDFromAuthRequest 从票据取（非 op.AuthRequest 类型 → 空 → 失败）。
+func (svc *oidcAuthSvc) authRequestClientID(ctx context.Context, authRequestID, opName string) (clientID, reqIssuer string, ok bool) {
+	if authRequestID == "" {
+		return "", "", false
+	}
+	reqIssuer = oidcpage.TrustedIssuer(ctx, svc.staticIssuer())
+	if reqIssuer == "" {
+		return "", "", false
+	}
+	if svc.provider == nil || svc.provider.Storage == nil {
+		return "", "", false
+	}
+	authReq, err := svc.provider.Storage.AuthRequestByID(ctx, authRequestID)
+	if err != nil {
+		glog.Warnf(ctx, "[oidcAuthSvc.%s] AuthRequestByID fail, authRequestID:%s, err:%v", opName, authRequestID, err)
+		return "", "", false
+	}
+	ar, ok := authReq.(*oidcop.AuthRequest)
+	if !ok || ar.Issuer == "" || ar.Issuer != reqIssuer {
+		glog.Warnf(ctx, "[oidcAuthSvc.%s] auth request issuer mismatch, authRequestID:%s, want:%s, got:%q",
+			opName, authRequestID, reqIssuer, arIssuer(authReq))
+		return "", "", false
+	}
+	clientID = clientIDFromAuthRequest(authReq)
+	if clientID == "" {
+		return "", "", false
+	}
+	return clientID, reqIssuer, true
+}
+
+// staticIssuer 是单 issuer 部署（无 oidcctx）时请求 issuer 的回落来源：
+// provider 的静态 issuer 优先，其次配置的 oidc.issuer（config 可能为 nil）。
+func (svc *oidcAuthSvc) staticIssuer() string {
+	if svc.provider != nil && svc.provider.issuer != "" {
+		return svc.provider.issuer
+	}
+	return configIssuer()
+}
+
+// pageURLPolicy 把部署级信任参数（oidc.corsAllowOrigins / dev allowHTTP 口径）注入共用解析。
+func (svc *oidcAuthSvc) pageURLPolicy() oidcpage.Policy {
+	policy := oidcpage.Policy{}
+	if config.Conf == nil {
+		return policy
+	}
+	policy.CORSAllowOrigins = config.Conf.OIDC.CORSAllowOrigins
+	policy.AllowHTTP = config.Conf.Server.Env == "dev" || config.Conf.Server.Env == ""
+	return policy
+}
+
 func arIssuer(authReq interface{}) string {
 	if ar, ok := authReq.(*oidcop.AuthRequest); ok {
 		return ar.Issuer
 	}
 	return ""
-}
-
-// loginPageURLCORSAllowed 判断自定义登录页地址是否可以据此跳转：
-//   - 与 issuer 同源（scheme+host+port）：同源请求无需 CORS，放行；
-//   - 否则视为跨源：该 origin 必须显式列入 oidc.corsAllowOrigins（精确 origin 比较）。
-//
-// 不再接受「白名单为空 → 带凭证动态回显任意 Origin」的旧兜底（公网多租户不安全）。
-func loginPageURLCORSAllowed(pageURL *url.URL, issuer string) bool {
-	if pageURL == nil || pageURL.Hostname() == "" {
-		return false
-	}
-	if iss, err := url.Parse(issuer); err == nil && sameURLOrigin(pageURL, iss) {
-		return true
-	}
-	if config.Conf == nil {
-		return false
-	}
-	for _, raw := range config.Conf.OIDC.CORSAllowOrigins {
-		allow, err := url.Parse(strings.TrimSpace(raw))
-		if err != nil || allow.Hostname() == "" {
-			continue
-		}
-		if sameURLOrigin(pageURL, allow) {
-			return true
-		}
-	}
-	return false
-}
-
-// sameURLOrigin 按 scheme + host + 有效端口比较两个 URL 是否同源（默认端口归一）。
-func sameURLOrigin(a, b *url.URL) bool {
-	return strings.EqualFold(a.Scheme, b.Scheme) &&
-		strings.EqualFold(a.Hostname(), b.Hostname()) &&
-		urlEffectivePort(a) == urlEffectivePort(b)
-}
-
-func urlEffectivePort(u *url.URL) string {
-	if p := u.Port(); p != "" {
-		return p
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "https":
-		return "443"
-	case "http":
-		return "80"
-	}
-	return ""
-}
-
-func urlOrigin(u *url.URL) string {
-	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Hostname()) + ":" + urlEffectivePort(u)
 }
 
 // configIssuer 返回配置的静态 issuer（单 issuer 部署的回落来源；config 可能为 nil）。

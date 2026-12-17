@@ -26,7 +26,6 @@ import (
 )
 
 const (
-	pathLoggedOut = "/oidc/logged-out"
 	// defaultIssuerPort 未配置 issuer 时推导本地 OP 地址使用的端口。
 	defaultIssuerPort = "8099"
 )
@@ -306,10 +305,12 @@ func SetupOIDCProviderWithDB(db func(ctx context.Context) *gorm.DB) (*OIDCProvid
 		return nil, fmt.Errorf("failed to load OIDC encryption key: %w", err)
 	}
 
+	// DefaultLogoutRedirectURI 用共享协议常量 oidcop.PathLoggedOut：oidcop 判定「OP 返回的
+	// RedirectURI 是否属默认登出路径」与本处 op.Config 共用同一份，禁止两处各写字面量。
 	opConfig := &op.Config{
 		CryptoKey:                         encKey,
 		CryptoKeyId:                       encKeyID,
-		DefaultLogoutRedirectURI:          pathLoggedOut,
+		DefaultLogoutRedirectURI:          oidcop.PathLoggedOut,
 		CodeMethodS256:                    true,
 		AuthMethodPost:                    true,
 		GrantTypeRefreshToken:             true,

@@ -24,7 +24,7 @@
 10. [常见问题（FAQ）](#10-常见问题faq)
 11. [形态 2：把 IAM 内嵌进业务单体应用](#11-形态-2把-iam-内嵌进业务单体应用)
 12. [前端组件接入（@ark-iam/ui · auth · api · types）](#12-前端组件接入ark-iamui--auth--api--types)
-13. [接入方自定义登录页（loginPageURL）](#13-接入方自定义登录页loginpageurl)
+13. [接入方自定义登录页（loginPageURL）](#13-接入方自定义登录页loginpageurl)（含 13.6 无应用准入提示页、13.7 登出落地页）
 
 ---
 
@@ -608,6 +608,8 @@ auth.signoutRedirect({ post_logout_redirect_uri: 'https://my-app.example.com/log
 OP 收到登出请求后：清除 `iam_sso_session` Cookie → 撤销该 person 全部 SSO 会话与 Refresh Token → 入队反向通道登出通知。
 
 > ⚠️ **前置条件：`post_logout_redirect_uri` 必须在客户端白名单里**（`application_client.post_logout_redirect_uris`，控制台字段「登出回调地址」）。`/oidc/end_session` 对该参数做**精确匹配**（含末尾斜杠是否一致），不匹配时返回 `400 {"error":"invalid_request","error_description":"post_logout_redirect_uri invalid"}`——**它不会跳回你的应用**，用户只会看到这段 JSON 错误。实践中最容易漏配的形态是「客户端建好了、登出回调地址留空」：登录/令牌一切正常，一点退出就报这个错（Gitea 接入时即如此，补 `["http://localhost:3009/"]` 后恢复 302）。RP 发起登出时建议同时带上 `client_id`（Gitea 的做法：`end_session?client_id=…&post_logout_redirect_uri=<AppURL>/`）。
+
+> 不想带 `post_logout_redirect_uri`（或没有登记登出回调）时，登出默认落在 `/oidc/logged-out` → 统一登录页；可用 OAuth 客户端的 **登出落地页**（`loggedOutPageURL`，§13.7）改为你自己的默认落地页（需 OP 验签过的 `id_token_hint`，且**不透传 state**；显式 `post_logout_redirect_uri` 永远优先）。
 
 ### 8.2 反向通道登出接收端
 
@@ -1239,6 +1241,13 @@ createRoot(el).render(<IamConsoleApp config={{ variant: 'tenant' }} />)
 
 默认所有接入方共用统一登录页（login-web 的 `LoginPage`）。如果你想让自己的应用使用自己的登录界面（品牌 / 布局 / 域名），可以按 **OAuth 客户端** 配置一个自定义登录页地址：**登录页 UI 由你自建，认证仍全部由 IAM 的 `/oidc/*` 端点完成**。
 
+同一套「按 OAuth 客户端配置页面地址」的能力还覆盖另外两个共享页面（各占一个独立字段，与 `loginPageURL` 互不继承，见 §13.8）：
+
+- **§13.6 无应用准入提示页**（`noAppAccessPageURL`）——把默认的 403 静态页换成你自己的提示页；
+- **§13.7 登出落地页**（`loggedOutPageURL`）——把默认登出后的统一登录页换成你自己的落地页。
+
+下文 13.1–13.5 是**自定义登录页**的专属契约；13.6 / 13.7 各自独立成节。三列共用同一套写路径校验与运行期校验链（见 §13.8）。
+
 ### 13.1 怎么工作
 
 1. 用户在应用发起授权 → IAM 建 `authRequestID` 票据（Redis，`oidc.authRequestTTL` 默认 600 秒）。
@@ -1306,3 +1315,132 @@ createRoot(el).render(<IamConsoleApp config={{ variant: 'tenant' }} />)
 - [ ] 有有效 SSO Cookie：不弹自定义页，直接续登
 - [ ] 多租户 / 临时密码 / 零租户 / 自助注册 四个分支都能过
 - [ ] 跨源时：`oidc.corsAllowOrigins` 已含该 origin；真实浏览器里 Cookie 能落下、`/oidc/sso-login` 能静默续登
+
+### 13.6 无应用准入提示页（`noAppAccessPageURL`）
+
+**它是什么**。开启应用准入门禁（`oidc.enforceAppAccess`）后，静默续登（`/oidc/sso-login`）如果在这个客户端所属应用下**找不到任何有准入的租户**，IAM 会渲染一张「你暂无该应用的访问权限」的静态 403 页（`noAppAccessHTML`）。想让这张页用你自己的品牌 / 文案 / 后续引导，就按 OAuth 客户端配一个 **无应用准入提示页** 地址：**页面 UI 由你自建，IAM 只做校验 + 302 重定向**。
+
+| 形态 | 值 |
+|---|---|
+| 控制台字段 | 「无应用准入提示页地址」（平台管理台 → OAuth 客户端 → 编辑 / 详情） |
+| JSON 字段（Create / Update / Detail） | `noAppAccessPageURL` |
+| 数据列 | `application_client.no_app_access_page_url`（`varchar(2048) NOT NULL DEFAULT ''`） |
+| 空串含义 | 使用平台默认 403 静态页（行为与发布前逐字节一致） |
+
+**触发条件**（唯一入口：`/oidc/sso-login` 的 `ErrSilentLoginNoAppAccess` 分支）：
+
+1. 用户带着 `iam_sso_session` Cookie 调 `/oidc/sso-login?authRequestID=…`；
+2. `CompleteLoginBySession` 返回 `ErrSilentLoginNoAppAccess`（本客户端应用下没有任何有准入的租户）；
+3. 该 client 配了 `no_app_access_page_url` 且运行期校验通过 → **302 到 `noAppAccessPageURL?error=no_app_access`**；否则 → 原 **HTTP 403 + `noAppAccessHTML`**（逐字节不变）。
+
+**自定义页收到的参数（固定契约，只有这一个）**：
+
+- 唯一查询参数 `error=no_app_access`，**值固定**（IAM 常量，不从请求参数复制）。
+- **不带** `authRequestID` / `client_id` / `state` / `tenantID` / `personID` / `redirect_uri` —— 一个都不传。接入方拿不到授权请求句柄。
+- 该 302 响应会带 `Referrer-Policy: no-referrer`（防原始 `/oidc/sso-login?authRequestID=…` 经 Referer 泄露）。
+- 只用于**展示**：谁都能自己拼出 `?error=no_app_access` 这个 URL，**禁止**据此做权限判断。
+- **明确接受 HTTP 状态码变化**：自定义生效时 IAM 返回 **302**；依赖「IAM 一定回 403」的接入方就保持字段为空。
+- 这一分支**不签发授权码或令牌、不完成 AuthRequest、不重新进登录流程**（拒绝审计 `writeAppAccessDeniedAudit` 照常写）。
+
+**两道防线**：
+
+- **未配置**（字段为空）→ 原 HTTP 403 + `noAppAccessHTML`；
+- **配置了但校验不过** → 同样回落原 403 静态页；
+- 403 页**没有认证交互**：它不收口令，不是登录页（要收集口令请用 §13 的 `loginPageURL`）。
+
+**运行期校验（三列共用一条链，见 §13.8）**——以下任一不满足即回落默认 403 页：client 不存在 / 停用 / `source=builtin`；`authRequestID` 的 issuer 与请求 issuer 不一致；URL 结构非法（超 2048、非 https、带 userinfo / query / fragment、空分隔符 `?` `#`）；页面 origin 不再属于该 client 当前登记的 `redirect_uris`；跨源时未列入 `oidc.corsAllowOrigins`。
+
+**写路径规则**（与 `loginPageURL` 完全同款，`pkg/urlsafe.ValidatePageURL` 是唯一事实源）：
+
+- 空串合法（= 清空配置，回落默认 403 页）；非空必须是 **HTTPS 绝对 URL**，无 query / fragment / userinfo，≤ 2048 字符；
+- **例外**：`server.env=dev` 或 loopback host（`localhost` / `127.x` / `::1`）允许 `http`；
+- origin 必须与**该客户端某条已登记的 HTTPS `redirect_uris`** 相同（**不含** `allowedOrigins`；也不得用 `post_logout_redirect_uris` 当授权依据）；
+- 内置客户端（`source=builtin`）拒写：报 **`100843`**；运行期即使库里有值也回落默认页；
+- 非法值报 **`100829`**；
+- 改 `redirect_uris` 时，同一次更新会**重新校验三个非空页面字段**（含本列）——改掉已登记的回调 origin 会让原有的自定义页地址立刻失信任。
+
+**跨源约束**：与登录页同款——页面 origin 与 issuer origin 不同时，该 origin 必须**显式**列在 `oidc.corsAllowOrigins`，否则回落 403 静态页（fail-closed）；同源无需。留空 ≠ 放行。（这一页是**顶层 302 导航**，不需要 CORS 请求头；`corsAllowOrigins` 在这里作为平台级额外 origin 信任边界，三页一致。）
+
+**校验清单**：
+
+- [ ] 控制台保存「无应用准入提示页地址」成功，重新打开详情能看到
+- [ ] `enforceAppAccess=true` 且该 client 应用下无任何有准入的租户 + 已配 `noAppAccessPageURL` → `/oidc/sso-login` 302 到 `noAppAccessPageURL?error=no_app_access`（`Location` 只有这一个 query 参数、带 `Referrer-Policy: no-referrer`）
+- [ ] 未配 / 校验不过（脏 URL、跨源未列 `corsAllowOrigins`、client 停用）→ 原 HTTP 403 + 默认静态页
+- [ ] 自定义生效时**拿不到** authRequestID（Location 里没有）；无授权码、无令牌
+- [ ] 跨源时 `oidc.corsAllowOrigins` 已含该 origin
+
+### 13.7 登出落地页（`loggedOutPageURL`）
+
+**它是什么**。`/oidc/end_session` 完成登出（撤 SSO 会话 + 吊销 refresh + 入队 back-channel logout）后，默认 302 到 `/oidc/logged-out`，再由它 302 到统一登录页（`oidc.frontendLoginURL`）。想让「默认登出」的收尾落在你自建的落地页，就按 OAuth 客户端配一个 **登出落地页**：**它只替换「默认落地」这一跳，不改变协议回调**。
+
+| 形态 | 值 |
+|---|---|
+| 控制台字段 | 「登出落地页地址」（平台管理台 → OAuth 客户端 → 编辑 / 详情） |
+| JSON 字段（Create / Update / Detail） | `loggedOutPageURL` |
+| 数据列 | `application_client.logged_out_page_url`（`varchar(2048) NOT NULL DEFAULT ''`） |
+| 空串含义 | 原默认落地（`/oidc/logged-out` → 统一登录页） |
+
+**什么情况下才生效**（四条同时满足才用自定义落地页，否则原 `RedirectURI`）：
+
+1. 本次 `/oidc/end_session` **没有显式提供** `post_logout_redirect_uri`（请求元数据 `ExplicitPostLogoutRedirectKey` 判定；不能靠比对 RedirectURI——OP 会把 `state` 合并成 `/oidc/logged-out?state=abc`）；
+2. OP 返回的 `RedirectURI` 属**默认登出路径** `/oidc/logged-out`（允许带 OP 合并的 `state` query）；
+3. 有 **OP 验签过的** `id_token_hint`：`IDTokenHintClaims.azp` 非空且等于本次 `ClientID`（且 token issuer == 请求可信 issuer）；
+4. 该 client 的 `logged_out_page_url` 通过运行期校验（走 §13.8 同一条链）。
+
+**自定义页收到的参数：无**。**不透传 `state`**——只 302 到 `loggedOutPageURL` 的原文，没有 query。
+
+**优先级（拍板）**：
+
+| 优先级 | 条件 | 行为 |
+|---|---|---|
+| P0 | OP 判定登出请求非法 | 保留 OP 原错误响应（如 `post_logout_redirect_uri invalid` 400），**不得**回退自定义页去绕过校验 |
+| P1 | 显式 `post_logout_redirect_uri` 通过 OP 白名单校验 | 用 OP 原 RedirectURI，**保留协议 `state`**（`…?state=…`） |
+| P2 | 默认登出路径 ∧ 可信 client ∧ `logged_out_page_url` 有效 | 302 到自定义落地页（不带 state） |
+| P3 | 其它 | 原 `/oidc/logged-out` → 统一登录页 |
+
+**要点**：
+
+- **显式 `post_logout_redirect_uri` 永远优先**，自定义字段只替换默认落地路径——要确定性协议回调 + `state`，请用显式 `post_logout_redirect_uri`（该地址必须在 `post_logout_redirect_uris` 白名单内，见 §8.1）。用自定义落地页当「协议回调」是错用：它不带 state。
+- **只认 OP 验签过的 `id_token_hint` 的 `azp`**：`IDTokenHintClaims == nil` → 回落；`azp` 空或 `!= ClientID` → 回落。**只给 `client_id` 没 `id_token_hint` 不足以绑定 client**（zitadel 无 hint 时也能按 `client_id` 查到 client，但它证明不了「这次登出属于它」）→ 回落 `/oidc/logged-out` → 统一登录页。
+- **直接访问 `/oidc/logged-out`（哪怕带 `?client_id=xxx`）永远统一登录页**——它没有可信 client 上下文，不猜；`LoggedOut` 行为不变。
+- 无 hint 但有有效 SSO cookie：原会话撤销照常生效，页面回落统一登录页（不因此改自定义页）。
+- 页面解析 / 选择放在原有撤销 + 通知 + 入队**之后**：解析失败 / 未配置 → 原 RedirectURI，**绝不中断登出**；主会话撤销失败或 subject 无法解析 → 也沿用原默认回跳（不会跳「登出成功」页）。
+- GET 与 POST 两种 `end_session` 分流一致（都识别显式回调元数据）。
+- 多 issuer 同 client code 各配各的（按请求可信 issuer 解析）；两个 client 各自的落地页不串。
+
+**写路径规则 / 跨源约束**：与 §13.6 同款——空串合法；HTTPS 绝对 URL（dev / loopback 例外）、无 query / fragment / userinfo、≤2048；origin 必须等于某条已登记的 `redirect_uris` origin（不含 `allowedOrigins` / 不看 `post_logout_redirect_uris`）；内置客户端拒写；跨源必须已列 `oidc.corsAllowOrigins`，否则回落。本列独立错误码：非法值 **`100844`**，内置客户端拒写 **`100845`**。
+
+**校验清单**：
+
+- [ ] 控制台保存「登出落地页地址」成功，重新打开详情能看到
+- [ ] 有效 `id_token_hint`（`azp` 匹配）+ 无显式回调 → 302 到 `loggedOutPageURL`（Location 里无 state）
+- [ ] 有效 hint + 合法显式 `post_logout_redirect_uri` → 显式优先、保留 state
+- [ ] 显式回调非法 → OP 原 400 错误响应（**不回退**自定义页）
+- [ ] 默认登出带 `state` → 正确识别默认路径；自定义页**不带 state**
+- [ ] 只给 `client_id` 没 hint → 统一登录页
+- [ ] 直接访问 `/oidc/logged-out?client_id=xxx` → 统一登录页
+- [ ] client 停用 / builtin / 跨源未列 `corsAllowOrigins` / 脏 URL → 原默认
+
+### 13.8 三列独立：无隐式 fallback
+
+`login_page_url` / `no_app_access_page_url` / `logged_out_page_url` 是 `application_client` 上**三个互相独立的列**，**禁止任何隐式回落 / 继承**（不得 `logged_out_page_url` 空 → 用 `login_page_url`，反之亦然）。每个字段为空 → 就用**它自己**的默认页：
+
+| 字段 | 触发 | 自定义页收到 | 空值回落 |
+|---|---|---|---|
+| `login_page_url`（§13.1–13.5） | 需要交互式登录 | `authRequestID` | 统一登录页 |
+| `no_app_access_page_url`（§13.6） | 静默登录 → 无应用准入 | 固定 `error=no_app_access`（仅此一个） | 原 HTTP 403 静态页 |
+| `logged_out_page_url`（§13.7） | 有可信 client 的默认登出回跳 | 无（不透传 state） | 原 `/oidc/logged-out` → 统一登录页 |
+
+**允许**你自己把三列填成同一个 URL（此时页面自己处理「没 authRequestID 的访问」）——这是你的显式选择，不是平台替你继承。
+
+**三列共用一条写路径校验**（`pkg/urlsafe.ValidatePageURL`，唯一事实源）：空串合法；≤2048（TrimSpace 后）；HTTPS 绝对 URL（`server.env=dev` 或 loopback host 允许 http）；无 userinfo / query / fragment（**含空分隔符 `?` `#`**）；origin 必须等于该 client 本次写入后某条 `redirect_uris` 的 origin（**不含** `allowedOrigins`；**不得**用 `post_logout_redirect_uris` 当授权依据）。**改 `redirect_uris` 时同一更新会重新校验全部三个非空字段**。
+
+**三列共用一条运行期校验链**（`pkg/oidcpage.Resolve`）：可信 issuer → `CrossTenantContext` 按 `{code, issuer, status=enable}` 查 client → 不存在 / 停用 / builtin / 字段空 → 回落 → URL 结构复查 → **origin 仍属该 client 现存 `redirect_uris`** → 跨源必须命中 `oidc.corsAllowOrigins` → 任一失败 log + 返回对应默认页。
+
+**错误码**（`pkg/code`，application client 段）：`100827` loginPageURL 非法 / `100828` 内置客户端 loginPageURL 拒写 / **`100829`** noAppAccessPageURL 非法 / **`100843`** 内置客户端 noAppAccessPageURL 拒写 / **`100844`** loggedOutPageURL 非法 / **`100845`** 内置客户端 loggedOutPageURL 拒写。
+
+### 13.9 三列共用的运维提醒
+
+- 上线只多两列（`no_app_access_page_url` / `logged_out_page_url`），默认空串 → 0 行为变化；回滚：清空该 client 字段（一次 PUT）立回默认，或代码回滚（旧代码忽略新列）。
+- 不设 feature flag：字段空即关。
+- 编辑是全量覆盖（Update 是全量语义）：控制台提交时必须同时带上三列，否则保存会把已配的地址清空。

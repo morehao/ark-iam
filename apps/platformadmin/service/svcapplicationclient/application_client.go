@@ -208,11 +208,15 @@ func (svc *oAuthClientSvc) Create(ctx context.Context, req *dtoapplicationclient
 		glog.Errorf(ctx, "[svcapplicationclient.Create] 非法令牌端点认证方式, req:%s", gutil.ToJsonString(req))
 		return nil, code.GetError(code.ApplicationClientAuthMethodInvalidError)
 	}
-	// 自定义登录页地址（D3）：空 = 用统一页；非空必须是 HTTPS 绝对 URL，且与该客户端
-	// 已登记的 HTTPS redirect_uris 同源（不含 allowed_origins）。
-	if loginPageURL := strings.TrimSpace(req.LoginPageURL); !validateLoginPageURL(loginPageURL, req.RedirectURIs) {
-		glog.Errorf(ctx, "[svcapplicationclient.Create] 非法的自定义登录页地址, req:%s", gutil.ToJsonString(req))
-		return nil, code.GetError(code.ApplicationClientLoginPageURLInvalidError)
+	// 自定义页面地址（自定义登录页 / 无应用准入提示页 / 登出落地页）：
+	// 空 = 用该页面的默认行为；非空必须是 HTTPS 绝对 URL，且与该客户端已登记的
+	// HTTPS redirect_uris 同源（不含 allowed_origins）。三个字段规则同款、互相独立。
+	if codeErr := validatePageURLFields(ctx,
+		pageURLFields(req.LoginPageURL, req.NoAppAccessPageURL, req.LoggedOutPageURL),
+		req.RedirectURIs,
+	); codeErr != 0 {
+		glog.Errorf(ctx, "[svcapplicationclient.Create] 非法的自定义页面地址, req:%s", gutil.ToJsonString(req))
+		return nil, code.GetError(codeErr)
 	}
 	// 归属对齐（评审 H5）：application_client 是租户表，tenant_id 由租户插件按写入 ctx 的作用域落库，
 	// 而不是取 entity 上的 TenantID 字段之外的来源。平台代租户建 client 时当前请求作用域是平台
@@ -238,6 +242,8 @@ func (svc *oAuthClientSvc) Create(ctx context.Context, req *dtoapplicationclient
 		PostLogoutRedirectURIs:  model.PostLogoutRedirectURIList(emptyIfNil(req.PostLogoutRedirectURIs)),
 		BackChannelLogoutURI:    req.BackChannelLogoutURI,
 		LoginPageURL:            strings.TrimSpace(req.LoginPageURL),
+		NoAppAccessPageURL:      strings.TrimSpace(req.NoAppAccessPageURL),
+		LoggedOutPageURL:        strings.TrimSpace(req.LoggedOutPageURL),
 		GrantTypes:              model.GrantTypeList(emptyIfNil(req.GrantTypes)),
 		ResponseTypes:           toResponseTypeList(req.ResponseTypes),
 		TokenEndpointAuthMethod: req.TokenEndpointAuthMethod,
@@ -350,19 +356,19 @@ func (svc *oAuthClientSvc) Update(ctx context.Context, req *dtoapplicationclient
 			return code.GetError(code.ApplicationClientBuiltInAuthMethodImmutableError)
 		}
 	}
-	// 自定义登录页地址（D3）：空串 = 清空（回落统一登录页）；非空必须与该次更新后的
-	// redirect_uris 同源。内置客户端是控制台登录入口，拒写该字段（同内置 code 的拒改理由）。
+	// 自定义页面地址（登录页 / 无应用准入提示页 / 登出落地页）：空串 = 清空（回落该页面的默认行为）；
+	// 非空必须与该次更新后的 redirect_uris 同源。内置客户端拒写这三列（同内置 code 的拒改理由）。
+	// 改 redirect_uris 时同一次更新重新校验**所有非空页面字段**（三列都校验，不只 loginPageURL）。
 	loginPageURL := strings.TrimSpace(req.LoginPageURL)
-	if loginPageURL != "" {
-		if entity.Source.IsBuiltin() {
-			glog.Errorf(ctx, "[svcapplicationclient.Update] 拒绝修改内置客户端登录页地址, clientID:%s, req:%s",
-				req.ApplicationClientID, gutil.ToJsonString(req))
-			return code.GetError(code.ApplicationClientBuiltInLoginPageURLImmutableError)
-		}
-		if !validateLoginPageURL(loginPageURL, req.RedirectURIs) {
-			glog.Errorf(ctx, "[svcapplicationclient.Update] 非法的自定义登录页地址, req:%s", gutil.ToJsonString(req))
-			return code.GetError(code.ApplicationClientLoginPageURLInvalidError)
-		}
+	noAppAccessPageURL := strings.TrimSpace(req.NoAppAccessPageURL)
+	loggedOutPageURL := strings.TrimSpace(req.LoggedOutPageURL)
+	if codeErr := validatePageURLFieldsForUpdate(ctx,
+		pageURLFields(loginPageURL, noAppAccessPageURL, loggedOutPageURL),
+		req.RedirectURIs, entity.Source.IsBuiltin(),
+	); codeErr != 0 {
+		glog.Errorf(ctx, "[svcapplicationclient.Update] 非法的自定义页面地址, clientID:%s, req:%s",
+			req.ApplicationClientID, gutil.ToJsonString(req))
+		return code.GetError(codeErr)
 	}
 
 	userID := req.Operator.UserID
@@ -374,6 +380,8 @@ func (svc *oAuthClientSvc) Update(ctx context.Context, req *dtoapplicationclient
 		PostLogoutRedirectURIs: model.PostLogoutRedirectURIList(emptyIfNil(req.PostLogoutRedirectURIs)),
 		BackChannelLogoutURI:   req.BackChannelLogoutURI,
 		LoginPageURL:           loginPageURL,
+		NoAppAccessPageURL:     noAppAccessPageURL,
+		LoggedOutPageURL:       loggedOutPageURL,
 		GrantTypes:             model.GrantTypeList(emptyIfNil(req.GrantTypes)),
 		ResponseTypes:          toResponseTypeList(req.ResponseTypes),
 		AllowedOrigins:         model.AllowedOriginList(emptyIfNil(req.AllowedOrigins)),
@@ -389,6 +397,8 @@ func (svc *oAuthClientSvc) Update(ctx context.Context, req *dtoapplicationclient
 		"post_logout_redirect_uris",
 		"back_channel_logout_uri",
 		"login_page_url",
+		"no_app_access_page_url",
+		"logged_out_page_url",
 		"grant_types",
 		"response_types",
 		"allowed_origins",
@@ -477,6 +487,8 @@ func buildDetailResp(db gormdao.DBGetter, ctx context.Context, entity *model.App
 		PostLogoutRedirectURIs:  entity.PostLogoutRedirectURIs.Strings(),
 		BackChannelLogoutURI:    entity.BackChannelLogoutURI,
 		LoginPageURL:            entity.LoginPageURL,
+		NoAppAccessPageURL:      entity.NoAppAccessPageURL,
+		LoggedOutPageURL:        entity.LoggedOutPageURL,
 		GrantTypes:              grantTypes,
 		ResponseTypes:           responseTypes,
 		TokenEndpointAuthMethod: entity.TokenEndpointAuthMethod,

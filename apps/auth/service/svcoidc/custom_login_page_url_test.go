@@ -8,6 +8,7 @@ package svcoidc
 import (
 	"context"
 	"errors"
+	"net/url"
 	"testing"
 	"time"
 
@@ -55,6 +56,20 @@ func newLoginPageURLTestSvc(t *testing.T, store *loginPageTestStore) *oidcAuthSv
 	return &oidcAuthSvc{db: dbclient.IamDB, provider: &OIDCProvider{Storage: storage}}
 }
 
+// loginPageTestRedirectURIs 返回夹具 client 的 redirect_uris：写路径的信任来源就是
+// 「同源 redirect_uri」（login_page_url 的 origin 必须属于某条 redirect_uris），运行期
+// oidcpage.Resolve 现在会复查这条同源约束，所以夹具必须按同款口径登记。
+func loginPageTestRedirectURIs(loginPageURL string) model.RedirectURIList {
+	uris := model.RedirectURIList{"https://app.example.com/callback"}
+	if u, err := url.Parse(loginPageURL); err == nil && u.Scheme != "" && u.Host != "" {
+		sameOrigin := u.Scheme + "://" + u.Host + "/callback"
+		if sameOrigin != uris[0] {
+			uris = append(uris, sameOrigin)
+		}
+	}
+	return uris
+}
+
 func seedLoginPageTestClient(t *testing.T, loginPageURL string, source model.ApplicationClientSource, status model.ApplicationClientStatus) {
 	t.Helper()
 	client := &model.ApplicationClientEntity{
@@ -63,7 +78,7 @@ func seedLoginPageTestClient(t *testing.T, loginPageURL string, source model.App
 		Issuer:                 loginPageTestIssuer,
 		Name:                   "自定义登录页客户端",
 		LoginPageURL:           loginPageURL,
-		RedirectURIs:           model.RedirectURIList{"https://app.example.com/callback"},
+		RedirectURIs:           loginPageTestRedirectURIs(loginPageURL),
 		PostLogoutRedirectURIs: model.PostLogoutRedirectURIList{},
 		GrantTypes:             model.GrantTypeList{model.GrantTypeAuthorizationCode},
 		ResponseTypes:          model.ResponseTypeList{model.ResponseTypeCode},

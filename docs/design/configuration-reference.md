@@ -281,7 +281,7 @@ install:
 | `cookieSecure` | SSO Cookie `Secure` 标志，生产（HTTPS）必须 true | false |
 | `cookieSameSite` | SSO Cookie SameSite：`lax`/`strict`/`none`（跨站 SSO 需 none + Secure） | lax |
 | `cookieDomain` | SSO Cookie Domain（跨子域共享时设置） | 空 |
-| `corsAllowOrigins` | `/oidc/*` 的 CORS 白名单（完整 origin 列表，带凭证）。留空 = 动态回显请求 Origin（带凭证），只适合内网/单租户；公网多租户应显式配。**配了自定义登录页（`loginPageURL`）且跨源时，该 origin 必须显式列入，否则登录页分流按未配置处理、回落统一登录页**（fail-closed） | 空 |
+| `corsAllowOrigins` | `/oidc/*` 的 CORS 白名单（完整 origin 列表，带凭证）。留空 = 动态回显请求 Origin（带凭证），只适合内网/单租户；公网多租户应显式配。**三个自定义页面地址（`loginPageURL` / `noAppAccessPageURL` / `loggedOutPageURL`）跨源时，该 origin 必须显式列入，否则该页分流按未配置处理、回落默认页**（fail-closed） | 空 |
 | `enableSSOSessionValidation` | 是否开启请求粒度 SSO 会话活性校验（需共享 Redis）。读取点是 `pkg/appassembly` 的 platform / tenant 路由组 | false |
 | `dedicatedD` / `pinnedTenant` / `hostBindingKillSwitch` | D 专用实例拓扑三件套（**仅 gateway 组合根读取**）：`dedicatedD=true` 标记 D 专用实例（此时 `pinnedTenant` 必填、缺则拒绝启动），`pinnedTenant` 绑定该实例承载的租户，`hostBindingKillSwitch=true` 只对 D 专用实例摘 D 流量返 503（不跳 resolver、不回退公共 gateway）。Host 解析本身**常开**（v3 去开关）。详见 §8.5 | `dedicatedD=false` / `pinnedTenant=""` / `hostBindingKillSwitch=false` |
 | `enforceAppAccess` | 是否开启**应用准入门禁**（`iam_user_application`）：登录期（`CompleteLogin`/`SelectTenant`/静默登录）与令牌签发兜底（`personPrivateClaims`）按判定式 `application.Usable` 校验，失败 fail-closed（登录期报 `110016`；授权码流 `access_denied`、刷新流 `invalid_grant`；静默登录渲染无权限页）。**关闭时准入数据照常写入但读取点不生效**。按「铺数据 → 观察 → 开门禁」三步上线，回滚只需改回 `false`；长期保留属技术债，见 [run-and-deploy.md](run-and-deploy.md) §2.5 | false |
@@ -348,7 +348,7 @@ flowchart TB
     DEPLOY -->|"跨子域"| DOMAIN["cookieDomain=.example.com<br/>+ Secure"]
 ```
 
-**自定义登录页（`application_client.login_page_url`）的 CORS 约束**：登录页 origin 与 issuer origin 不同时（跨源），该 origin 必须显式列入 `oidc.corsAllowOrigins`；未列入 → `/oidc/sso-login` 不跳自定义页、回落统一登录页（fail-closed，不再依赖「白名单空 = 动态回显任意 Origin」）。同源无需 CORS。Cookie 仍受本节的 SameSite / CookieDomain 约束（跨站需 `none` + `secure`）。
+**自定义页面地址（`application_client.login_page_url` / `no_app_access_page_url` / `logged_out_page_url`）的 CORS 约束**：页面 origin 与 issuer origin 不同时（跨源），该 origin 必须显式列入 `oidc.corsAllowOrigins`；未列入 → 该页回落默认（登录页回落统一登录页、无应用准入提示页回落 403 静态页、登出落地页回落 `/oidc/logged-out`）（fail-closed，不再依赖「白名单空 = 动态回显任意 Origin」）。同源无需 CORS。Cookie 仍受本节的 SameSite / CookieDomain 约束（跨站需 `none` + `secure`）。
 
 ### 8.3 aud 白名单与 JWKS 地址（以目录域为例）
 

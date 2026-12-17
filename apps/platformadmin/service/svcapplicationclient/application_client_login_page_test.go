@@ -40,13 +40,13 @@ func TestValidateLoginPageURL(t *testing.T) {
 		{name: "超长", raw: "https://app.example.com/" + strings.Repeat("a", 2048), want: false},
 	}
 	for _, c := range cases {
-		if got := validateLoginPageURL(c.raw, redirects); got != c.want {
-			t.Errorf("%s: validateLoginPageURL(%q) = %v, want %v", c.name, c.raw, got, c.want)
+		if got := validatePageURL(c.raw, redirects); got != c.want {
+			t.Errorf("%s: validatePageURL(%q) = %v, want %v", c.name, c.raw, got, c.want)
 		}
 	}
 
 	// 只把 redirect 绑成 http 则不能构成 https 登录页的信任来源（非 dev）。
-	if validateLoginPageURL("https://dev.example.com/login", []string{"http://dev.example.com/callback"}) {
+	if validatePageURL("https://dev.example.com/login", []string{"http://dev.example.com/callback"}) {
 		t.Error("http redirect_uri 的 origin 不应成为登录页信任来源")
 	}
 }
@@ -59,16 +59,16 @@ func TestValidateLoginPageURLDevAllowsHTTP(t *testing.T) {
 	t.Cleanup(func() { appconfig.Conf = prev })
 
 	redirects := []string{"http://localhost:4099/callback"}
-	if !validateLoginPageURL("http://localhost:4099/login", redirects) {
+	if !validatePageURL("http://localhost:4099/login", redirects) {
 		t.Fatal("dev 环境应允许 http 登录页地址（与 http redirect_uris 同源）")
 	}
-	if validateLoginPageURL("http://localhost:4099:8443/login", redirects) {
+	if validatePageURL("http://localhost:4099:8443/login", redirects) {
 		t.Fatal("端口不同仍应被拒")
 	}
 
 	appconfig.Conf = &pkgconfig.Config{Server: pkgconfig.Server{Env: "prod"}}
 	// 非 dev 的非 loopback http 必须被拒（loopback 例外见下一个测试）。
-	if validateLoginPageURL("http://app.example.com/login", []string{"http://app.example.com/callback"}) {
+	if validatePageURL("http://app.example.com/login", []string{"http://app.example.com/callback"}) {
 		t.Fatal("非 dev 环境非 loopback 的 http 必须被拒")
 	}
 }
@@ -81,13 +81,13 @@ func TestValidateLoginPageURLLoopbackHTTPAlwaysAllowed(t *testing.T) {
 	appconfig.Conf = nil // 模拟 gateway 聚合部署：platformadmin config 未加载
 	t.Cleanup(func() { appconfig.Conf = prev })
 
-	if !validateLoginPageURL("http://localhost:4099/login", []string{"http://localhost:4099/callback"}) {
+	if !validatePageURL("http://localhost:4099/login", []string{"http://localhost:4099/callback"}) {
 		t.Fatal("loopback http 应被允许（与同源 http redirect_uris 匹配）")
 	}
-	if !validateLoginPageURL("http://127.0.0.1:4099/login", []string{"http://127.0.0.1:4099/callback"}) {
+	if !validatePageURL("http://127.0.0.1:4099/login", []string{"http://127.0.0.1:4099/callback"}) {
 		t.Fatal("127.0.0.1 loopback http 应被允许")
 	}
-	if validateLoginPageURL("http://app.example.com/login", []string{"http://app.example.com/callback"}) {
+	if validatePageURL("http://app.example.com/login", []string{"http://app.example.com/callback"}) {
 		t.Fatal("非 loopback 的 http 仍必须被拒（即使 redirect_uris 有 http 同源）")
 	}
 }

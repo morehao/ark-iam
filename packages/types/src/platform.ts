@@ -139,6 +139,10 @@ export interface OAuthClientDetail extends OAuthClientItem {
   backChannelLogoutURI: string
   /** 自定义登录页地址（空串 = 使用统一登录页；非空须与已登记 HTTPS redirect_uris 同源） */
   loginPageURL: string
+  /** 无应用准入提示页地址（空串 = 使用平台默认 403 页；非空须与已登记 HTTPS redirect_uris 同源） */
+  noAppAccessPageURL: string
+  /** 登出落地页地址（空串 = 使用平台默认页面；非空须与已登记 HTTPS redirect_uris 同源） */
+  loggedOutPageURL: string
   responseTypes: string[]
   allowedOrigins: string[]
   /** 是否强制 PKCE（后端 model.ClientPKCEPolicy）：enable/disable。 */
@@ -160,6 +164,10 @@ export interface OAuthClientCreateReq {
   backChannelLogoutURI?: string
   /** 自定义登录页地址（留空 = 使用统一登录页；非空须与已登记 HTTPS redirect_uris 同源） */
   loginPageURL?: string
+  /** 无应用准入提示页地址（留空 = 使用平台默认 403 页；非空须与已登记 HTTPS redirect_uris 同源） */
+  noAppAccessPageURL?: string
+  /** 登出落地页地址（留空 = 使用平台默认页面；非空须与已登记 HTTPS redirect_uris 同源） */
+  loggedOutPageURL?: string
   grantTypes?: GrantType[]
   responseTypes?: string[]
   tokenEndpointAuthMethod?: TokenEndpointAuthMethod
@@ -183,6 +191,10 @@ export interface OAuthClientUpdateReq {
   backChannelLogoutURI?: string
   /** 自定义登录页地址（留空 = 使用统一登录页；非空须与已登记 HTTPS redirect_uris 同源） */
   loginPageURL?: string
+  /** 无应用准入提示页地址（留空 = 使用平台默认 403 页；非空须与已登记 HTTPS redirect_uris 同源） */
+  noAppAccessPageURL?: string
+  /** 登出落地页地址（留空 = 使用平台默认页面；非空须与已登记 HTTPS redirect_uris 同源） */
+  loggedOutPageURL?: string
   grantTypes?: GrantType[]
   responseTypes?: string[]
   tokenEndpointAuthMethod?: TokenEndpointAuthMethod

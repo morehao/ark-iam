@@ -12,6 +12,7 @@ import (
 	"github.com/morehao/ark-iam/pkg/model"
 	"github.com/morehao/ark-iam/pkg/sso"
 	"github.com/morehao/ark-iam/pkg/testsetup"
+	"github.com/morehao/golib/dbaccess/dbredis"
 	"github.com/morehao/golib/dbaccess/gormdao"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
@@ -60,6 +61,16 @@ func TestTerminateSessionFromRequestEnqueuesPreciseSidJobs(t *testing.T) {
 	if sloQueueContended(t) {
 		t.Skip("shared SLO queue is being consumed by a running logout worker; skip queue assertion")
 	}
+	// 隔离到独立 Redis 逻辑库（DB 5）——与 svcauth / tenant 的 SLO 队列测试同一做法。
+	// 共享 DB 0 的 iam:oidc:slo_queue 会被「别处跑过的 e2e / 停掉的 logout worker」留下的
+	// claimed-but-unacked pending（租约 1 分钟到期后回流）污染：ClaimLogout 抢到旧 job
+	// （sessionID 是上一次留下的 sid）→ 本用例断言失败 → 又把本轮 job 留在 pending →
+	// 下一轮继续失败（连锁）。隔离后队列从空开始，断言是确定性的。
+	oldRedisCli := dbclient.RedisCli
+	if err := dbclient.InitRedis(dbredis.RedisConfig{Service: "iam", Addr: "127.0.0.1:6379", DB: 5}, nil); err != nil {
+		t.Fatalf("init isolated redis db5: %v", err)
+	}
+	t.Cleanup(func() { dbclient.RedisCli = oldRedisCli })
 	ctx := context.Background()
 
 	users := []model.UserEntity{
