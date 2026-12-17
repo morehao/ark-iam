@@ -492,3 +492,47 @@ func seedPlatformTenant(t *testing.T, db *gorm.DB) {
 		t.Fatalf("seed platform tenant: %v", err)
 	}
 }
+
+// TestHostResolveBindingMatchesHostWithPort dev 的 console_binding.host 带端口（seed 用
+// url(oidc.issuer).Host / redirect_uri 的 Host：localhost:8100 / :4001 / :4002），而
+// NormalizeHost 会去端口（#146）。修复前：请求 Host localhost:8100 → 归一化 "localhost"
+// → 查不到任何 binding → 404（/install/status 都 404）。现在先按保留端口精确匹配。
+func TestHostResolveBindingMatchesHostWithPort(t *testing.T) {
+	app, db := newResolveTestApp(t)
+	seedBinding(t, db, "localhost:8100", model.ConsoleBindingKindPlatform, model.ConsoleBindingStatusEnable,
+		"tp", "http://localhost:8100/oidc")
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(app.HostResolveMiddleware())
+	r.GET("/v1/platform/ping", func(c *gin.Context) { c.String(200, "ok") })
+
+	req := httptest.NewRequest(http.MethodGet, "http://localhost:8100/v1/platform/ping", nil)
+	req.Host = "localhost:8100"
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("host with port should match console binding exactly, got %d", rec.Code)
+	}
+}
+
+// TestHostResolveBindingFallsBackToNormalizedHost 兼容旧写法：binding.host 是去端口的
+// 归一化 host 时，请求带端口仍应命中（端口剥离后的回退）。
+func TestHostResolveBindingFallsBackToNormalizedHost(t *testing.T) {
+	app, db := newResolveTestApp(t)
+	seedBinding(t, db, "platform.example.com", model.ConsoleBindingKindPlatform, model.ConsoleBindingStatusEnable,
+		"tp", "https://platform.example.com/oidc")
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(app.HostResolveMiddleware())
+	r.GET("/v1/platform/ping", func(c *gin.Context) { c.String(200, "ok") })
+
+	req := httptest.NewRequest(http.MethodGet, "http://platform.example.com:8443/v1/platform/ping", nil)
+	req.Host = "platform.example.com:8443"
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("normalized host fallback should match binding without port, got %d", rec.Code)
+	}
+}

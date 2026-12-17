@@ -97,9 +97,13 @@ type ApplicationClientEntity struct {
 	Issuer string `gorm:"column:issuer;type:varchar(256);not null;default:'';comment:所属issuer(平台client=平台issuer,D client=D issuer);创建后不可变" json:"issuer"`
 	Name   string `gorm:"column:name;type:varchar(256);not null;default:'';comment:客户端名称" json:"name"`
 
-	RedirectURIs            RedirectURIList           `gorm:"column:redirect_uris;type:json;serializer:json;not null;default:('[]');comment:授权回调地址" json:"redirectURIs"`
-	PostLogoutRedirectURIs  PostLogoutRedirectURIList `gorm:"column:post_logout_redirect_uris;type:json;serializer:json;not null;default:('[]');comment:登出回调地址" json:"postLogoutRedirectURIs"`
-	BackChannelLogoutURI    string                    `gorm:"column:back_channel_logout_uri;type:varchar(512);not null;default:'';comment:OIDC背信道登出通知地址" json:"backChannelLogoutURI"`
+	RedirectURIs           RedirectURIList           `gorm:"column:redirect_uris;type:json;serializer:json;not null;default:('[]');comment:授权回调地址" json:"redirectURIs"`
+	PostLogoutRedirectURIs PostLogoutRedirectURIList `gorm:"column:post_logout_redirect_uris;type:json;serializer:json;not null;default:('[]');comment:登出回调地址" json:"postLogoutRedirectURIs"`
+	BackChannelLogoutURI   string                    `gorm:"column:back_channel_logout_uri;type:varchar(512);not null;default:'';comment:OIDC背信道登出通知地址" json:"backChannelLogoutURI"`
+	// LoginPageURL 自定义登录页地址（绝对 URL；空串 = 使用统一登录页）。
+	// 只允许与该客户端某条已登记的 HTTPS redirect_uris 同源（不含 allowed_origins）。
+	// 写路径校验见 svcapplicationclient；/oidc/sso-login 分流时只读。
+	LoginPageURL            string                    `gorm:"column:login_page_url;type:varchar(2048);not null;default:'';comment:自定义登录页地址(空=统一登录页)" json:"loginPageURL"`
 	GrantTypes              GrantTypeList             `gorm:"column:grant_types;type:json;serializer:json;not null;default:('[\"authorization_code\"]');comment:授权类型" json:"grantTypes"`
 	ResponseTypes           ResponseTypeList          `gorm:"column:response_types;type:json;serializer:json;not null;default:('[\"code\"]');comment:响应类型" json:"responseTypes"`
 	TokenEndpointAuthMethod TokenEndpointAuthMethod   `gorm:"column:token_endpoint_auth_method;type:varchar(32);not null;default:'client_secret_basic';comment:令牌端点认证方式" json:"tokenEndpointAuthMethod"`

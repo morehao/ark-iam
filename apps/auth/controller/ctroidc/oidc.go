@@ -18,25 +18,48 @@ import (
 	"github.com/morehao/ark-iam/apps/auth/dto/dtooidc"
 	"github.com/morehao/ark-iam/apps/auth/middleware"
 	"github.com/morehao/ark-iam/apps/auth/service/svcoidc"
-	"github.com/morehao/ark-iam/pkg/oidckit"
 	"github.com/morehao/ark-iam/pkg/oidcctx"
+	"github.com/morehao/ark-iam/pkg/oidckit"
 	"github.com/morehao/ark-iam/pkg/sso"
 	"github.com/morehao/golib/biz/gcontext/gincontext"
 )
 
 // loginPageURL 返回当前请求应跳转的登录页地址（多 issuer）：
-// 优先用请求 Host 解析出的 issuer 域派生 `{issuerOrigin}/login`（D 租户自定义域登录停留在该域）；
-// 未命中（平台中央 / 单 issuer / 未启用 Host 绑定）回落全局 oidc.frontendLoginURL。
-// 理由：login-web 是 OP 登录 UI，凭证提交到「自身所在域」的 /oidc/login，其 base 来自自身域的
-// /config.json（issuer=自身域）。因此登录页必须与请求 issuer 同域，否则登录在中央域完成、回调
-// issuer 变中央，按 (issuer, code) 反查 D 的 client 会 client not found。见 configuration-reference §8.5。
+//   - **中央（静态）issuer**：登录门户是独立部署的 login-web，地址取 oidc.frontendLoginURL
+//     （本地 dev 的 issuer 是 http://localhost:8100/oidc，而 login-web 在 :4000 —— 不能按 issuer 派生）；
+//   - **D 租户（t 请求 Host 解析出的动态 issuer）**：登录门户随该域托管 → 派生 `{issuerOrigin}/login`；
+//     login-web 的凭证提交到「自身所在域」的 /oidc/login，其 base 来自自身域 /config.json（issuer=自身域），
+//     因此登录页必须与请求 issuer 同域，否则登录在中央域完成、回调 issuer 变中央，按 (issuer, code)
+//     反查 D 的 client 会 client not found。见 configuration-reference §8.5；
+//   - 未命中（无 issuer 上下文 / 单 issuer / 未启用 Host 绑定）→ 回落 oidc.frontendLoginURL。
 func loginPageURL(ctx *gin.Context) string {
 	if v, ok := oidcctx.IssuerFromContext(ctx.Request.Context()); ok && v != "" {
+		if config.Conf != nil && sameIssuerString(v, config.Conf.OIDC.Issuer) && config.Conf.OIDC.FrontendLoginURL != "" {
+			return config.Conf.OIDC.FrontendLoginURL
+		}
 		if u, err := url.Parse(v); err == nil && u.Scheme != "" && u.Host != "" {
 			return u.Scheme + "://" + u.Host + "/login"
 		}
 	}
 	return config.Conf.OIDC.FrontendLoginURL
+}
+
+// sameIssuerString 比较两个 issuer 是否同一（忽略尾斜杠差异）。
+func sameIssuerString(a, b string) bool {
+	return a != "" && b != "" && strings.TrimRight(a, "/") == strings.TrimRight(b, "/")
+}
+
+// loginPageURLFor 返回「带 authRequestID 去登录页」的最终跳转地址：
+//   - 该 client 配了自定义登录页且校验通过 → 用 ResolveLoginPageURL 的返回值（已带 authRequestID）；
+//   - 否则回落统一登录页 loginPageURL(ctx) + ?authRequestID=。
+//
+// 只在两个「需重新认证」分支（无 Cookie / 静默续登失败）调用；
+// authRequestID 为空的入口不走这里（无票据可解析 client，仍用 loginPageURL(ctx)）。
+func (ctr *OIDCCtr) loginPageURLFor(ctx *gin.Context, authRequestID string) string {
+	if u := ctr.oidcAuthSvc.ResolveLoginPageURL(ctx.Request.Context(), authRequestID); u != "" {
+		return u
+	}
+	return loginPageURL(ctx) + "?authRequestID=" + url.QueryEscape(authRequestID)
 }
 
 type OIDCCtr struct {
@@ -268,7 +291,7 @@ func (ctr *OIDCCtr) SSOLogin(ctx *gin.Context) {
 
 	sessionID, err := ctx.Cookie(sso.SessionCookieName)
 	if err != nil {
-		frontendURL := loginPageURL(ctx) + "?authRequestID=" + url.QueryEscape(authRequestID)
+		frontendURL := ctr.loginPageURLFor(ctx, authRequestID)
 		ctx.Redirect(302, frontendURL)
 		return
 	}
@@ -291,7 +314,7 @@ func (ctr *OIDCCtr) SSOLogin(ctx *gin.Context) {
 			sameSite = config.Conf.OIDC.CookieSameSiteMode()
 		}
 		sso.ClearSessionCookie(ctx, sso.SessionCookieName, domain, secure, sameSite)
-		frontendURL := loginPageURL(ctx) + "?authRequestID=" + url.QueryEscape(authRequestID)
+		frontendURL := ctr.loginPageURLFor(ctx, authRequestID)
 		ctx.Redirect(302, frontendURL)
 		return
 	}

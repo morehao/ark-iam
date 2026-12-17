@@ -1,6 +1,8 @@
 package router
 
 import (
+	"net/http"
+
 	"github.com/gin-gonic/gin"
 	authconfig "github.com/morehao/ark-iam/apps/auth/config"
 	"github.com/morehao/ark-iam/apps/auth/controller/ctroidc"
@@ -34,6 +36,16 @@ func InitOIDC(engine *gin.RouterGroup, ctr *ctroidc.OIDCCtr) {
 
 	oidcGroup := engine.Group("/oidc")
 	oidcGroup.Use(oidcCORS())
+	// 跨源自定义登录页的 CORS 预检：/oidc 的登录端点是 POST-only，Gin 对 OPTIONS 没有匹配路由 →
+	// 落到 NoRoute、**group 级的 oidcCORS() 不执行** → preflight 没有 ACAO 会被浏览器拦。
+	// 给这 6 个登录相关 POST 端点各补一条 OPTIONS 路由，让 CORS 中间件处理 preflight（204 abort）。
+	// （/oidc/authorize 是 GET、/oidc/oauth/token 等是 Any，本来就走同一中间件。）
+	for _, p := range []string{
+		"/login", "/login/selectTenant", "/login/changePassword",
+		"/registerPerson", "/createTenant", "/login-config",
+	} {
+		oidcGroup.OPTIONS(p, func(ctx *gin.Context) { ctx.Status(http.StatusNoContent) })
+	}
 	// 登录端点按 IP 频率限流（防暴力破解/CC，golib ratelimit；Redis 不可用时 fail-open）
 	oidcGroup.POST("/login", middleware.LoginRateLimit(), ctr.Login)
 	oidcGroup.POST("/login/selectTenant", ctr.SelectTenant)

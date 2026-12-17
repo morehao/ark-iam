@@ -377,6 +377,8 @@ flowchart LR
 | `/keys` | GET | JWKS：验证 ID Token / Access Token 签名的公钥集 |
 
 > 本系统还提供了 OIDC 规范之外的辅助端点：`POST /oidc/login`（登录页提交凭证）、`POST /oidc/login/selectTenant`（多租户选择）、`GET /oidc/sso-login`（SSO 免密续登）、`GET /oidc/logged-out`（登出落地页）。详见 [api-reference.md](api-reference.md)。
+>
+> `/oidc/sso-login` 在「需要重新认证」时默认 302 到统一登录页；若该 OAuth 客户端配了 `loginPageURL`（`application_client.login_page_url`），则 302 到自定义登录页 `loginPageURL?authRequestID=…`（认证仍走同一组 `/oidc/*` 端点）。见 [application-integration-guide.md](application-integration-guide.md) §13。
 
 ---
 

@@ -137,6 +137,8 @@ export interface OAuthClientDetail extends OAuthClientItem {
   redirectURIs: string[]
   postLogoutRedirectURIs: string[]
   backChannelLogoutURI: string
+  /** 自定义登录页地址（空串 = 使用统一登录页；非空须与已登记 HTTPS redirect_uris 同源） */
+  loginPageURL: string
   responseTypes: string[]
   allowedOrigins: string[]
   /** 是否强制 PKCE（后端 model.ClientPKCEPolicy）：enable/disable。 */
@@ -156,6 +158,8 @@ export interface OAuthClientCreateReq {
   redirectURIs?: string[]
   postLogoutRedirectURIs?: string[]
   backChannelLogoutURI?: string
+  /** 自定义登录页地址（留空 = 使用统一登录页；非空须与已登记 HTTPS redirect_uris 同源） */
+  loginPageURL?: string
   grantTypes?: GrantType[]
   responseTypes?: string[]
   tokenEndpointAuthMethod?: TokenEndpointAuthMethod
@@ -177,6 +181,8 @@ export interface OAuthClientUpdateReq {
   redirectURIs?: string[]
   postLogoutRedirectURIs?: string[]
   backChannelLogoutURI?: string
+  /** 自定义登录页地址（留空 = 使用统一登录页；非空须与已登记 HTTPS redirect_uris 同源） */
+  loginPageURL?: string
   grantTypes?: GrantType[]
   responseTypes?: string[]
   tokenEndpointAuthMethod?: TokenEndpointAuthMethod

@@ -191,6 +191,7 @@ export default function OAuthClientList() {
           redirectURIs: detail.redirectURIs || [],
           postLogoutRedirectURIs: detail.postLogoutRedirectURIs || [],
           backChannelLogoutURI: detail.backChannelLogoutURI || '',
+          loginPageURL: detail.loginPageURL || '',
           grantTypes: detail.grantTypes || [],
           responseTypes: detail.responseTypes || [],
           defaultScopes: detail.defaultScopes || [],
@@ -217,6 +218,7 @@ export default function OAuthClientList() {
         allowedOrigins: cleanStringList(values.allowedOrigins),
         defaultScopes: cleanStringList(values.defaultScopes),
         backChannelLogoutURI: String(values.backChannelLogoutURI || '').trim(),
+        loginPageURL: String(values.loginPageURL || '').trim(),
       }
       setSubmitLoading(true)
       if (editing) {
@@ -416,6 +418,14 @@ export default function OAuthClientList() {
             tooltip="OP 直接回调接入方的 back-channel logout 端点（服务端到服务端，不受浏览器登出影响）"
           >
             <Input placeholder="https://app.example.com/oidc/bc-logout" />
+          </Form.Item>
+          <Form.Item
+            name="loginPageURL"
+            label="自定义登录页地址"
+            extra="留空 = 使用统一登录页；必须与该客户端已登记的 HTTPS 回调地址同源"
+            rules={[{ type: 'url', message: '请输入合法的 URL' }]}
+          >
+            <Input placeholder="https://app.example.com/login" />
           </Form.Item>
 
           <Form.Item

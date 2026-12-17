@@ -25,8 +25,11 @@ import (
 )
 
 type appSeedApp struct {
-	clientCode string
-	allow      model.AppPersonCreateTenantPolicy
+	clientCode  string
+	allow       model.AppPersonCreateTenantPolicy
+	name        string
+	logoURL     string
+	homepageURL string
 }
 
 func newSeedDB(t *testing.T, apps []appSeedApp) *gorm.DB {
@@ -45,7 +48,8 @@ func newSeedDB(t *testing.T, apps []appSeedApp) *gorm.DB {
 		t.Fatalf("seed tenant_admin application: %v", err)
 	}
 	for _, a := range apps {
-		appEntity := &model.ApplicationEntity{Code: "app-" + a.clientCode, AllowPersonCreateTenant: a.allow}
+		appEntity := &model.ApplicationEntity{Code: "app-" + a.clientCode, AllowPersonCreateTenant: a.allow,
+			Name: a.name, LogoURL: a.logoURL, HomepageURL: a.homepageURL}
 		if err := db.Create(appEntity).Error; err != nil {
 			t.Fatalf("seed app %s: %v", a.clientCode, err)
 		}
@@ -331,6 +335,26 @@ func TestLoginConfig(t *testing.T) {
 		}
 		if res.AllowPersonCreateTenant {
 			t.Fatal("expected allowPersonCreateTenant=false")
+		}
+	})
+
+	t.Run("brand fields from application", func(t *testing.T) {
+		provider := newProvider(t)
+		db := newSeedDB(t, []appSeedApp{{clientCode: "cfg-brand", allow: model.AppPersonCreateTenantPolicyDisable,
+			name: "品牌应用", logoURL: "https://app.example.com/logo.png", homepageURL: "https://app.example.com"}})
+		authReq := newAuthReq(t, provider, "cfg-brand")
+		svc := registerSvc(provider, db, nil)
+		ginCtx, _ := gin.CreateTestContext(nil)
+		if ginCtx.Request == nil {
+			ginCtx.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+		}
+		ginCtx.Request, _ = http.NewRequest(http.MethodPost, "/oidc/login-config", nil)
+		res, err := svc.LoginConfig(requestCtx(ginCtx), authReq.GetID())
+		if err != nil {
+			t.Fatalf("LoginConfig: %v", err)
+		}
+		if res.AppName != "品牌应用" || res.AppLogoURL != "https://app.example.com/logo.png" || res.AppHomepageURL != "https://app.example.com" {
+			t.Fatalf("品牌字段缺失: %+v", res)
 		}
 	})
 

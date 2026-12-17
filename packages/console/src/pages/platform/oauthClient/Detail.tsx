@@ -154,6 +154,7 @@ export default function OAuthClientDetail() {
             {detail.postLogoutRedirectURIs?.join(', ') || '-'}
           </Descriptions.Item>
           <Descriptions.Item label="后端登出地址">{detail.backChannelLogoutURI || '-'}</Descriptions.Item>
+          <Descriptions.Item label="自定义登录页地址">{detail.loginPageURL || '-'}</Descriptions.Item>
           <Descriptions.Item label="响应类型">{detail.responseTypes?.join(', ') || '-'}</Descriptions.Item>
           <Descriptions.Item label="CORS 白名单" span={2}>
             {detail.allowedOrigins?.join(', ') || '-'}

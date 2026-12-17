@@ -24,6 +24,7 @@
 10. [常见问题（FAQ）](#10-常见问题faq)
 11. [形态 2：把 IAM 内嵌进业务单体应用](#11-形态-2把-iam-内嵌进业务单体应用)
 12. [前端组件接入（@ark-iam/ui · auth · api · types）](#12-前端组件接入ark-iamui--auth--api--types)
+13. [接入方自定义登录页（loginPageURL）](#13-接入方自定义登录页loginpageurl)
 
 ---
 
@@ -1231,3 +1232,77 @@ createRoot(el).render(<IamConsoleApp config={{ variant: 'tenant' }} />)
 **依赖要求**：`./console` 子路径把 `react / react-dom / antd / @ant-design/icons / react-router-dom` 作为 **peer**（由宿主提供，见 §12.7）；`@ark-iam/{ui,api,auth,types}` 已随门面包打进 dist。宿主记得在入口挂 `ConfigProvider`（或直接用 `AppShell`）——`IamConsoleApp` / `IamProvider` 已内置 `AppShell`（含主题），无需重复包裹。
 
 **子路径部署注意**：若 `basePath='/iam'`，Vite 构建需设 `base:'/iam/'`，否则 `/config.json` 拉取与静态资源路径可能 404——这与 §12 顶部「仓内 dev 走 src」的双轨约定一致。
+
+---
+
+## 13. 接入方自定义登录页（`loginPageURL`）
+
+默认所有接入方共用统一登录页（login-web 的 `LoginPage`）。如果你想让自己的应用使用自己的登录界面（品牌 / 布局 / 域名），可以按 **OAuth 客户端** 配置一个自定义登录页地址：**登录页 UI 由你自建，认证仍全部由 IAM 的 `/oidc/*` 端点完成**。
+
+### 13.1 怎么工作
+
+1. 用户在应用发起授权 → IAM 建 `authRequestID` 票据（Redis，`oidc.authRequestTTL` 默认 600 秒）。
+2. `/oidc/sso-login` 仍是唯一入口和判定点：有 SSO 会话且可续登 → 直接回 `continueURL`；**需要重新认证**（无 Cookie / `prompt=login` / `max_age` 超期）→ 302 到 `login_page_url?authRequestID=…`。
+3. 你的登录页从查询串读 `authRequestID`，调 `/oidc/*` 完成登录；拿到 `continueURL` 后整页跳转。
+4. `/oidc/authorize/callback` → `redirect_uri?code` → 用 code 换 token：与统一登录页完全一样。
+
+`authRequestID` 绑定 `client_id` / `redirect_uri` / PKCE challenge / state / nonce，有效期 600 秒。**不要自己拼 `redirect_uri` 或中转 code**，只用平台返回的 `continueURL`。
+
+### 13.2 配置
+
+平台管理台 → OAuth 客户端 → 编辑 →「自定义登录页地址」（接口字段 `loginPageURL`，空串 = 使用统一登录页）。
+写路径规则（服务端强校验）：
+
+- 必须是 **HTTPS** 绝对 URL；不带 query / fragment / userinfo；≤ 2048 字符；
+- **例外**：`server.env=dev` 或 loopback host（`localhost` / `127.x` / `::1`）允许 `http`（本地联调 / e2e；仍须与已登记的 http `redirect_uris` 同源）。生产一律 https；
+- origin 必须与**该客户端某条已登记的 HTTPS `redirect_uris`** 相同（**不是** `allowedOrigins`——它不是登录信任授权）；
+- 内置客户端（`source=builtin`）不可配置：写报 `100828`；运行期即使库里有值也走统一登录页；
+- 非法值报 `100827`。
+
+**跨源约束**（登录页 origin 与 issuer origin 不同时必须做）：
+
+- **CORS**：该 origin 必须**显式**列在部署配置 `oidc.corsAllowOrigins` 里，否则 IAM 会回落统一登录页（fail-closed）；同源（与 issuer 同 origin）无需 CORS。留空 ≠ 放行（不再接受「白名单空 = 带凭证动态回显任意 Origin」的旧兜底）。
+- **Cookie**：`iam_sso_session` 默认 host-only + SameSite=Lax。同站（同 registrable domain 的子域）可用；不同站需 `cookieSameSite: none` + `cookieSecure: true`，且受浏览器第三方 Cookie 策略影响。最稳的是同站子域，或把登录页挂在 issuer 同域路径下（反代）。
+- **多 issuer**：登录页要读**本域** `/config.json` 的 `issuer` / `oidcBase`（不要写死中央 issuer）。
+- 请求要带凭据：`credentials: 'include'`（axios `withCredentials: true`）。
+- IAM 已为登录相关的 6 个 POST 端点（`/oidc/login`、`/login-config`、`/login/selectTenant`、`/login/changePassword`、`/registerPerson`、`/createTenant`）处理 `OPTIONS` 预检（204 + ACAO），浏览器侧无需额外操作。
+
+### 13.3 自定义登录页最小契约
+
+从查询串取 `authRequestID`（参数名就是它）：
+
+| 步骤 | 调用 | 说明 |
+|---|---|---|
+| 取策略 / 品牌 | `POST /oidc/login-config` `{authRequestID}` | `allowPersonCreateTenant`、`appName`、`appLogoURL`、`appHomepageURL` |
+| 提交账密 | `POST /oidc/login` `{authRequestID, identifier, password}` | 返回 `OIDCLoginResp` |
+| 选租户 | `POST /oidc/login/selectTenant` `{authRequestID, tenantID}` | `requiresTenantSelection=true` 时 |
+| 首次改密 | `POST /oidc/login/changePassword` `{authRequestID, currentPassword, newPassword}` | `requiresPasswordChange=true` 时 |
+| 自助注册 | `POST /oidc/registerPerson` | 由 `login-config.allowPersonCreateTenant` 决定是否展示 |
+| 建租户 | `POST /oidc/createTenant` → 再 `selectTenant` | 零租户 person + `allowPersonCreateTenant` |
+| 完成 | `window.location.assign(resp.continueURL)` | 唯一出口 |
+
+**必须覆盖的 `OIDCLoginResp` 分支**：
+
+| 字段 | 你的页面要做什么 |
+|---|---|
+| `requiresPasswordChange: true` | 进入改密流程（当前密码 + 新密码），成功后回登录（会话已撤销） |
+| `requiresTenantSelection: true` + `tenants[]` | 展示租户列表（`recommendedTenantID` 可高亮）→ `/oidc/login/selectTenant` → `continueURL` |
+| `personID` 有值、`tenants` 空、`allowPersonCreateTenant: true` | 引导建租户 `/oidc/createTenant` → `selectTenant` |
+| `login-config.allowPersonCreateTenant` | 是否展示自助注册入口 |
+| `continueURL` | 整页跳转；不要自己拼 `redirect_uri` |
+| 非零业务码（HTTP 200 + 信封 code） | 展示 `msg`；107004 = 系统未初始化，去 `/install` |
+
+> 可以复用 `@ark-iam/login` 导出的 `oidcLogin` / `oidcSelectTenant` / `oidcChangePassword` / `registerPerson` / `createTenant` / `getLoginConfig` 与类型（`packages/login/src/api.ts`），不用自己写请求层。
+
+### 13.4 安全责任
+
+自定义登录页会收到用户输入的明文口令。配置 `loginPageURL` 等于**平台明确审核并授权**该 origin 收集口令（只有平台管理员能写这个字段）。你的登录页需要：HTTPS、无第三方脚本、不把口令写日志、不把口令发给除 IAM `/oidc/*` 之外的任何地方；登录页自身的安全漏洞由接入方负责。
+
+### 13.5 校验清单
+
+- [ ] 控制台保存 `loginPageURL` 成功，重新打开详情能看到
+- [ ] 已配的 client：authorize → 302 到 `loginPageURL?authRequestID=…` → 走通登录 → 回到原 `redirect_uri` 拿到 code
+- [ ] 未配的 client：还是统一登录页
+- [ ] 有有效 SSO Cookie：不弹自定义页，直接续登
+- [ ] 多租户 / 临时密码 / 零租户 / 自助注册 四个分支都能过
+- [ ] 跨源时：`oidc.corsAllowOrigins` 已含该 origin；真实浏览器里 Cookie 能落下、`/oidc/sso-login` 能静默续登

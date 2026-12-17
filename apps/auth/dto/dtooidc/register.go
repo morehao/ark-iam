@@ -46,4 +46,8 @@ type OIDCLoginConfigReq struct {
 // 后续可继续追加策略位字段。
 type OIDCLoginConfigResp struct {
 	AllowPersonCreateTenant bool `json:"allowPersonCreateTenant"` // 应用是否允许自助注册/创建租户
+	// AppName / AppLogoURL / AppHomepageURL 供接入方自定义登录页渲染品牌（来自 client 所属 application）。
+	AppName        string `json:"appName"`
+	AppLogoURL     string `json:"appLogoURL"`
+	AppHomepageURL string `json:"appHomepageURL"`
 }
