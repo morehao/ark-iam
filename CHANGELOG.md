@@ -1,5 +1,13 @@
 # Changelog
 
+## [v0.5.3] - 2026-12-17
+
+### Features
+
+- **auth**: 自定义无应用准入 403 页与登出落地页（noAppAccessPageURL / loggedOutPageURL） (#152)
+
+**Full Changelog**: https://github.com/morehao/ark-iam/compare/v0.5.2...v0.5.3
+
 ## [Unreleased]
 
 ### Features
