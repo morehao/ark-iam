@@ -103,7 +103,15 @@ type ApplicationClientEntity struct {
 	// LoginPageURL 自定义登录页地址（绝对 URL；空串 = 使用统一登录页）。
 	// 只允许与该客户端某条已登记的 HTTPS redirect_uris 同源（不含 allowed_origins）。
 	// 写路径校验见 svcapplicationclient；/oidc/sso-login 分流时只读。
-	LoginPageURL            string                    `gorm:"column:login_page_url;type:varchar(2048);not null;default:'';comment:自定义登录页地址(空=统一登录页)" json:"loginPageURL"`
+	LoginPageURL string `gorm:"column:login_page_url;type:varchar(2048);not null;default:'';comment:自定义登录页地址(空=统一登录页)" json:"loginPageURL"`
+	// NoAppAccessPageURL 无应用准入提示页地址（绝对 URL；空串 = 用平台 403 静态页）。
+	// 只允许与该客户端某条已登记的 HTTPS redirect_uris 同源（不含 allowed_origins）。
+	// 写路径校验见 svcapplicationclient；/oidc/sso-login 的 ErrSilentLoginNoAppAccess 分支只读。
+	NoAppAccessPageURL string `gorm:"column:no_app_access_page_url;type:varchar(2048);not null;default:'';comment:无应用准入提示页地址(空=平台默认403页)" json:"noAppAccessPageURL"`
+	// LoggedOutPageURL 登出落地页地址（绝对 URL；空串 = 统一登录页）。
+	// 只允许与该客户端某条已登记的 HTTPS redirect_uris 同源（不含 allowed_origins）。
+	// 写路径校验见 svcapplicationclient；登出分流时只读。
+	LoggedOutPageURL        string                    `gorm:"column:logged_out_page_url;type:varchar(2048);not null;default:'';comment:登出落地页地址(空=统一登录页)" json:"loggedOutPageURL"`
 	GrantTypes              GrantTypeList             `gorm:"column:grant_types;type:json;serializer:json;not null;default:('[\"authorization_code\"]');comment:授权类型" json:"grantTypes"`
 	ResponseTypes           ResponseTypeList          `gorm:"column:response_types;type:json;serializer:json;not null;default:('[\"code\"]');comment:响应类型" json:"responseTypes"`
 	TokenEndpointAuthMethod TokenEndpointAuthMethod   `gorm:"column:token_endpoint_auth_method;type:varchar(32);not null;default:'client_secret_basic';comment:令牌端点认证方式" json:"tokenEndpointAuthMethod"`

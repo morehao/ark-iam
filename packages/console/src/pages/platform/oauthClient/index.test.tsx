@@ -54,6 +54,8 @@ const detail: OAuthClientDetailType = {
   postLogoutRedirectURIs: ['http://localhost:4001/login'],
   backChannelLogoutURI: 'http://localhost:8100/oidc/bc-logout/platform',
   loginPageURL: '',
+  noAppAccessPageURL: '',
+  loggedOutPageURL: '',
   responseTypes: ['code'],
   allowedOrigins: [],
   requirePKCE: 'enable',
@@ -397,6 +399,116 @@ describe('自定义登录页地址（loginPageURL）', () => {
     const label = await screen.findByText('自定义登录页地址')
     const row = label.closest('tr') as HTMLElement
     expect(within(row).getByText('-')).toBeInTheDocument()
+  })
+})
+
+/**
+ * 无应用准入提示页地址 / 登出落地页地址：与 loginPageURL 同款（per-client 独立 URL，空串 = 平台默认页）。
+ * 编辑接口是全量覆盖，initialValues / payload 必须同时带上两个字段，否则保存会把已配置的地址清空。
+ */
+describe('无应用准入提示页地址 / 登出落地页地址', () => {
+  const customClient: OAuthClientItem = {
+    ...clients[0],
+    applicationClientID: 'c-custom',
+    code: 'my_client',
+    name: '自建客户端',
+    source: 'third_party',
+  }
+  const customDetail: OAuthClientDetailType = {
+    ...detail,
+    ...customClient,
+    redirectURIs: ['https://app.example.com/auth/callback'],
+    noAppAccessPageURL: 'https://app.example.com/no-access',
+    loggedOutPageURL: 'https://app.example.com/logged-out',
+  }
+  const pageHelp = '留空 = 使用平台默认页面；须与该客户端已登记的 HTTPS 回调地址同源'
+
+  beforeEach(() => {
+    mockGetOAuthClientPageList.mockResolvedValue({ list: [customClient], total: 1 })
+    mockGetOAuthClientDetail.mockResolvedValue(customDetail)
+  })
+
+  it('编辑态回填详情值，提交时原样带回', async () => {
+    renderApp(OAUTH_CLIENT_LIST_PATH)
+
+    fireEvent.click(await screen.findByText('编辑'))
+    const noAppAccessInput = await screen.findByPlaceholderText('https://app.example.com/no-access')
+    const loggedOutInput = screen.getByPlaceholderText('https://app.example.com/logged-out')
+    await waitFor(() => expect(noAppAccessInput).toHaveValue('https://app.example.com/no-access'))
+    expect(loggedOutInput).toHaveValue('https://app.example.com/logged-out')
+    expect(screen.getByText('无应用准入提示页地址')).toBeInTheDocument()
+    expect(screen.getByText('登出落地页地址')).toBeInTheDocument()
+    expect(screen.getAllByText(pageHelp)).toHaveLength(2)
+
+    const modal = document.querySelector('.ant-modal') as HTMLElement
+    fireEvent.click(modal.querySelector('.ant-modal-footer .ant-btn-primary') as HTMLElement)
+
+    await waitFor(() => expect(mockUpdateOAuthClient).toHaveBeenCalledTimes(1))
+    const payload = mockUpdateOAuthClient.mock.calls[0][0] as Record<string, unknown>
+    expect(payload.noAppAccessPageURL).toBe('https://app.example.com/no-access')
+    expect(payload.loggedOutPageURL).toBe('https://app.example.com/logged-out')
+  })
+
+  it('清空后提交空串（回落平台默认页）', async () => {
+    renderApp(OAUTH_CLIENT_LIST_PATH)
+
+    fireEvent.click(await screen.findByText('编辑'))
+    const noAppAccessInput = await screen.findByPlaceholderText('https://app.example.com/no-access')
+    const loggedOutInput = screen.getByPlaceholderText('https://app.example.com/logged-out')
+    await waitFor(() => expect(noAppAccessInput).toHaveValue('https://app.example.com/no-access'))
+    fireEvent.change(noAppAccessInput, { target: { value: '' } })
+    fireEvent.change(loggedOutInput, { target: { value: '' } })
+
+    const modal = document.querySelector('.ant-modal') as HTMLElement
+    fireEvent.click(modal.querySelector('.ant-modal-footer .ant-btn-primary') as HTMLElement)
+
+    await waitFor(() => expect(mockUpdateOAuthClient).toHaveBeenCalledTimes(1))
+    const payload = mockUpdateOAuthClient.mock.calls[0][0] as Record<string, unknown>
+    expect(payload.noAppAccessPageURL).toBe('')
+    expect(payload.loggedOutPageURL).toBe('')
+  })
+
+  it('非法 URL 被表单拦下，不发更新请求', async () => {
+    renderApp(OAUTH_CLIENT_LIST_PATH)
+
+    fireEvent.click(await screen.findByText('编辑'))
+    const noAppAccessInput = await screen.findByPlaceholderText('https://app.example.com/no-access')
+    await waitFor(() => expect(noAppAccessInput).toHaveValue('https://app.example.com/no-access'))
+    fireEvent.change(noAppAccessInput, { target: { value: 'not-a-url' } })
+
+    const modal = document.querySelector('.ant-modal') as HTMLElement
+    fireEvent.click(modal.querySelector('.ant-modal-footer .ant-btn-primary') as HTMLElement)
+
+    expect(await screen.findByText('请输入合法的 URL')).toBeInTheDocument()
+    expect(mockUpdateOAuthClient).not.toHaveBeenCalled()
+  })
+
+  it('详情页展示无应用准入提示页地址与登出落地页地址', async () => {
+    mockGetOAuthClientDetail.mockResolvedValue(customDetail)
+
+    renderApp(oauthClientDetailPath(customClient.applicationClientID))
+
+    const noAppAccessLabel = await screen.findByText('无应用准入提示页地址')
+    // 两字段同处一行 Descriptions（bordered：label 是 th、值是紧邻的 td），按单元格定位
+    const noAppAccessCell = noAppAccessLabel.closest('th')?.nextElementSibling as HTMLElement
+    expect(noAppAccessCell).toHaveTextContent('https://app.example.com/no-access')
+
+    const loggedOutLabel = screen.getByText('登出落地页地址')
+    const loggedOutCell = loggedOutLabel.closest('th')?.nextElementSibling as HTMLElement
+    expect(loggedOutCell).toHaveTextContent('https://app.example.com/logged-out')
+  })
+
+  it('详情页未配置时显示 -', async () => {
+    mockGetOAuthClientDetail.mockResolvedValue({ ...customDetail, noAppAccessPageURL: '', loggedOutPageURL: '' })
+    renderApp(oauthClientDetailPath(clients[0].applicationClientID))
+
+    const noAppAccessLabel = await screen.findByText('无应用准入提示页地址')
+    const noAppAccessCell = noAppAccessLabel.closest('th')?.nextElementSibling as HTMLElement
+    expect(noAppAccessCell).toHaveTextContent('-')
+
+    const loggedOutLabel = screen.getByText('登出落地页地址')
+    const loggedOutCell = loggedOutLabel.closest('th')?.nextElementSibling as HTMLElement
+    expect(loggedOutCell).toHaveTextContent('-')
   })
 })
 

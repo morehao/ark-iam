@@ -45,11 +45,11 @@ const (
 	ApplicationRoleTemplateInvalidError = 100765
 	// ApplicationOwnerInvalidError 应用归属非法：owner_type 取值不在白名单、或 owner_type=tenant 时
 	// owner_tenant_id 为空、或该归属租户不存在。归属是写菜单权（§5）的唯一依据，非法一律拒绝。
-	ApplicationOwnerInvalidError = 100766
-	ApplicationSecretCreateError = 100736
-	ApplicationSecretGetListError       = 100737
-	ApplicationSecretDeleteError        = 100738
-	ApplicationSecretNotExistError      = 100739
+	ApplicationOwnerInvalidError   = 100766
+	ApplicationSecretCreateError   = 100736
+	ApplicationSecretGetListError  = 100737
+	ApplicationSecretDeleteError   = 100738
+	ApplicationSecretNotExistError = 100739
 )
 
 // 租户应用订阅（tenant_application）
@@ -88,10 +88,22 @@ const (
 	// ApplicationClientBuiltInLoginPageURLImmutableError 内置客户端的登录页地址不可修改：
 	// 内置客户端是控制台的登录入口，改错会把控制台锁死。
 	ApplicationClientBuiltInLoginPageURLImmutableError = 100828
-	ApplicationClientSecretCreateError                = 100816
-	ApplicationClientSecretGetListError               = 100817
-	ApplicationClientSecretDeleteError                = 100818
-	ApplicationClientSecretNotExistError              = 100819
+	// 编号说明：100830-100832 已被 MachineUser* 占用（pkg/code/user.go），故本组 4 个
+	// 新码取 application client 段尾的空位（100829 与 100843-100845）。
+	// ApplicationClientNoAppAccessPageURLInvalidError 无应用准入提示页地址非法：必须是 HTTPS 绝对 URL，
+	// 且与该客户端已登记的 HTTPS redirect_uris 同源（allowed_origins 不算）。
+	ApplicationClientNoAppAccessPageURLInvalidError = 100829
+	// ApplicationClientBuiltInNoAppAccessPageURLImmutableError 内置客户端的无应用准入提示页地址不可修改。
+	ApplicationClientBuiltInNoAppAccessPageURLImmutableError = 100843
+	// ApplicationClientLoggedOutPageURLInvalidError 登出落地页地址非法：必须是 HTTPS 绝对 URL，
+	// 且与该客户端已登记的 HTTPS redirect_uris 同源（allowed_origins 不算）。
+	ApplicationClientLoggedOutPageURLInvalidError = 100844
+	// ApplicationClientBuiltInLoggedOutPageURLImmutableError 内置客户端的登出落地页地址不可修改。
+	ApplicationClientBuiltInLoggedOutPageURLImmutableError = 100845
+	ApplicationClientSecretCreateError                     = 100816
+	ApplicationClientSecretGetListError                    = 100817
+	ApplicationClientSecretDeleteError                     = 100818
+	ApplicationClientSecretNotExistError                   = 100819
 )
 
 const (
@@ -122,77 +134,81 @@ const (
 )
 
 var permissionErrorMsgMap = gerror.CodeMsgMap{
-	MenuCreateError:                                   "创建菜单失败",
-	MenuDeleteError:                                   "删除菜单失败",
-	MenuUpdateError:                                   "修改菜单失败",
-	MenuGetDetailError:                                "查看菜单详情失败",
-	MenuGetPageListError:                              "查看菜单列表失败",
-	MenuNotExistError:                                 "菜单不存在",
-	MenuAppNotOwnedError:                              "无权维护该应用的菜单（应用不归属当前租户或不存在）",
-	RoleCreateError:                                   "创建角色失败",
-	RoleDeleteError:                                   "删除角色失败",
-	RoleUpdateError:                                   "修改角色失败",
-	RoleGetDetailError:                                "查看角色详情失败",
-	RoleGetPageListError:                              "查看角色列表失败",
-	RoleNotExistError:                                 "角色不存在",
-	RoleDeleteBuiltinForbiddenError:                   "内置角色禁止删除",
-	RoleUpdateBuiltinForbiddenError:                   "内置角色禁止编辑",
-	ApplicationCreateError:                            "创建应用失败",
-	ApplicationDeleteError:                            "删除应用失败",
-	ApplicationUpdateError:                            "修改应用失败",
-	ApplicationGetDetailError:                         "查看应用详情失败",
-	ApplicationGetPageListError:                       "查看应用列表失败",
-	ApplicationNotExistError:                          "应用不存在",
-	ApplicationCodeInvalidError:                       "应用编码格式不正确（以小写字母开头，仅含小写字母、数字与下划线）",
-	TenantApplicationCreateError:                      "创建租户应用订阅失败",
-	TenantApplicationUpdateError:                      "修改租户应用订阅失败",
-	TenantApplicationDeleteError:                      "删除租户应用订阅失败",
-	TenantApplicationGetDetailError:                   "查看租户应用订阅详情失败",
-	TenantApplicationGetPageListError:                 "查看租户应用订阅列表失败",
-	TenantApplicationNotExistError:                    "租户应用订阅不存在",
-	TenantApplicationExistError:                       "该租户已订阅该应用",
-	TenantApplicationBuiltInErr:                       "内置应用的订阅由系统开通，不可删除（可改为「停用」）",
-	ApplicationBuiltInErr:                             "内置应用不可删除",
-	ApplicationBuiltInCodeImmutableError:              "内置应用的编码由平台版本定义，不可修改",
-	ApplicationRoleTemplateInvalidError:               "应用角色模板不合法（编码需小写字母开头且模板内唯一、名称非空且不超长、不得使用产品锚点编码）",
-	ApplicationOwnerInvalidError:                      "应用归属非法（ownerType 只能为 platform/tenant；ownerType=tenant 时须指定存在且非空的 ownerTenantID）",
-	ApplicationSecretCreateError:                      "创建应用密钥失败",
-	ApplicationSecretGetListError:                     "查看应用密钥列表失败",
-	ApplicationSecretDeleteError:                      "删除应用密钥失败",
-	ApplicationSecretNotExistError:                    "应用密钥不存在",
-	ApplicationClientCreateError:                      "创建OAuth客户端失败",
-	ApplicationClientDeleteError:                      "删除OAuth客户端失败",
-	ApplicationClientUpdateError:                      "修改OAuth客户端失败",
-	ApplicationClientGetDetailError:                   "查看OAuth客户端详情失败",
-	ApplicationClientGetPageListError:                 "查看OAuth客户端列表失败",
-	ApplicationClientNotExistError:                    "OAuth客户端不存在",
-	ApplicationClientBuiltInErr:                       "内置OAuth客户端不可删除",
-	ApplicationClientBuiltInCodeImmutableError:        "内置OAuth客户端的编码（= OIDC client_id）由平台版本定义，不可修改",
-	ApplicationClientAuthMethodInvalidError:           "令牌端点认证方式不合法（仅支持 client_secret_basic / client_secret_post / none）",
-	ApplicationClientBuiltInAuthMethodImmutableError:  "内置OAuth客户端是浏览器公共客户端，其令牌端点认证方式与强制 PKCE 由平台版本定义，不可修改",
-	ApplicationClientPublicClientSecretForbiddenError: "公共客户端（token_endpoint_auth_method=none）不支持客户端密钥",
-	ApplicationClientCodeInvalidError:                 "客户端编码格式不正确（以小写字母开头，仅含小写字母与下划线）",
-	ApplicationClientLoginPageURLInvalidError:         "自定义登录页地址不合法（须为 HTTPS 绝对 URL，且与该客户端已登记的 HTTPS 回调地址同源，不带参数）",
-	ApplicationClientBuiltInLoginPageURLImmutableError: "内置OAuth客户端的登录页地址由平台版本定义，不可修改",
-	ApplicationClientSecretCreateError:                "创建OAuth客户端密钥失败",
-	ApplicationClientSecretGetListError:               "查看OAuth客户端密钥列表失败",
-	ApplicationClientSecretDeleteError:                "删除OAuth客户端密钥失败",
-	ApplicationClientSecretNotExistError:              "OAuth客户端密钥不存在",
-	RoleMenuCreateError:                               "创建角色菜单关联失败",
-	RoleMenuDeleteError:                               "删除角色菜单关联失败",
-	RoleMenuGetPageListError:                          "查看角色菜单关联列表失败",
-	RoleMenuNotExistError:                             "角色菜单关联不存在",
-	RoleMenuAdminVisibilityForbiddenError:             "普通角色无法授权管理员可见性菜单",
-	RoleUserCreateError:                               "创建角色用户关联失败",
-	RoleUserDeleteError:                               "删除角色用户关联失败",
-	RoleUserGetListError:                              "查看角色用户列表失败",
-	RoleUserNotExistError:                             "角色用户不存在",
-	UserApplicationReplaceError:                       "更新用户应用准入失败",
-	UserApplicationGetListError:                       "查看用户应用准入清单失败",
-	UserApplicationNotSubscribedError:                 "目标应用未订阅或已停用，不可准入",
-	UserApplicationLastAdminForbiddenError:            "撤销该准入会使租户失去最后一个内置管理员，已拒绝",
-	RoleApplicationCreateError:                        "创建角色应用关联失败",
-	RoleApplicationGetListError:                       "查看角色应用列表失败",
-	RoleApplicationDeleteError:                        "删除角色应用关联失败",
-	RoleApplicationNotExistError:                      "角色应用关联不存在",
+	MenuCreateError:                                          "创建菜单失败",
+	MenuDeleteError:                                          "删除菜单失败",
+	MenuUpdateError:                                          "修改菜单失败",
+	MenuGetDetailError:                                       "查看菜单详情失败",
+	MenuGetPageListError:                                     "查看菜单列表失败",
+	MenuNotExistError:                                        "菜单不存在",
+	MenuAppNotOwnedError:                                     "无权维护该应用的菜单（应用不归属当前租户或不存在）",
+	RoleCreateError:                                          "创建角色失败",
+	RoleDeleteError:                                          "删除角色失败",
+	RoleUpdateError:                                          "修改角色失败",
+	RoleGetDetailError:                                       "查看角色详情失败",
+	RoleGetPageListError:                                     "查看角色列表失败",
+	RoleNotExistError:                                        "角色不存在",
+	RoleDeleteBuiltinForbiddenError:                          "内置角色禁止删除",
+	RoleUpdateBuiltinForbiddenError:                          "内置角色禁止编辑",
+	ApplicationCreateError:                                   "创建应用失败",
+	ApplicationDeleteError:                                   "删除应用失败",
+	ApplicationUpdateError:                                   "修改应用失败",
+	ApplicationGetDetailError:                                "查看应用详情失败",
+	ApplicationGetPageListError:                              "查看应用列表失败",
+	ApplicationNotExistError:                                 "应用不存在",
+	ApplicationCodeInvalidError:                              "应用编码格式不正确（以小写字母开头，仅含小写字母、数字与下划线）",
+	TenantApplicationCreateError:                             "创建租户应用订阅失败",
+	TenantApplicationUpdateError:                             "修改租户应用订阅失败",
+	TenantApplicationDeleteError:                             "删除租户应用订阅失败",
+	TenantApplicationGetDetailError:                          "查看租户应用订阅详情失败",
+	TenantApplicationGetPageListError:                        "查看租户应用订阅列表失败",
+	TenantApplicationNotExistError:                           "租户应用订阅不存在",
+	TenantApplicationExistError:                              "该租户已订阅该应用",
+	TenantApplicationBuiltInErr:                              "内置应用的订阅由系统开通，不可删除（可改为「停用」）",
+	ApplicationBuiltInErr:                                    "内置应用不可删除",
+	ApplicationBuiltInCodeImmutableError:                     "内置应用的编码由平台版本定义，不可修改",
+	ApplicationRoleTemplateInvalidError:                      "应用角色模板不合法（编码需小写字母开头且模板内唯一、名称非空且不超长、不得使用产品锚点编码）",
+	ApplicationOwnerInvalidError:                             "应用归属非法（ownerType 只能为 platform/tenant；ownerType=tenant 时须指定存在且非空的 ownerTenantID）",
+	ApplicationSecretCreateError:                             "创建应用密钥失败",
+	ApplicationSecretGetListError:                            "查看应用密钥列表失败",
+	ApplicationSecretDeleteError:                             "删除应用密钥失败",
+	ApplicationSecretNotExistError:                           "应用密钥不存在",
+	ApplicationClientCreateError:                             "创建OAuth客户端失败",
+	ApplicationClientDeleteError:                             "删除OAuth客户端失败",
+	ApplicationClientUpdateError:                             "修改OAuth客户端失败",
+	ApplicationClientGetDetailError:                          "查看OAuth客户端详情失败",
+	ApplicationClientGetPageListError:                        "查看OAuth客户端列表失败",
+	ApplicationClientNotExistError:                           "OAuth客户端不存在",
+	ApplicationClientBuiltInErr:                              "内置OAuth客户端不可删除",
+	ApplicationClientBuiltInCodeImmutableError:               "内置OAuth客户端的编码（= OIDC client_id）由平台版本定义，不可修改",
+	ApplicationClientAuthMethodInvalidError:                  "令牌端点认证方式不合法（仅支持 client_secret_basic / client_secret_post / none）",
+	ApplicationClientBuiltInAuthMethodImmutableError:         "内置OAuth客户端是浏览器公共客户端，其令牌端点认证方式与强制 PKCE 由平台版本定义，不可修改",
+	ApplicationClientPublicClientSecretForbiddenError:        "公共客户端（token_endpoint_auth_method=none）不支持客户端密钥",
+	ApplicationClientCodeInvalidError:                        "客户端编码格式不正确（以小写字母开头，仅含小写字母与下划线）",
+	ApplicationClientLoginPageURLInvalidError:                "自定义登录页地址不合法（须为 HTTPS 绝对 URL，且与该客户端已登记的 HTTPS 回调地址同源，不带参数）",
+	ApplicationClientBuiltInLoginPageURLImmutableError:       "内置OAuth客户端的登录页地址由平台版本定义，不可修改",
+	ApplicationClientNoAppAccessPageURLInvalidError:          "无应用准入提示页地址不合法（须为 HTTPS 绝对 URL，且与该客户端已登记的 HTTPS 回调地址同源，不带参数）",
+	ApplicationClientBuiltInNoAppAccessPageURLImmutableError: "内置OAuth客户端的无应用准入提示页地址由平台版本定义，不可修改",
+	ApplicationClientLoggedOutPageURLInvalidError:            "登出落地页地址不合法（须为 HTTPS 绝对 URL，且与该客户端已登记的 HTTPS 回调地址同源，不带参数）",
+	ApplicationClientBuiltInLoggedOutPageURLImmutableError:   "内置OAuth客户端的登出落地页地址由平台版本定义，不可修改",
+	ApplicationClientSecretCreateError:                       "创建OAuth客户端密钥失败",
+	ApplicationClientSecretGetListError:                      "查看OAuth客户端密钥列表失败",
+	ApplicationClientSecretDeleteError:                       "删除OAuth客户端密钥失败",
+	ApplicationClientSecretNotExistError:                     "OAuth客户端密钥不存在",
+	RoleMenuCreateError:                                      "创建角色菜单关联失败",
+	RoleMenuDeleteError:                                      "删除角色菜单关联失败",
+	RoleMenuGetPageListError:                                 "查看角色菜单关联列表失败",
+	RoleMenuNotExistError:                                    "角色菜单关联不存在",
+	RoleMenuAdminVisibilityForbiddenError:                    "普通角色无法授权管理员可见性菜单",
+	RoleUserCreateError:                                      "创建角色用户关联失败",
+	RoleUserDeleteError:                                      "删除角色用户关联失败",
+	RoleUserGetListError:                                     "查看角色用户列表失败",
+	RoleUserNotExistError:                                    "角色用户不存在",
+	UserApplicationReplaceError:                              "更新用户应用准入失败",
+	UserApplicationGetListError:                              "查看用户应用准入清单失败",
+	UserApplicationNotSubscribedError:                        "目标应用未订阅或已停用，不可准入",
+	UserApplicationLastAdminForbiddenError:                   "撤销该准入会使租户失去最后一个内置管理员，已拒绝",
+	RoleApplicationCreateError:                               "创建角色应用关联失败",
+	RoleApplicationGetListError:                              "查看角色应用列表失败",
+	RoleApplicationDeleteError:                               "删除角色应用关联失败",
+	RoleApplicationNotExistError:                             "角色应用关联不存在",
 }

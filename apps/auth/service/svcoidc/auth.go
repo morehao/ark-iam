@@ -31,6 +31,10 @@ type OIDCAuthSvc interface {
 	// ResolveLoginPageURL 返回 authRequest 对应的自定义登录页跳转地址（已带 authRequestID）；
 	// 无自定义配置 / 任一校验不通过返回 ""，调用方回落 loginPageURL(ctx)（统一登录页）。
 	ResolveLoginPageURL(ctx context.Context, authRequestID string) string
+	// ResolveNoAppAccessPageURL 返回 authRequest 对应的「无应用准入 403 页」自定义地址
+	// （不带任何参数，调用方按固定契约拼 ?error=no_app_access）；无自定义配置 / 任一校验
+	// 不通过返回 ""，调用方保持原 HTTP 403 + noAppAccessHTML。
+	ResolveNoAppAccessPageURL(ctx context.Context, authRequestID string) string
 }
 
 // errSilentLoginNotAllowed 标记静默登录被拒（prompt=login / max_age 超期），

@@ -258,6 +258,11 @@ func setSSOSessionCookie(ctx *gin.Context, sessionID string) {
 	sso.SetSessionCookie(ctx, sso.SessionCookieName, sessionID, ttl, domain, secure, sameSite)
 }
 
+// noAppAccessErrorCode 是「无应用准入提示页」的固定展示契约（403 自定义页 302 时
+// 追加的唯一参数 ?error=no_app_access）。常量，不从请求参数复制；接入方只能用于展示，
+// 禁止据此作权限判断。见 verdict §2。
+const noAppAccessErrorCode = "no_app_access"
+
 // noAppAccessHTML 无应用准入提示页（静默登录被拒时渲染，HTTP 403）。
 // 纯静态文案：不回显 client_id / authRequestID 等参数，避免反射型注入。
 const noAppAccessHTML = `<!DOCTYPE html>
@@ -301,6 +306,22 @@ func (ctr *OIDCCtr) SSOLogin(ctx *gin.Context) {
 		// 无应用准入（本次客户端应用下没有任何有准入的租户）：直接渲染提示页。
 		// 不能走下面「清 cookie 回登录页」的分支——重新登录仍会得到同一结论，会形成登录死循环（AC-5）。
 		if errors.Is(err, svcoidc.ErrSilentLoginNoAppAccess) {
+			// 该 client 配了「无应用准入提示页」且运行期校验通过 → 302 到自定义页，
+			// 固定追加展示契约 ?error=no_app_access（常量，不从请求参数复制；不传任何
+			// authRequestID / client_id / state 等）；Referrer-Policy 防原始
+			// /oidc/sso-login?authRequestID= 经 Referer 泄露。
+			// 未配置 / 校验不过 → 原 HTTP 403 + noAppAccessHTML（逐字节不变）。
+			if u := ctr.oidcAuthSvc.ResolveNoAppAccessPageURL(ctx.Request.Context(), authRequestID); u != "" {
+				target, parseErr := url.Parse(u)
+				if parseErr == nil {
+					q := target.Query()
+					q.Set("error", noAppAccessErrorCode)
+					target.RawQuery = q.Encode()
+					ctx.Header("Referrer-Policy", "no-referrer")
+					ctx.Redirect(http.StatusFound, target.String())
+					return
+				}
+			}
 			ctx.Header("Content-Type", "text/html; charset=utf-8")
 			ctx.String(http.StatusForbidden, noAppAccessHTML)
 			return
@@ -384,12 +405,37 @@ func oidcStripPrefix(path string) string {
 // 先清除 SSO 中心会话 cookie（L2），再交给 provider 完成协议侧登出。
 // 无 id_token_hint 时，把 SSO cookie 会话 ID 放入 request context，
 // 供 storage 回退按会话确定撤销目标（H15）。
+//
+// 另外记录「本次是否显式提供了 post_logout_redirect_uri」的请求元数据（query 或 POST form
+// 任一，口径与 OP 的 ParseEndSessionRequest 一致）：OP 会把 state 合并进默认 RedirectURI
+// （/oidc/logged-out?state=abc），不能靠比对 RedirectURI 区分「默认 vs 显式」。
+// 该元数据只用于限制「自定义登出落地页」的替换，绝不当目标地址 / 身份来源。
 func (ctr *OIDCCtr) EndSession(ctx *gin.Context) {
 	if sessionID, err := ctx.Cookie(sso.SessionCookieName); err == nil && sessionID != "" {
 		gincontext.WithRequestValue(ctx, oidcop.SSOSessionHintKey, sessionID)
 	}
+	if endSessionHasExplicitPostLogoutRedirectURI(ctx.Request) {
+		gincontext.WithRequestValue(ctx, oidcop.ExplicitPostLogoutRedirectKey, true)
+	}
 	clearSSOCookie(ctx)
 	ctr.ProviderHandler()(ctx)
+}
+
+// endSessionHasExplicitPostLogoutRedirectURI 判断 end_session 请求是否显式提供了
+// post_logout_redirect_uri：query 或 POST form 任一给出非空值即 true。
+//
+// r.ParseForm 与 OP（zitadel op.ParseEndSessionRequest）的解析口径一致：把 query 与
+// urlencoded body 合并进 r.Form（幂等，provider 之后再 ParseForm 不受影响）。值为空串
+// 等于 OP 的「未提供」（会走默认登出路径），故只认非空值。
+func endSessionHasExplicitPostLogoutRedirectURI(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if err := r.ParseForm(); err != nil {
+		// 解析失败时 OP 的 ParseEndSessionRequest 也会报错返回，不会走到 storage。
+		return false
+	}
+	return r.Form.Get("post_logout_redirect_uri") != ""
 }
 
 // LoggedOut 处理登出完成回跳（DefaultLogoutRedirectURI=/oidc/logged-out）：

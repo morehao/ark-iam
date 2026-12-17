@@ -29,6 +29,9 @@ type fakeOIDCAuthSvc struct {
 	changePassword         func(ctx context.Context, req *dtooidc.OIDCChangePasswordReq) error
 	loginConfig            func(ctx context.Context, authRequestID string) (*dtooidc.OIDCLoginConfigResp, error)
 	resolveLoginPageURL    func(ctx context.Context, authRequestID string) string
+	// resolveNoAppAccessPageURL 对应 svcoidc.OIDCAuthSvc.ResolveNoAppAccessPageURL；
+	// 未设置 → 返回 ""（等价于未配置自定义 403 页 → 原 403 + noAppAccessHTML）。
+	resolveNoAppAccessPageURL func(ctx context.Context, authRequestID string) string
 }
 
 func (f *fakeOIDCAuthSvc) CompleteLogin(ctx context.Context, req *dtooidc.OIDCLoginReq) (*dtooidc.OIDCLoginResp, error) {
@@ -80,6 +83,13 @@ func (f *fakeOIDCAuthSvc) LoginConfig(ctx context.Context, authRequestID string)
 func (f *fakeOIDCAuthSvc) ResolveLoginPageURL(ctx context.Context, authRequestID string) string {
 	if f.resolveLoginPageURL != nil {
 		return f.resolveLoginPageURL(ctx, authRequestID)
+	}
+	return ""
+}
+
+func (f *fakeOIDCAuthSvc) ResolveNoAppAccessPageURL(ctx context.Context, authRequestID string) string {
+	if f.resolveNoAppAccessPageURL != nil {
+		return f.resolveNoAppAccessPageURL(ctx, authRequestID)
 	}
 	return ""
 }

@@ -890,20 +890,24 @@ const docTemplateplatformadmin = `{
                     {
                         "enum": [
                             "oidc",
-                            "oauth2"
+                            "oauth2",
+                            "external"
                         ],
                         "type": "string",
                         "x-enum-comments": {
+                            "ConnectorProtocolExternal": "外部主体联邦：服务端静默换取（如小程序 openid），不走浏览器跳转授权",
                             "ConnectorProtocolOAuth2": "OAuth2 协议",
                             "ConnectorProtocolOIDC": "OIDC 协议"
                         },
                         "x-enum-descriptions": [
                             "OIDC 协议",
-                            "OAuth2 协议"
+                            "OAuth2 协议",
+                            "外部主体联邦：服务端静默换取（如小程序 openid），不走浏览器跳转授权"
                         ],
                         "x-enum-varnames": [
                             "ConnectorProtocolOIDC",
-                            "ConnectorProtocolOAuth2"
+                            "ConnectorProtocolOAuth2",
+                            "ConnectorProtocolExternal"
                         ],
                         "description": "协议类型",
                         "name": "protocol",
@@ -1008,20 +1012,24 @@ const docTemplateplatformadmin = `{
                     {
                         "enum": [
                             "oidc",
-                            "oauth2"
+                            "oauth2",
+                            "external"
                         ],
                         "type": "string",
                         "x-enum-comments": {
+                            "ConnectorProtocolExternal": "外部主体联邦：服务端静默换取（如小程序 openid），不走浏览器跳转授权",
                             "ConnectorProtocolOAuth2": "OAuth2 协议",
                             "ConnectorProtocolOIDC": "OIDC 协议"
                         },
                         "x-enum-descriptions": [
                             "OIDC 协议",
-                            "OAuth2 协议"
+                            "OAuth2 协议",
+                            "外部主体联邦：服务端静默换取（如小程序 openid），不走浏览器跳转授权"
                         ],
                         "x-enum-varnames": [
                             "ConnectorProtocolOIDC",
-                            "ConnectorProtocolOAuth2"
+                            "ConnectorProtocolOAuth2",
+                            "ConnectorProtocolExternal"
                         ],
                         "description": "协议类型",
                         "name": "protocol",
@@ -1322,6 +1330,7 @@ const docTemplateplatformadmin = `{
                         "enum": [
                             "primary",
                             "alias",
+                            "discovery",
                             "branded"
                         ],
                         "type": "string",
@@ -1332,11 +1341,13 @@ const docTemplateplatformadmin = `{
                         "x-enum-descriptions": [
                             "主域：每 active D 租户恰一个 active primary；作为 issuer 来源",
                             "别名：302 到 primary，不签 token",
+                            "",
                             ""
                         ],
                         "x-enum-varnames": [
                             "DomainRolePrimary",
                             "DomainRoleAlias",
+                            "DomainRoleDiscovery",
                             "DomainRoleBranded"
                         ],
                         "name": "domainRole",
@@ -1633,6 +1644,49 @@ const docTemplateplatformadmin = `{
                     }
                 ],
                 "responses": {}
+            }
+        },
+        "/v1/platform/domains/{domainID}/switch-primary": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "域名管理"
+                ],
+                "summary": "原子切主域（S11）：把目标 primary 切成当前主域，旧域退出签发进入只读验签态",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "目标主域ID",
+                        "name": "domainID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dtodomain.DomainActionResp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
             }
         },
         "/v1/platform/domains/{domainID}/tls-ready": {
@@ -2985,6 +3039,18 @@ const docTemplateplatformadmin = `{
                     "description": "应用名称",
                     "type": "string"
                 },
+                "ownerTenantID": {
+                    "description": "归属租户 id（owner_type=tenant 时非空；immutable，仅展示）",
+                    "type": "string"
+                },
+                "ownerType": {
+                    "description": "归属类型: platform-平台, tenant-租户（immutable，仅展示）",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.AppOwnerType"
+                        }
+                    ]
+                },
                 "roleTemplate": {
                     "description": "应用角色模板（跨系统授权契约值：code + 展示名）",
                     "type": "array",
@@ -3137,6 +3203,18 @@ const docTemplateplatformadmin = `{
                     "description": "应用名称",
                     "type": "string"
                 },
+                "ownerTenantID": {
+                    "description": "归属租户 id（owner_type=tenant 时非空；immutable，仅展示）",
+                    "type": "string"
+                },
+                "ownerType": {
+                    "description": "归属类型: platform-平台, tenant-租户（immutable，仅展示）",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.AppOwnerType"
+                        }
+                    ]
+                },
                 "roleTemplate": {
                     "description": "应用角色模板（跨系统授权契约值：code + 展示名）",
                     "type": "array",
@@ -3215,8 +3293,20 @@ const docTemplateplatformadmin = `{
                         "$ref": "#/definitions/model.GrantType"
                     }
                 },
+                "loggedOutPageURL": {
+                    "description": "登出落地页地址（留空 = 统一登录页；须与已登记 HTTPS redirect_uris 同源）",
+                    "type": "string"
+                },
+                "loginPageURL": {
+                    "description": "自定义登录页地址（留空 = 统一登录页；须与已登记 HTTPS redirect_uris 同源）",
+                    "type": "string"
+                },
                 "name": {
                     "description": "客户端名称",
+                    "type": "string"
+                },
+                "noAppAccessPageURL": {
+                    "description": "无应用准入提示页地址（留空 = 平台默认 403 页；须与已登记 HTTPS redirect_uris 同源）",
                     "type": "string"
                 },
                 "operator": {
@@ -3343,8 +3433,20 @@ const docTemplateplatformadmin = `{
                         "$ref": "#/definitions/model.GrantType"
                     }
                 },
+                "loggedOutPageURL": {
+                    "description": "登出落地页地址（空 = 统一登录页）",
+                    "type": "string"
+                },
+                "loginPageURL": {
+                    "description": "自定义登录页地址（空 = 统一登录页）",
+                    "type": "string"
+                },
                 "name": {
                     "description": "客户端名称",
+                    "type": "string"
+                },
+                "noAppAccessPageURL": {
+                    "description": "无应用准入提示页地址（空 = 平台默认 403 页）",
                     "type": "string"
                 },
                 "postLogoutRedirectURIs": {
@@ -3470,8 +3572,20 @@ const docTemplateplatformadmin = `{
                         "$ref": "#/definitions/model.GrantType"
                     }
                 },
+                "loggedOutPageURL": {
+                    "description": "登出落地页地址（留空 = 统一登录页；须与已登记 HTTPS redirect_uris 同源）",
+                    "type": "string"
+                },
+                "loginPageURL": {
+                    "description": "自定义登录页地址（留空 = 统一登录页；须与已登记 HTTPS redirect_uris 同源）",
+                    "type": "string"
+                },
                 "name": {
                     "description": "客户端名称",
+                    "type": "string"
+                },
+                "noAppAccessPageURL": {
+                    "description": "无应用准入提示页地址（留空 = 平台默认 403 页；须与已登记 HTTPS redirect_uris 同源）",
                     "type": "string"
                 },
                 "operator": {
@@ -4222,6 +4336,17 @@ const docTemplateplatformadmin = `{
                             "$ref": "#/definitions/model.ConnectorSyncProfileFlag"
                         }
                     ]
+                }
+            }
+        },
+        "dtodomain.DomainActionResp": {
+            "type": "object",
+            "properties": {
+                "domainId": {
+                    "type": "string"
+                },
+                "status": {
+                    "$ref": "#/definitions/model.DomainStatus"
                 }
             }
         },
@@ -5957,19 +6082,23 @@ const docTemplateplatformadmin = `{
             "type": "string",
             "enum": [
                 "oidc",
-                "oauth2"
+                "oauth2",
+                "external"
             ],
             "x-enum-comments": {
+                "ConnectorProtocolExternal": "外部主体联邦：服务端静默换取（如小程序 openid），不走浏览器跳转授权",
                 "ConnectorProtocolOAuth2": "OAuth2 协议",
                 "ConnectorProtocolOIDC": "OIDC 协议"
             },
             "x-enum-descriptions": [
                 "OIDC 协议",
-                "OAuth2 协议"
+                "OAuth2 协议",
+                "外部主体联邦：服务端静默换取（如小程序 openid），不走浏览器跳转授权"
             ],
             "x-enum-varnames": [
                 "ConnectorProtocolOIDC",
-                "ConnectorProtocolOAuth2"
+                "ConnectorProtocolOAuth2",
+                "ConnectorProtocolExternal"
             ]
         },
         "model.ConnectorProvider": {
@@ -6045,6 +6174,7 @@ const docTemplateplatformadmin = `{
             "enum": [
                 "primary",
                 "alias",
+                "discovery",
                 "branded"
             ],
             "x-enum-comments": {
@@ -6054,11 +6184,13 @@ const docTemplateplatformadmin = `{
             "x-enum-descriptions": [
                 "主域：每 active D 租户恰一个 active primary；作为 issuer 来源",
                 "别名：302 到 primary，不签 token",
+                "",
                 ""
             ],
             "x-enum-varnames": [
                 "DomainRolePrimary",
                 "DomainRoleAlias",
+                "DomainRoleDiscovery",
                 "DomainRoleBranded"
             ]
         },
