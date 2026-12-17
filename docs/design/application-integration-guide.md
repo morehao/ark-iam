@@ -1254,6 +1254,7 @@ createRoot(el).render(<IamConsoleApp config={{ variant: 'tenant' }} />)
 写路径规则（服务端强校验）：
 
 - 必须是 **HTTPS** 绝对 URL；不带 query / fragment / userinfo；≤ 2048 字符；
+- **例外**：`server.env=dev` 或 loopback host（`localhost` / `127.x` / `::1`）允许 `http`（本地联调 / e2e；仍须与已登记的 http `redirect_uris` 同源）。生产一律 https；
 - origin 必须与**该客户端某条已登记的 HTTPS `redirect_uris`** 相同（**不是** `allowedOrigins`——它不是登录信任授权）；
 - 内置客户端（`source=builtin`）不可配置：写报 `100828`；运行期即使库里有值也走统一登录页；
 - 非法值报 `100827`。

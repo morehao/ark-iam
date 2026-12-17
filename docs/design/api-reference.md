@@ -342,7 +342,7 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 
 > 客户端唯一键是 **`(issuer, code)`**（不是全局 `code`）：同一 `code` 可在不同 issuer 下并存（如内置 `tenant_admin_web` 绑平台 issuer，D 控制台的 `tenant_console` 绑 D issuer）。
 
-> **自定义登录页地址（`loginPageURL`，POST/PUT 可写；详情回显）**：空串 = 使用统一登录页。非空必须是 HTTPS 绝对 URL（无 query / fragment / userinfo，≤2048），且 origin 与某条已登记的 HTTPS `redirect_uris` 相同（**不含 `allowedOrigins`**）；非法报 `100827`。内置客户端拒写，报 `100828`。写它即平台授权该 origin 收口令；`/oidc/sso-login` 会在需要重新认证时按该 client 解析并 302 到它。跨源时该 origin 还必须显式列在 `oidc.corsAllowOrigins` 里（否则回落统一登录页）。详见 [application-integration-guide.md](application-integration-guide.md) §13。
+> **自定义登录页地址（`loginPageURL`，POST/PUT 可写；详情回显）**：空串 = 使用统一登录页。非空必须是 HTTPS 绝对 URL（无 query / fragment / userinfo，≤2048；**dev 或 loopback host 允许 http**），且 origin 与某条已登记的 `redirect_uris` 相同（生产 HTTPS；**不含 `allowedOrigins`**）；非法报 `100827`。内置客户端拒写，报 `100828`。写它即平台授权该 origin 收口令；`/oidc/sso-login` 会在需要重新认证时按该 client 解析并 302 到它。跨源时该 origin 还必须显式列在 `oidc.corsAllowOrigins` 里（否则回落统一登录页）。详见 [application-integration-guide.md](application-integration-guide.md) §13。
 >
 > **`roleTemplate` 的全量语义（撤权操作）**：模板是应用契约角色的**单一事实源**，更新即全量替换——
 > 新增的编码会在**所有已开通该应用的租户**里物化出新角色（`source=builtin`、`admin_type=normal`，租户侧只读）；
