@@ -1,18 +1,20 @@
-# 新应用接入指南（Application Integration Guide）
+# 应用接入指南（Application Integration Guide）
 
 > 本文指导**业务应用（RP）**如何接入 Ark IAM，实现：OIDC 登录（SSO）、令牌校验、单点登出（SLO）、机器凭证（API Key / client_credentials）、只读目录查询五种能力。
+>
+> **先选路径**：目标项目已支持 OIDC → 路径 A（页面配置，不写代码）；新项目或不支持 OIDC → 路径 B（代码开发接入）。见 §1.1。
 >
 > 前置阅读：[sso-oidc-concepts.md](sso-oidc-concepts.md)（协议概念）、[system-design.md](system-design.md) §6（接入流程概览）、[`sdk/README.md`](../../sdk/README.md)（RP 侧 OIDC SDK，本文的参考实现）。
 >
 > RP 侧 OIDC 能力的**唯一事实源**是独立 module `sdk`（其中契约部分独立为最底层 module `contract`，即 claim/Identity/验签接口/目录 DTO；`sdk/rp` 提供验签/M2M/登出/目录客户端并实现 `contract` 的接口）。`contract` 与 `sdk/rp` 框架无关，只依赖标准库与 `jwt/v5`，本仓内置应用与外部应用用的是同一份实现。
 >
-> 实战案例：[rustfs-integration-case.md](rustfs-integration-case.md) —— 接入一个**代码不可改、自带权限模型、只支持单向 SLO** 的存量第三方应用（RustFS）时的完整走查与踩坑记录。本文给通用步骤，该文给案例特有的判断与实测值。
+> 实战案例：[rustfs-integration-case.md](rustfs-integration-case.md) —— 接入一个**代码不可改、自带权限模型、只支持单向 SLO** 的存量第三方应用（RustFS）时的完整走查与踩坑记录；[headlamp-integration-case.md](headlamp-integration-case.md) —— 服务端 Web 应用（BFF、机密客户端）接 OIDC，并把 `groups` 映射为 Kubernetes RBAC 的走查。本文给通用步骤，两篇案例给案例特有的判断与实测值。
 
 ---
 
 ## 目录
 
-1. [接入总览](#1-接入总览)
+1. [接入总览：两条接入路径](#1-接入总览)
 2. [前置准备](#2-前置准备)
 3. [创建应用与 OAuth 客户端](#3-创建应用与-oauth-客户端)
 4. [前端接入：授权码 + PKCE](#4-前端接入授权码--pkce)
@@ -22,45 +24,56 @@
 8. [单点登出（SLO）接入](#8-单点登出slo接入)
 9. [验收清单](#9-验收清单)
 10. [常见问题（FAQ）](#10-常见问题faq)
-11. [形态 2：把 IAM 内嵌进业务单体应用](#11-形态-2把-iam-内嵌进业务单体应用)
-12. [前端组件接入（@ark-iam/ui · auth · api · types）](#12-前端组件接入ark-iamui--auth--api--types)
+11. [形态 2：把 IAM 装配进单个进程](#11-形态-2把-iam-装配进单个进程)
+12. [前端组件接入（@morehao/ark-iam-react 门面包）](#12-前端组件接入morehaoark-iam-react-门面包)
 13. [接入方自定义登录页（loginPageURL）](#13-接入方自定义登录页loginpageurl)（含 13.6 无应用准入提示页、13.7 登出落地页）
 
 ---
 
 ## 1. 接入总览
 
-### 1.1 两种接入形态
+### 1.1 两条接入路径：先看目标项目是否已支持 OIDC
 
-业务应用接入 IAM 有两种形态，**共用同一份实现与令牌契约**，按部署诉求选择：
-
-| 维度 | 形态 1：IAM 单独部署（本文 §2~§10） | 形态 2：把 IAM 内嵌进业务单体（§11） |
-|---|---|---|
-| 部署单元 | IAM 独立进程（`gateway` 或分体 apps）+ 业务应用，两套 | **只有业务应用一个进程**，IAM 打包进去 |
-| 账号数据 | IAM 自己的库 | 业务自己的库（同库、表名不改，可启用撞名检测） |
-| 前端 | IAM 托管（login-web / 管理台） | 登录页 `embed` 进业务二进制（管理台可外置） |
-| 谁签令牌 | IAM 的 OP | 内嵌的 OP（业务进程内） |
-| 业务如何鉴权 | `sdk` 跨域本地验签 | 进程内同一套 `sdk` 验签（或直接读内嵌身份） |
-| 适合 | 多项目**共享一套账号**、要统一身份 | 单项目想**零运维自带**账号体系（不单独部署 IAM） |
-| 取舍 | 需单独运维 IAM（集中升级、私钥单点） | 私钥散落在业务进程、DDL 由各进程跑、无法多实例共享一套账号 |
-
-> 形态 1 对应 `sdk`（RP 侧验签 SDK，`sdk/rp`，唯一对外发布形态）；形态 2 对应内部 `pkg/appassembly`（`package appassembly`，在各域库之上的内部装配层，**不对外发布**，仅限 ark-iam 自身 app）。本文 §2~§10 讲形态 1 的完整步骤，§11 讲形态 2（内部装配，供理解 ark-iam 自身部署）。
+接入分两种，先对号入座：**路径 A** 是已经支持 OIDC 的现成应用，只做页面配置、不写代码；**路径 B** 是新项目或不支持 OIDC 的项目，需要写接入代码。两条路径**共用** §2–§3（在 IAM 建应用、OAuth 客户端与密钥）和 §3.5（订阅 → 授权 → 准入）。
 
 ```mermaid
-flowchart TB
-    START["新业务应用"] --> PREP["① 准备：应用名/编码/<br>回调地址/类型"]
-    PREP --> APP["② 创建应用（application）"]
-    APP --> CLIENT["③ 创建 OAuth 客户端（application_client）"]
-    CLIENT --> SPLIT{"应用形态"}
-    SPLIT -->|"有前端页面"| FE["④a 前端：授权码 + PKCE<br/>（react-oidc-context / oidc-client-ts）"]
-    SPLIT -->|"纯后端服务"| BE["④b 后端：client_credentials / API Key"]
-    FE --> GUARD["⑤ 后端：挂 OIDC 鉴权中间件"]
-    BE --> GUARD
-    GUARD --> SLO["⑥ 可选：back-channel logout 接收端"]
-    SLO --> CHECK["⑦ 验收"]
+flowchart TD
+    Q{"目标项目已支持 OIDC 吗？"}
+    Q -->|"是：Headlamp / Gitea / RustFS ……"| A["路径 A：页面配置，不写代码<br>§3 在 IAM 建应用与客户端<br>→ §3.5 订阅 / 授权 / 准入<br>→ 在目标应用管理页填 OIDC 参数"]
+    Q -->|"否：新项目 / 不支持 OIDC"| B["路径 B：代码开发接入<br>§4 前端授权码 + PKCE（含 §4.3 服务端 Web / BFF）<br>§5 后端验签 · §6 机器凭证 · §7 目录 · §8 SLO"]
 ```
 
-> 需要展示成员姓名/头像/部门/角色等**实体信息**时，另走只读目录 API（§7）：它是**独立的一跳**，凭证是 M2M 机器令牌（`directory.read`），不要复用用户 access_token。
+| 对比 | **路径 A：现成支持 OIDC 的项目** | **路径 B：新项目 / 不支持 OIDC 的项目** |
+|---|---|---|
+| 是否写代码 | 不写：操作 ark-iam 与**目标应用自己的管理页** | 写接入代码并发布 |
+| 典型对象 | Headlamp、Gitea、RustFS | 自研 Web 前端、业务后端、开放 API |
+| 在 ark-iam 做什么 | 建应用 + OAuth 客户端（§3）→ 订阅、授权/准入（§3.5）→ 记录 issuer / client_id / secret / 回调地址 | 一样（§3、§3.5） |
+| 在目标项目做什么 | 在它自己的 OIDC / SSO 配置页填 issuer、client_id、client_secret、redirect_uri、scope、groups claim 名 | 接 OIDC 客户端库或 SDK：SPA（§4.1）或 BFF（§4.3）→ 后端验签（§5）→ SLO（§8） |
+| 例子 / 下一步 | 看下面「路径 A」→ [Gitea](gitea-integration-case.md) / [RustFS](rustfs-integration-case.md) / [Headlamp](headlamp-integration-case.md) | 看下面「路径 B」→ 客户端形态选择 → §4 起 |
+
+#### 路径 A：现成支持 OIDC 的应用 —— 页面配置，不写代码
+
+1. **ark-iam 建应用与客户端**（§3）：平台管理台 →「应用接入」→「应用管理」建应用 →「OAuth 客户端」建客户端（`redirectURIs`、`postLogoutRedirectURIs`、`grantTypes`、`defaultScopes`、`requirePKCE`）；机密客户端再创建一次密钥（§3.3，明文只显示一次）。
+2. **给租户订阅应用，给成员授权/准入**（§3.5）：平台管理台 →「租户应用」给目标租户订阅；租户管理台 →「角色管理」或用户行操作「应用准入」给成员授权（只做准入不授角色也可以）。订阅后角色模板才会物化到租户；给成员分配角色后，ID token 的 `groups` 才有值。
+3. **在目标应用的 OIDC / SSO 配置页填参数**：
+   - **Issuer**：`https://<ark-iam 域名>/oidc`（平台 issuer；多租户域见 §1.2）；
+   - **Client ID / Client Secret**：客户端的 `code`（如 `headlamp_web`）与 §3.3 的明文（public 客户端不填 secret）；
+   - **Redirect URI**：与登记的 `redirectURIs` 逐字符一致；需要「登出回跳」时再把登出回跳地址登记进 `postLogoutRedirectURIs`；
+   - **Scopes**：要自动续期加 `offline_access`；下游按组授权时确认它读的是 `groups` 声明（ID token / userinfo）。
+4. **按应用补充平台侧配置（如有）**：例如 Headlamp 还要让 kube-apiserver 信任 ark-iam 的 OIDC，并按 `groups` 绑 RBAC —— 见 [Headlamp 案例](headlamp-integration-case.md)。其它应用通常到此即完成。
+5. **验收**：首登 → 回跳 → 能访问；需要角色时核对 `groups`；登出回跳正确（§9）。
+
+#### 路径 B：新项目 / 不支持 OIDC 的项目 —— 代码开发接入
+
+在 ark-iam 侧完成同样的 §3 + §3.5 后，按「谁持有令牌 / 谁换码」在下面选一种接入方式，再进 §4–§8 的详细步骤：
+
+```mermaid
+flowchart LR
+    Q{"谁持有令牌 / 谁换码？"}
+    Q -->|"浏览器直连 API：SPA / 移动端"| PUB["public 客户端<br>tokenEndpointAuthMethod=none<br>authorization_code + PKCE（§4.1）"]
+    Q -->|"应用后端换码，浏览器只见会话 Cookie"| BFF["confidential 客户端<br>client_secret_basic<br>authorization_code + PKCE（§4.3）"]
+    Q -->|"服务到服务，没有用户"| M2M["API Key 换 token<br>（§6.2；client_credentials 只用于协议自交互）"]
+```
 
 **接入前需明确的问题**：
 
@@ -73,6 +86,8 @@ flowchart TB
 | 需要免登录串访吗？ | 需要 → 确保与 IAM 同浏览器环境（SSO Cookie 生效） |
 | 需要服务端到服务端调用吗？ | 需要 → 额外申请 API Key 或 client_credentials |
 | 需要展示成员姓名/部门/角色吗？ | 需要 → M2M 机器令牌 + `/v1/rp/directory/*`（§7），**不**复用用户令牌 |
+
+> **部署形态（与接入路径无关）**：本指南面向**外部业务应用**接入已部署的 ark-iam（默认独立部署）。把 IAM 装配进业务进程的「形态 2」仅限 ark-iam 自身、不对外发布，见 §11。
 
 ### 1.2 每租户自定义域即 issuer 时的接入事实
 
@@ -90,16 +105,18 @@ flowchart TB
 ```mermaid
 flowchart TB
     U["用户浏览器"] -->|"访问 a.tenant-a.com 上的业务应用"| RPA["业务应用（RP）"]
-    RPA -->|"GET /config.json（Host=a.tenant-a.com）"| CFG["IAM：issuer=https://a.tenant-a.com/oidc<br/>clientId=该 Host 绑定的 client"]
-    RPA -->|"引导登录"| OP["同一 OP 的 /oidc/*<br/>按请求 Host 解析出该租户 issuer"]
+    RPA -->|"GET /config.json（Host=a.tenant-a.com）"| CFG["IAM：issuer=https://a.tenant-a.com/oidc<br>clientId=该 Host 绑定的 client"]
+    RPA -->|"引导登录"| OP["同一 OP 的 /oidc/*<br>按请求 Host 解析出该租户 issuer"]
     OP -->|"iss=https://a.tenant-a.com/oidc"| RPA
-    RPA -->|"按 iss 校验：取该 issuer 的 /keys<br/>（同一组公钥）"| JWT["令牌验签通过"]
+    RPA -->|"按 iss 校验：取该 issuer 的 /keys<br>（同一组公钥）"| JWT["令牌验签通过"]
     RPA -->|"业务 API 请求"| API["业务后端"]
 ```
 
 ---
 
 ## 2. 前置准备
+
+> §2 与 §3 是**两条路径共用**的准备：先在 ark-iam 完成应用、客户端与授权配置；只是「路径 A 不写代码，路径 B 还要继续看 §4–§8」。
 
 1. **IAM 环境可访问**：确定 issuer，例如开发环境 `http://localhost:8081/oidc`（生产为正式域名）。访问 `GET {issuer}/.well-known/openid-configuration` 应返回元数据。
 2. **账号**：一个可登录平台管理台（platform-admin-web）的账号，用于创建应用与客户端。
@@ -147,7 +164,7 @@ curl -X POST http://localhost:8082/v1/platform/application-clients \
     "grantTypes": ["authorization_code", "refresh_token"],
     "responseTypes": ["code"],
     "tokenEndpointAuthMethod": "client_secret_basic",
-    "requirePKCE": true,
+    "requirePKCE": "enable",
     "defaultScopes": ["openid", "profile"],
     "accessTokenTTL": 900,
     "refreshTokenTTL": 2592000
@@ -171,10 +188,12 @@ curl -X POST http://localhost:8082/v1/platform/application-clients \
 |---|---|---|
 | `grantTypes` | `["authorization_code","refresh_token"]` | 前端应用标准组合 |
 | `responseTypes` | `["code"]` | 授权码模式 |
-| `tokenEndpointAuthMethod` | `client_secret_basic` | 机密客户端（服务端）；**纯前端 SPA / 移动端必须 `none` + `requirePKCE: true`，且不发密钥**——判据见 [sso-oidc-concepts.md](sso-oidc-concepts.md) §3.6 |
-| `requirePKCE` | `true` | 生产建议强制 PKCE；公共客户端（`none`）**必须**开启 |
+| `tokenEndpointAuthMethod` | `client_secret_basic` | 机密客户端（服务端）；**纯前端 SPA / 移动端必须 `none` + `requirePKCE: enable`，且不发密钥**——判据见 [sso-oidc-concepts.md](sso-oidc-concepts.md) §3.6 |
+| `requirePKCE` | `enable` | 生产建议强制 PKCE；公共客户端（`none`）**必须**开启。取值是字符串 `enable` / `disable`，**不是 JSON 布尔** |
 | `redirectURIs` | 精确到路径 | 白名单校验，**多一个字符都不匹配** |
 | `backChannelLogoutURI` | 指向自己的接收端点 | 用于 SLO（见 §8） |
+
+> ⚠️ 同类的开关字段（`requirePKCE` / `requireAuthTime` 等）都是 `enable` / `disable` 枚举：JSON 里传 `true` 会因类型不匹配而绑定失败，不是「打开」的意思。
 
 ### 3.3 创建客户端密钥（**仅机密客户端**；public 客户端跳过本节）
 
@@ -235,9 +254,40 @@ IAM 通过 **ID token 的 `groups` 声明**把"用户在本租户内拥有哪些
 > policies`），所以反过来的顺序会让该应用的所有已授权用户当场登录失败。
 > 产品锚点编码（`platform_admin`/`tenant_admin`）属平台自身的策略命名空间，不得写进你的模板（服务端报 `100765`）。
 
+### 3.5 让应用对用户可用：订阅、授权与准入
+
+创建应用与客户端只是把应用**注册**进 IAM。用户要能实际登录，并在 §3.4 的 `groups` 里拿到角色，还要走完下面这条链路——**少一段的典型症状是「能登录但 groups 为空」或「登录被拒」**：
+
+```mermaid
+flowchart TD
+    APP["应用 + roleTemplate"] --> SUB["① 平台给租户订阅应用<br>POST /v1/platform/tenant-applications"]
+    SUB --> ROLE["② 角色模板物化到该租户<br>iam_role.code = 模板编码"]
+    ROLE --> GRANT["③ 租户给成员分配角色<br>PUT /v1/tenant/users/{userID}/roles"]
+    GRANT --> ADMIT["自动补成员的应用准入<br>iam_user_application · source=role"]
+    ADMIT --> G["登录 → ID token.groups<br>含该应用的角色编码"]
+    ONLY["只做应用准入、不分配角色"] --> ADMIT
+```
+
+1. **租户订阅应用**（`tenant_application`）——在平台管理台给目标租户开通，或平台管理员调用 `POST /v1/platform/tenant-applications`：
+   `{"tenantID":"<目标租户ID>","appID":"<3.1 返回的 appID>"}`。这一步会把 `roleTemplate` 物化到该租户；
+   没订阅之前，租户里**没有可授予的角色**，`groups` 也只会是空。
+2. **给成员分配角色**（`user_role`）——在租户管理台操作，或租户管理员调用 `GET /v1/tenant/roles?appID=<appID>` 取 `roleID` 后
+   `PUT /v1/tenant/users/{userID}/roles`，body `{"appID":"<appID>","roleIDs":["<roleID>"]}`（按应用的**全量替换**语义）。
+   写角色会在同一事务自动补该成员的应用准入（`source=role`）。
+3. **只准入、不授角色**——应用没有角色时，也可以单独给成员应用准入；租户管理台等价于
+   `PUT /v1/tenant/users/{userID}/applications`，body `{"appIDs":[...]}`。注意这是**全量替换**：要把该成员原有的
+   其他应用 ID 一并带上，漏传会把那些应用准入停用。
+4. **门禁开关**——`oidc.enforceAppAccess` 默认 `false`：此时准入行照写但不拦截；开启后按
+   `application.status=enable ∧ tenant_application.status=enable ∧ user_application.status=enable` 判定，
+   无准入用户在登录期即被拒（`110016`），不会再发授权码。排查准入问题时先确认该开关处于哪一档。
+
+> 一句话：**订阅是上界、准入是入口、角色才是 `groups` 里的值**。三者是不同层：订阅了但没授角色 →（门禁关闭时）能登录、groups 为空；没订阅 → 没有角色可授；`enforceAppAccess=true` 且没准入 → 登录直接被拒。
+
 ---
 
 ## 4. 前端接入：授权码 + PKCE
+
+> **本节起是路径 B（代码接入）的详细步骤。** 路径 A（现成 OIDC 应用）不需要写代码——按 §1.1 的 5 步在 ark-iam 和目标应用的管理页配置即可；只有需要额外开发能力（比如前端组件 §12、自定义登录页 §13）再看对应章节。
 
 ### 4.1 使用 react-oidc-context（React 应用，与平台管理台同方案）
 
@@ -284,7 +334,7 @@ sequenceDiagram
     participant API as 业务后端
 
     U->>FE: 访问应用
-    FE->>OP: signinRedirect → /oidc/authorize<br/>（code + PKCE challenge）
+    FE->>OP: signinRedirect → /oidc/authorize<br>（code + PKCE challenge）
     alt 已有 iam_sso_session
         OP-->>FE: 302 回调（免密）
     else 无会话
@@ -298,6 +348,37 @@ sequenceDiagram
     API-->>FE: 业务数据
 ```
 
+### 4.3 服务端 Web 应用（BFF）：服务端换码，浏览器只拿会话 Cookie
+
+有些外部 Web 应用（例如 Headlamp 这类 in-cluster UI）的登录由应用后端完成：浏览器只跟应用打交道，拿到的是应用自己的会话 Cookie；授权码换 token 也在服务端进行。这仍然走**授权码 + PKCE**，只是客户端是 **confidential** 的，而且换码的是后端：
+
+- 客户端 `tokenEndpointAuthMethod=client_secret_basic`、`requirePKCE=enable`；`client_secret` 只配置在服务端，**不下发到浏览器**。
+- 登录回跳已在 `redirectURIs` 里登记的 `https://app.example.com/oidc-callback`；登出回跳也必须在 `postLogoutRedirectURIs` 中**逐字符一致**。
+- 要自动续期就带 `offline_access`，并让 `grantTypes` 含 `refresh_token`（§3.2）。
+- `groups` 在 **id_token** 与 `/userinfo` 里，`access_token` 里没有——需要角色组的应用请校验 id_token（或调用 userinfo）。
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as 用户浏览器
+    participant BFF as 应用后端（BFF）
+    participant OP as ark-iam（OP）
+
+    U->>BFF: 访问受保护页面
+    BFF-->>U: 302 → OP /oidc/authorize<br>（state、nonce、PKCE challenge）
+    U->>OP: GET /oidc/authorize（client_id、redirect_uri、scope）
+    OP-->>U: 登录页（无 SSO 会话时）→ 凭证 / 租户选择
+    OP-->>U: 302 回 /oidc-callback?code=…&state=…
+    U->>BFF: GET /oidc-callback
+    BFF->>OP: POST /oidc/oauth/token<br>code + code_verifier + client_secret
+    OP-->>BFF: id_token + access_token（+ refresh_token）
+    BFF->>BFF: 验签校验 iss/aud/exp/nonce，写会话 Cookie
+    BFF-->>U: 302 首页（已登录）
+    U->>BFF: 后续请求只带应用会话 Cookie
+```
+
+> BFF 的 `state` / `code_verifier`（以及使用了 nonce 时的 `nonce`）必须与发起登录时的服务端会话绑定、一次性使用（多实例放 Redis）；不要在回调里接受未验证的 `redirect_uri`，也不要把浏览器参数直接当身份。完整实测见 [headlamp-integration-case.md](headlamp-integration-case.md)：服务端 Web UI（Headlamp）→ ark-iam → Kubernetes API server 的 OIDC 信任与 `groups`→RBAC。
+
 ---
 
 ## 5. 后端接入：令牌校验中间件
@@ -309,16 +390,16 @@ flowchart TB
     REQ["请求进入"] --> SKIP{"路径在白名单?"}
     SKIP -->|是| NEXT["放行"]
     SKIP -->|否| AK{"带 x-api-key?"}
-    AK -->|是| AKAUTH["API Key 校验<br/>（哈希/过期/吊销/归属主体/租户状态）<br/>仅 IAM 内置应用：需查 IAM 库"]
+    AK -->|是| AKAUTH["API Key 校验<br>（哈希/过期/吊销/归属主体/租户状态）<br>仅 IAM 内置应用：需查 IAM 库"]
     AKAUTH -->|通过| NEXT
     AKAUTH -->|失败| 401["401"]
     AK -->|否| TOKEN{"带 Bearer token?"}
     TOKEN -->|否| 401
-    TOKEN -->|是| JWT["本地验签 RS256（按 kid 取公钥）<br/>+ 校验 iss/aud/exp"]
+    TOKEN -->|是| JWT["本地验签 RS256（按 kid 取公钥）<br>+ 校验 iss/aud/exp"]
     JWT -->|失败| 401
-    JWT -->|成功| SSO{"SSO 会话活性校验<br/>（可选，机器凭证豁免）"}
+    JWT -->|成功| SSO{"SSO 会话活性校验<br>（可选，机器凭证豁免）"}
     SSO -->|失效| 401
-    SSO -->|有效| CTX["注入 rp.Identity<br/>（PersonID/UserID/TenantID/Scopes…）"]
+    SSO -->|有效| CTX["注入 rp.Identity<br>（PersonID/UserID/TenantID/Scopes…）"]
     CTX --> NEXT
 ```
 
@@ -696,6 +777,7 @@ flowchart LR
 | 11 | 目录防枚举 | 查其它租户用户与查不存在用户都返回 404，响应不可区分 |
 | 12 | 目录批量与缓存 | >100 个 id → 400；重复请求命中 TTL/ETag → SDK 不再发请求或收到 304 |
 | 13 | 多租户域 issuer | 在租户自定义域打开应用：`/config.json` 下发的 `issuer` 为该域 issuer、令牌 `iss` 与之匹配；把令牌拿到另一个租户域校验应被拒（`iss` 不同），且跨域需要各自登录（§1.2） |
+| 14 | 应用真实可用（订阅 → 授权 → 准入） | 目标租户已订阅应用（§3.5）；成员已分配该应用的角色；`GET /v1/tenant/roles?appID=…` 能看到模板角色；登录后 ID token 的 `groups` 含所授编码。`enforceAppAccess=true` 时，未准入成员登录被拒（`110016`） |
 
 ---
 
@@ -735,6 +817,9 @@ flowchart LR
 **Q10：OP 轮换签名密钥后，RP 需要重启或重新下发 JWKS 吗？**
 不需要。客户端按令牌头的 `kid` 定位公钥（`kid` 必填；`jwk`/`jku`/`x5u` 头一律拒绝），未知 `kid` 会限速触发一次 JWKS 刷新。例行轮换「追加 → 切 `active` → 等 ≥2×JWKS TTL → 摘除」零中断；紧急轮换删除旧 key 后立即生效。（内置应用一律走 JWKS 或 gateway 注入的进程内 key set。）
 
+**Q11：登录成功但 ID token 的 `groups` 是空的？**
+按 §3.5 的链路查：① 这个客户端所属的应用有没有给该用户所在租户**订阅**（`tenant_application`，否则租户下没有角色可授）？② 该租户下有没有物化出模板角色（`GET /v1/tenant/roles?appID=…`）？③ 有没有给这个成员**分配角色**（只做准入、不授角色，`groups` 自然为空）？另外 `groups` 只含**本次登录 client 所属应用**的角色编码，其它应用（包括内置 `platform_admin` / `tenant_admin`）的角色不会出现；它在 ID token / `/userinfo`，不在 `access_token`。
+
 ---
 
 ## 11. 形态 2：把 IAM 装配进单个进程
@@ -743,6 +828,20 @@ flowchart LR
 
 > 适用场景（ark-iam 内部）：单个进程一并提供登录、会话、人员、部门、角色、菜单能力，无需分体起多个 IAM 进程。前端（登录页 / 管理台）复用 npm 包 `@morehao/ark-iam-react`，Go 侧不托管静态。
 > 该形态由内部包 `pkg/appassembly`（`package appassembly`）提供，它把 `apps/{auth,platformadmin,tenantadmin}` 各域库与 `pkg/appassembly/directory` 目录域编排装配起来；本节只讲装配要点。
+
+**两种部署形态对比（与 §1.1 的路径 A/B 无关）**：
+
+| 维度 | 形态 1：IAM 单独部署（本文 §2~§10） | 形态 2：把 IAM 内嵌进业务单体（本节） |
+|---|---|---|
+| 部署单元 | IAM 独立进程（`gateway` 或分体 apps）+ 业务应用，两套 | **只有业务应用一个进程**，IAM 打包进去 |
+| 账号数据 | IAM 自己的库 | 业务自己的库（同库、表名不改，可启用撞名检测） |
+| 前端 | IAM 托管（login-web / 管理台） | 登录页 `embed` 进业务二进制（管理台可外置） |
+| 谁签令牌 | IAM 的 OP | 内嵌的 OP（业务进程内） |
+| 业务如何鉴权 | `sdk` 跨域本地验签 | 进程内同一套 `sdk` 验签（或直接读内嵌身份） |
+| 适合 | 多项目**共享一套账号**、要统一身份 | 单项目想**零运维自带**账号体系（不单独部署 IAM） |
+| 取舍 | 需单独运维 IAM（集中升级、私钥单点） | 私钥散落在业务进程、DDL 由各进程跑、无法多实例共享一套账号 |
+
+> 形态 1 对应 `sdk`（RP 侧验签 SDK，`sdk/rp`，唯一对外发布形态）；形态 2 对应内部 `pkg/appassembly`，**不外发布**，仅限 ark-iam 自身 app。
 
 ### 11.1 最小装配
 
