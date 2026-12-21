@@ -1,0 +1,110 @@
+# ark-iam D 专用 gateway（原 Docker Compose service gateway-d）。
+# 与主 gateway 共用同一镜像、配置密钥、数据库和 Redis，只换 config-d.yaml 与探针 Host。
+apiVersion: v1
+kind: Service
+metadata:
+  name: iam-gateway-d
+  namespace: ark-iam
+  labels:
+    app.kubernetes.io/name: iam-gateway-d
+    app.kubernetes.io/part-of: ark-iam
+spec:
+  selector:
+    app.kubernetes.io/name: iam-gateway-d
+    app.kubernetes.io/part-of: ark-iam
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway-d
+  namespace: ark-iam
+  labels:
+    app.kubernetes.io/name: iam-gateway-d
+    app.kubernetes.io/part-of: ark-iam
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: iam-gateway-d
+      app.kubernetes.io/part-of: ark-iam
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: iam-gateway-d
+        app.kubernetes.io/part-of: ark-iam
+    spec:
+      containers:
+        - name: gateway-d
+          image: ark-iam-gateway:2026-12-04-v0.5.1
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8100
+          env:
+            - name: APP_CONFIG_PATH
+              value: /app/config-d.yaml
+            - name: GOMEMLIMIT
+              value: 800MiB
+            - name: GOLIB_AES_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: ark-iam-env
+                  key: GOLIB_AES_KEY
+            - name: TZ
+              value: Asia/Shanghai
+            - name: PROBE_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: ark-iam-site
+                  key: IAM_BACKUP_PUBLIC_HOST
+          volumeMounts:
+            - name: config
+              mountPath: /app/config-d.yaml
+              subPath: config-d.yaml
+              readOnly: true
+            - name: config
+              mountPath: /app/secrets/oidc-key.pem
+              subPath: oidc-key.pem
+              readOnly: true
+            - name: logs
+              mountPath: /var/log/ark-iam
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - 'wget -qO- --header="Host: $PROBE_HOST" http://127.0.0.1:8100/oidc/healthz >/dev/null 2>&1'
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 5
+          livenessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - 'wget -qO- --header="Host: $PROBE_HOST" http://127.0.0.1:8100/oidc/healthz >/dev/null 2>&1'
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+      volumes:
+        - name: config
+          secret:
+            secretName: ark-iam-config
+            defaultMode: 0444
+        - name: logs
+          hostPath:
+            path: /opt/ark-iam/logs
+            type: DirectoryOrCreate

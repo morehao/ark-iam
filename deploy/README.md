@@ -1,5 +1,7 @@
 # 部署手册（iam.nohowlab.top / 单机 Docker Compose）
 
+> **k3s 部署**：k3s 清单与说明见 [k3s/README.md](k3s/README.md)（Kustomize；业务在 `ark-iam` namespace，PostgreSQL/Redis 在 `middleware`）。本手册是原单机 Docker Compose 部署方式，保留。
+
 > 配套文件：`docker-compose.yml`（应用层）、`docker-compose.bundled.yml`（可选的数据层）、
 > `nginx/iam.conf`、`nginx/proxy.inc`、`config/config.yaml.example`、`.env.example`。
 > 项目侧机制见 [docs/design/run-and-deploy.md](../docs/design/run-and-deploy.md) 与
