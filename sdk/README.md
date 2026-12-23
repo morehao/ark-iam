@@ -27,7 +27,7 @@ contract/         # 独立 module（github.com/morehao/ark-iam/contract）：cla
 sdk/
 └── rp/           # RP 侧能力（实现 contract.Verifier / contract.KeySource），本模块唯一对外能力
     ├── keys.go       # KeySource：JWKS 预取 / kid 查表 / 限频刷新 / 磁盘兜底
-    ├── verifier.go   # 本地验签 → Identity（person/machine、租户、scope、代操作主体）
+    ├── verifier.go   # 本地验签 → Identity（person/machine、租户、scope、groups）
     ├── client_credentials.go  # M2M 令牌自动续期（距 exp 60s 换新）
     ├── introspect/   # RFC 7662 introspection 客户端
     ├── revoke/       # RFC 7009 撤销客户端
@@ -51,7 +51,7 @@ require github.com/morehao/ark-iam/sdk v0.4.0
 
 样例见 [`../examples/rp-gin/`](../examples/rp-gin/)（独立模块，不用 replace）。
 
-## 1. 本地验签（唯一鉴权路径）
+## 1. 本地验签（认证）与授权判定
 
 ```go
 import (
@@ -79,6 +79,13 @@ case errors.Is(err, contract.ErrBadAudience):      // 401
 case errors.Is(err, contract.ErrKeySourceUnavailable): // 503（密钥集不可用，别当成 401 掩盖）
 default:                                            // 401
 }
+
+// ⚠️ Verify 只做身份与令牌完整性校验（认证），**不是授权**：Verify 成功只说明令牌可信、主体是谁。
+// 每个 RP 必须按自己的资源要求显式做授权判定：
+if !identity.HasScope("directory.read") { /* 403 */ }
+if identity.IsMachine && !identity.HasGroup("operator") { /* 403 */ }
+// 或组合门禁（返回 nil 才放行；错误可 errors.Is 比较 contract.ErrMissingScope / contract.ErrMissingGroup）：
+if err := identity.RequireScopeAndGroup("directory.read", "operator"); err != nil { /* 403 */ }
 ```
 
 `rp.Identity` 字段：
@@ -92,7 +99,7 @@ default:                                            // 401
 | `IsMachine` | 是否机器凭证（`token_usage=machine`） |
 | `SessionID` | SSO 会话标识（`sid`），用于会话粒度登出 |
 | `Scopes` | 标准 `scope` 声明（空格分隔），`HasScope("...")` |
-| `ActorID` | 代操作主体（`act.sub`） |
+| `Groups` | 服务账号在 `resource.app_id` 下的角色 code 去重集合（仅 app-bound 资源），`HasGroup("...")` |
 
 **`tenant_id` 不是令牌有效性条件**：签发侧在「自然人 → 租户映射不唯一」时不写该 claim，
 因此验签会照常通过、`Identity.TenantID` 为空。需要租户的接口必须自行判定并返回 **403**，
@@ -119,32 +126,51 @@ func OIDCAuth(verifier *rp.Verifier) gin.HandlerFunc {
 > dao/identity/oidckit + gorm/redis，并把身份按本仓口径写入 gcontext），**不要**把它当 RP
 > 中间件引入。外部 RP 请按上文自写 20 行中间件；「令牌身份 → 本地业务身份」的映射也由消费方自加。
 
-## 3. 机器凭证（M2M）
+## 3. 服务账号机器凭证（M2M）
+
+服务账号是独立的 OAuth client（`client_id = sa_<iam_user.id>`）。用服务账号凭据走
+`POST /oidc/oauth/token`（`grant_type=client_credentials`）：`resource` **必填**（已登记的
+API 资源 audience，决定令牌 `aud`），`scope` 可选（必须在该 SA 已授 scope 子集内）。
+令牌 TTL 900s 且无 refresh，`TokenClient` 距 exp 60s 自动换新。
+
+client_secret 模式：
 
 ```go
 tc, err := rp.NewTokenClient(rp.ClientCredentialsConfig{
     TokenURL:     "https://iam.example.com/oidc/oauth/token",
-    ClientID:     "your-client-id",
+    ClientID:     "sa_<iam_user.id>",
     ClientSecret: "…",
-    Scopes:       []string{"directory.read"},
+    Resource:     "rpapi",                    // 必填；缺省在 NewTokenClient 构造时即报错
+    Scopes:       []string{"directory.read"}, // 可选
 }, nil)
+```
+
+private_key_jwt 断言模式（与 `ClientSecret` 二选一；构造时校验私钥与算法匹配）：
+
+```go
+tc, err := rp.NewTokenClient(rp.ClientCredentialsConfig{
+    TokenURL:         "https://iam.example.com/oidc/oauth/token",
+    ClientID:         "sa_<iam_user.id>",
+    PrivateKeyPEM:    string(privateKeyPEM), // RSA → rp.SigningAlgorithmRS256；P-256 EC → SigningAlgorithmES256
+    KeyID:            "<credential.id>",      // 凭据 ID，作为 client_assertion 的 JWT 头 kid
+    SigningAlgorithm: rp.SigningAlgorithmRS256,
+    Resource:         "rpapi",
+}, nil)
+// 断言模式发送 client_assertion_type + client_assertion + client_id，不发送 client_secret。
 
 client, err := directory.New(directory.Config{
     BaseURL: "https://iam.example.com/v1/rp",
-    Tokens:  tc, // 距 exp 60s 自动换新
+    Tokens:  tc, // 实现 rp.TokenProvider（Token(ctx) / Invalidate()）两方法接口；距 exp 60s 自动换新
 })
 ```
 
-也可用 API Key 换 token（`POST /oidc/oauth/token`，`grant_type=client_credentials`），
-机器令牌的 `user_id` = API Key 归属的机器主体，审计口径与 IAM 自身一致。
+> ⚠️ 每个 RP 必须显式校验自己需要的 `scope` / `groups`（`identity.HasScope`、`identity.HasGroup`、
+> `identity.RequireScopeAndGroup`）；`Verify` 只做认证与令牌完整性校验，**不是授权**。
+> 目录 API 的 `directory.read` 是例子。空 scope 的机器 token 只证明身份，不代表任何 API 能力。
 
-> ⚠️ **目录 API 只接受 API Key 形态的机器令牌。**
-> 普通 OIDC 客户端（真实 `client_id`/`client_secret`）的纯 `client_credentials` 只产出
-> `client_id` claim，**不含** `token_usage=machine`，会被本 SDK 的验签按"既非自然人亦非机器"
-> 以 `contract.ErrMissingClaim` 拒绝（HTTP 401）。原因是目录数据按租户隔离，而纯
-> `client_credentials` 没有任何租户归属（租户上下文只能来自 API Key 的归属主体）。
-> 因此外部应用取目录数据请统一走上面这段 `NewTokenClient`（内部即 API Key 换 token），
-> 并在客户端上授好 `directory.read` scope 与目录应用的 `aud`（gateway 配置 `oidc.audiences` 沿用 `rpapi`）。
+外部主体换取（`POST /v1/auth/external/exchange`）：`rp.NewExchanger` 只收 `BaseURL` 与 `TokenProvider`，
+直接注入上面的 `*rp.TokenClient`（配 `Resource: "iam_exchange"`、`Scopes: []string{"external:exchange"}`）。
+`Exchange` 每次取 Bearer token，401 时 `Invalidate()` 后**只重试一次**，其它错误不重试、不降级、不自签。
 
 ## 4. 只读目录（推荐：后台展示取姓名/部门）
 

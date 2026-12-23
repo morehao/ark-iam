@@ -134,6 +134,10 @@ func NewVerifier(ks KeySource, opts ...VerifierOption) *Verifier {
 
 // Verify 校验原始令牌串并返回身份。
 //
+// ⚠️ Verify 只做身份与令牌完整性校验（认证），**不是授权**：它只回答"令牌是否可信、主体是谁"。
+// 每个 RP 必须按自己的资源要求显式调用 Identity.HasScope / HasGroup / RequireScopeAndGroup
+// 做授权判定（目录 API 的 RequireDirectoryRead 是例子）；不得把 Verify 成功等同于可访问。
+//
 // 失败时返回的错误可用 errors.Is 与 contract 的 sentinel 错误比较
 // （ErrExpired/ErrBadSignature/ErrBadIssuer/ErrBadAudience/ErrUnknownKid/
 // ErrUnsupportedAlg/ErrMalformedToken/ErrMissingClaim/ErrUnauthorizedHeader）。
@@ -235,7 +239,7 @@ func (v *Verifier) clearVerifyContext() {
 
 // identityFromClaims 由 claims 构建身份，并做人/机器令牌的必需 claim 校验。
 func (v *Verifier) identityFromClaims(claims *contract.TokenClaims) (*Identity, error) {
-	// 既非 person 也非 machine 的 token（如仅 client_id 的 client_credentials）拒绝。
+	// 既非 person 也非 machine 的 token（如仅有 client_id 的令牌）拒绝。
 	if !claims.HasPerson() && !claims.IsMachine() {
 		return nil, fmt.Errorf("%w: neither person nor machine token", contract.ErrMissingClaim)
 	}
