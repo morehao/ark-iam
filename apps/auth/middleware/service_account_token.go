@@ -31,6 +31,7 @@ import (
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/model"
 	"github.com/morehao/ark-iam/pkg/oidcctx"
+	"github.com/morehao/golib/biz/gcontext/gincontext"
 	"github.com/morehao/golib/glog"
 )
 
@@ -269,8 +270,8 @@ func (h *ServiceAccountTokenHandler) Handle(ctx *gin.Context) {
 	if len(requestedScopes) > 0 {
 		scopeForResponse = strings.Join(requestedScopes, " ")
 	}
-	glog.Infof(tenantCtx, "[middleware.ServiceAccountTokenHandler] event=oauth_client_credentials outcome=success tenant_id=%s client_id=%s credential_id=%s resource=%s scope_count=%d",
-		sa.TenantID, auth.clientID, credentialID, resource.Audience, len(requestedScopes))
+	glog.Infof(tenantCtx, "[middleware.ServiceAccountTokenHandler] event=oauth_client_credentials outcome=success tenant_id=%s client_id=%s credential_id=%s resource=%s scope_count=%d request_id=%s",
+		sa.TenantID, auth.clientID, credentialID, resource.Audience, len(requestedScopes), gincontext.GetRequestID(ctx))
 	h.writeJSON(ctx, http.StatusOK, serviceAccountTokenResponse{
 		AccessToken: accessToken,
 		TokenType:   oidc.BearerToken,
@@ -696,7 +697,8 @@ func (h *ServiceAccountTokenHandler) touchLastUsed(ctx context.Context, storage 
 // ---------------------------------------------------------------------------
 
 func (h *ServiceAccountTokenHandler) abort(ctx *gin.Context, status int, code, desc, reason, clientID string) {
-	glog.Warnf(ctx.Request.Context(), "[middleware.ServiceAccountTokenHandler] event=oauth_client_credentials outcome=%s error_reason=%s client_id=%s", code, reason, clientID)
+	glog.Warnf(ctx.Request.Context(), "[middleware.ServiceAccountTokenHandler] event=oauth_client_credentials outcome=%s error_reason=%s client_id=%s request_id=%s",
+		code, reason, clientID, gincontext.GetRequestID(ctx))
 	h.writeOAuthError(ctx, status, code, desc)
 }
 
