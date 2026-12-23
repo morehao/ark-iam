@@ -334,7 +334,7 @@ func TestTenantIDFromRequestCoversUserFlows(t *testing.T) {
 	}{
 		{"授权码流", &AuthRequest{TenantID: "t1", Subject: BuildSubject("g1")}, "t1"},
 		{"刷新流", &refreshTokenRequest{subject: BuildSubject("g1"), tenantID: "t2"}, "t2"},
-		{"客户端凭证（API Key 所属租户）", &clientCredentialsTokenRequest{ownerTenantID: "t3"}, "t3"},
+		{"服务账号 client_credentials", &ServiceAccountTokenRequest{TenantID: "t3"}, "t3"},
 		// 未定租户的请求不得猜租户：产出空 tenant_id 由调用方按 fail-closed 处理
 		{"未定租户的授权码流", &AuthRequest{Subject: BuildSubject("g1")}, ""},
 	}

@@ -1,6 +1,9 @@
 package middleware
 
 import (
+	"strings"
+	"unicode/utf8"
+
 	"github.com/gin-gonic/gin"
 	"github.com/morehao/ark-iam/apps/auth/core/oidcop"
 	"github.com/morehao/ark-iam/apps/auth/service/svcoidc"
@@ -29,10 +32,24 @@ func TenantHint() gin.HandlerFunc {
 
 // ResourceHint 读取 token 端点的 RFC 8707 resource 参数并暂存到 gin 上下文，
 // 供 op.Storage 决定 access token 的 aud（见 CarryOIDCHints）。
+//
+// 服务账号 P0 起按原始 PostForm["resource"] 值切片校验（不再用 PostForm("resource")
+// 折叠多值）：恰好一个非空值才写入 ctx；去首尾空白后 ≤255 字符。不合法时不写 ctx，
+// 由 token 端点分发器/ServiceAccountTokenHandler 自己按原始值重新判定
+// （handler 不信任本中间件的结果）。
 func ResourceHint() gin.HandlerFunc {
 	return func(ctx *gin.Context) {
-		if r := ctx.PostForm("resource"); r != "" {
-			ctx.Set(ginKeyResourceHint, r)
+		req := ctx.Request
+		if req != nil {
+			if req.PostForm == nil {
+				_ = req.ParseForm()
+			}
+			if values, ok := req.PostForm["resource"]; ok && len(values) == 1 {
+				v := strings.TrimSpace(values[0])
+				if v != "" && utf8.RuneCountInString(v) <= 255 {
+					ctx.Set(ginKeyResourceHint, v)
+				}
+			}
 		}
 		ctx.Next()
 	}

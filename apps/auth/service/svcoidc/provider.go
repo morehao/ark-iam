@@ -361,6 +361,14 @@ func (p *OIDCProvider) SigningKey(ctx context.Context) (*rsa.PrivateKey, string,
 	return privKey, signingKey.ID(), nil
 }
 
+// Issuer 返回本进程解析出的静态 OP issuer（供已迁入 middleware 的令牌端点 handler 回退）。
+func (p *OIDCProvider) Issuer() string {
+	if p == nil {
+		return ""
+	}
+	return p.issuer
+}
+
 // StartLogoutWorker 启动 back-channel logout 发送器（异步消费登出队列，发送 logout_token）。
 func (p *OIDCProvider) StartLogoutWorker(ctx context.Context) (func(), error) {
 	privKey, keyID, err := p.SigningKey(ctx)

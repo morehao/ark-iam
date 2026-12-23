@@ -216,24 +216,28 @@ func TestAppAccessTokenGateDisabledMatchesLegacyBehavior(t *testing.T) {
 }
 
 // TestAppAccessTokenGateSkipsMachineChannels 不变式 I4：
-// client_credentials / API Key 通道没有自然人主体，不查 user_application，保持 rpapi 目录调用不变。
+// 服务账号 client_credentials 令牌请求无自然人主体，不查 user_application（app-bound 准入另行
+// 在 ServiceAccountTokenHandler 里按 resource.app_id 调 application.CheckUsable）。
 func TestAppAccessTokenGateSkipsMachineChannels(t *testing.T) {
 	f := newAppAccessGateFixture(t, true)
 	ctx := context.Background()
 	f.setGrant(t, "")
 
-	ccReq := &clientCredentialsTokenRequest{
-		subject:       "machine:svc-app-access",
-		clientID:      f.clientID,
-		isApiKey:      true,
-		ownerTenantID: f.tenantID,
-		ownerUserID:   f.memberID,
+	saReq := &ServiceAccountTokenRequest{
+		TenantID: f.tenantID,
+		UserID:   f.memberID,
+		ClientID: "sa_" + f.memberID,
+		Scopes:   []string{"app.write"},
+		Audience: []string{"app-audience"},
+		Groups:   []string{"operator"},
 	}
-	claims, err := f.storage.GetPrivateClaimsFromRequest(ctx, ccReq, nil)
+	claims, err := f.storage.GetPrivateClaimsFromRequest(ctx, saReq, nil)
 	require.NoError(t, err)
 	require.Equal(t, f.tenantID, claims["tenant_id"])
 	require.Equal(t, f.memberID, claims["user_id"])
 	require.Equal(t, objauth.TokenUsageMachine, claims["token_usage"])
+	require.Equal(t, "app.write", claims["scope"])
+	require.Equal(t, []string{"operator"}, claims["groups"])
 }
 
 // TestAppAccessTokenGateFailClosedOnUnresolvableClient fail-closed 边界（P5-7）：

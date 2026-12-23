@@ -29,6 +29,23 @@ var (
 	errExchangeClientMissing = errors.New("external exchange: exchange clientID not configured or client not found")
 )
 
+type externalExchangeTokenTenantKey struct{}
+
+// WithExternalExchangeTokenTenant 把已验签机器令牌的 tenant_id 从 RequireExternalExchange
+// 中间件传给服务层（仅该中间件写入，值来自 contract.Identity.TenantID，非客户端输入）。
+func WithExternalExchangeTokenTenant(ctx context.Context, tenantID string) context.Context {
+	if tenantID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, externalExchangeTokenTenantKey{}, tenantID)
+}
+
+// ExternalExchangeTokenTenant 取已验签机器令牌的 tenant_id；未注入返回空串。
+func ExternalExchangeTokenTenant(ctx context.Context) string {
+	v, _ := ctx.Value(externalExchangeTokenTenantKey{}).(string)
+	return v
+}
+
 // ExternalExchangeSvc 是外部主体换取入口(POST /v1/auth/external/exchange)的服务编排：
 // 定位 connector → 校验机器主体被授予 external:exchange → 解析/自动开户统一 Person →
 // 用 op.CreateAccessToken（内存 AuthRequest）签发可被 sdk/rp 验签的 access token。
@@ -88,13 +105,20 @@ func (svc *externalExchangeSvc) Exchange(ctx context.Context, req *dtoexternal.E
 		glog.Warnf(ctx, "[svcoidc.ExternalExchange] tenant mismatch, req.tenantId:%s, connector.default:%s", targetTenantID, connectorEntity.DefaultTenantID)
 		return nil, code.GetError(code.AuthLoginFailedError)
 	}
+	// 令牌 tenant_id 必须等于目标租户（值由 RequireExternalExchange 从已验签 identity 注入；
+	// 直接调 service 的单元测试无该值时不强求，由归属用户租户匹配兜底）。
+	if tokenTenantID := ExternalExchangeTokenTenant(ctx); tokenTenantID != "" && tokenTenantID != targetTenantID {
+		return nil, code.GetError(code.AuthExternalExchangeForbiddenError)
+	}
 	allowAutoCreate := connectorEntity.AllowAutoCreateUser == model.ConnectorAutoCreateUserFlagEnable
 	if !allowAutoCreate {
 		// 未开启自动开户需显式配置能落租户的成员关系；本入口首版要求开启自动开户。
 		return nil, code.GetError(code.ConnectorDefaultTenantRequiredError)
 	}
 
-	// 3. 机器主体授权判定：调用方 API Key 归属用户必须是目标租户下的 machine 服务账号。
+	// 3. 机器主体授权判定：调用方机器令牌的归属用户必须是目标租户下的 machine 服务账号。
+	//    scope 门禁（identity.IsMachine && identity.HasScope("external:exchange")）由
+	//    RequireExternalExchange 中间件完成。
 	if err := svc.assertMachineSubjectGranted(ctx, req.Operator.UserID, targetTenantID); err != nil {
 		return nil, err
 	}
@@ -139,11 +163,9 @@ func (svc *externalExchangeSvc) Exchange(ctx context.Context, req *dtoexternal.E
 	}, nil
 }
 
-// assertMachineSubjectGranted 判定「该 API Key 机器主体被授予 external:exchange」：
-// 服务端按不可伪造的事实——API Key 归属用户存在、user_type=machine（服务账号）、
-// 且其归属租户 == 目标租户——放行；否则 403。
-//
-// 不依赖 token 里的 scope（op 不把 scope 写进 JWT，ident.HasScope 对机器 token 恒 false）。
+// assertMachineSubjectGranted 校验机器令牌归属的主体确实是对目标租户的 machine 服务账号：
+// 归属用户存在、user_type=machine（服务账号）、其归属租户 == 目标租户、状态 active。
+// external:exchange scope 的授权判定在 RequireExternalExchange 中间件（identity.HasScope）。
 func (svc *externalExchangeSvc) assertMachineSubjectGranted(ctx context.Context, ownerUserID, targetTenantID string) error {
 	if ownerUserID == "" {
 		return code.GetError(code.AuthExternalExchangeForbiddenError)
