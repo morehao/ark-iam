@@ -779,23 +779,35 @@ func (s *PersistentStore) CreateAccessAndRefreshTokens(ctx context.Context, requ
 			return replayAccessTokenID, result.newRefreshToken, result.expiration, nil
 		}
 	}
+
+	// request 是 op.TokenRequest 接口，授权码流给 *AuthRequest、刷新流给
+	// *refreshTokenRequest；先归一成显式结构，下面的签发流程只读这一份数据。
+	grant, err := grantFromRequest(request)
+	if err != nil {
+		return "", "", time.Time{}, err
+	}
+
 	accessTokenID, err = randomTokenID("at")
 	if err != nil {
 		return "", "", time.Time{}, fmt.Errorf("generate access token id: %w", err)
 	}
 
 	var personID string
-	personID, err = ParseSubject(request.GetSubject())
+	personID, err = ParseSubject(grant.subject)
 	if err != nil {
 		return "", "", time.Time{}, err
 	}
 
 	users, err := s.userDao().GetListByCond(ctx, &dao.UserCond{PersonID: personID})
-	if err != nil || len(users) == 0 {
+	if err != nil {
+		glog.Errorf(ctx, "[PersistentStore.CreateAccessAndRefreshTokens] load users fail, personID:%s, err:%v", personID, err)
+		return "", "", time.Time{}, err
+	}
+	if len(users) == 0 {
 		return "", "", time.Time{}, fmt.Errorf("user not found for person %s", personID)
 	}
 
-	selectedTenantID := selectedTenantFromRequest(request)
+	selectedTenantID := grant.tenantID
 	var userEntity *model.UserEntity
 	if selectedTenantID != "" {
 		for i := range users {
@@ -812,23 +824,21 @@ func (s *PersistentStore) CreateAccessAndRefreshTokens(ctx context.Context, requ
 	// 显式声明「指定租户」作用域（事务必须在声明之后创建，插件按事务自身的 ctx 注入）。
 	tenantCtx := dbclient.ExplicitTenantContext(ctx, userEntity.TenantID)
 
-	// clientID 要同时覆盖两条签发路径：授权码流是 *AuthRequest，刷新流是
-	// *refreshTokenRequest——两者都实现 GetClientID，但后者不满足 op.AuthRequest。
-	// 只对 op.AuthRequest 断言会让轮换出的 refresh token 丢掉 client 归属
-	// （application_client_id 为空），下一次刷新在 OP 的 client 归属校验处
-	// invalid_grant（RFC 6749 §6 要求 refresh token 绑定签发它的 client）。
-	clientID := ""
-	if clientReq, ok := request.(interface{ GetClientID() string }); ok {
-		clientID = clientReq.GetClientID()
-	}
+	// clientID 由 grantFromRequest 归一（授权码流 *AuthRequest / 刷新流
+	// *refreshTokenRequest），轮换出的 refresh token 必须保留 client 归属。
+	clientID := grant.clientID
 
 	var applicationClientID string
 	var clientAccessTokenTTL time.Duration
 	var clientRefreshTokenTTL time.Duration
 	backChannelLogoutURI := ""
 	if clientID != "" {
-		clientEntity, err := s.applicationClientDao().GetByCond(ctx, &dao.ApplicationClientCond{Code: clientID, Issuer: requestIssuer(ctx)})
-		if err == nil && clientEntity != nil {
+		clientEntity, clientErr := s.applicationClientDao().GetByCond(ctx, &dao.ApplicationClientCond{Code: clientID, Issuer: requestIssuer(ctx)})
+		if clientErr != nil {
+			glog.Errorf(ctx, "[PersistentStore.CreateAccessAndRefreshTokens] load application client fail, clientID:%s, err:%v", clientID, clientErr)
+			return "", "", time.Time{}, clientErr
+		}
+		if clientEntity != nil {
 			applicationClientID = clientEntity.ID
 			backChannelLogoutURI = clientEntity.BackChannelLogoutURI
 			if clientEntity.AccessTokenTTL > 0 {
@@ -846,30 +856,7 @@ func (s *PersistentStore) CreateAccessAndRefreshTokens(ctx context.Context, requ
 
 	// H2：refresh token 持久化授权时授予的 scope / amr / auth_time，
 	// 刷新时原样还原（RFC 6749 §6 要求刷新 token 的 scope 与原始授权一致）。
-	scopes := append([]string(nil), request.GetScopes()...)
-	// op.TokenRequest 不含 amr/auth_time（仅 IDTokenRequest 有），
-	// 授权码流/刷新流的具体请求类型均实现之，此处用接口断言提取。
-	var amr []string
-	if r, ok := request.(interface{ GetAMR() []string }); ok {
-		amr = append([]string(nil), r.GetAMR()...)
-	}
-	authTime := time.Time{}
-	if r, ok := request.(interface{ GetAuthTime() time.Time }); ok {
-		authTime = r.GetAuthTime()
-	}
-	if authTime.IsZero() {
-		authTime = time.Now()
-	}
-
-	sessionID := ""
-	if authReq, ok := request.(*AuthRequest); ok {
-		sessionID = authReq.SessionID
-	}
-	if rr, ok := request.(*refreshTokenRequest); ok {
-		// 刷新轮换必须还原授权时持久化的会话标识（M4），否则刷新后的 token 丢失 sid，
-		// 无法再按会话粒度关联背信道登出与 id_token 的 sid 声明。
-		sessionID = rr.GetSessionID()
-	}
+	// scope / amr / auth_time / sessionID 都已在 grantFromRequest 里归一。
 
 	now := time.Now()
 	refreshTokenExp := now.Add(30 * 24 * time.Hour)
@@ -889,11 +876,11 @@ func (s *PersistentStore) CreateAccessAndRefreshTokens(ctx context.Context, requ
 		Issuer:              requestIssuer(ctx),
 		UserID:              userEntity.ID,
 		ApplicationClientID: applicationClientID,
-		SessionID:           sessionID,
+		SessionID:           grant.sessionID,
 		Token:               refreshTokenHash,
-		Scopes:              model.ScopeList(scopes),
-		AMR:                 model.AuthMethodList(amr),
-		AuthTime:            &authTime,
+		Scopes:              model.ScopeList(grant.scopes),
+		AMR:                 model.AuthMethodList(grant.amr),
+		AuthTime:            &grant.authTime,
 		ExpiredAt:           &refreshTokenExp,
 		CreatedBy:           userEntity.ID,
 	}
@@ -949,12 +936,12 @@ func (s *PersistentStore) CreateAccessAndRefreshTokens(ctx context.Context, requ
 
 	// 登出登记：有 SSO 会话 且 client 配置了 back_channel_logout_uri 时，登记该会话对该 client 的通知关系。
 	// 无 sid（服务账号/Client Credentials）或未配置背信道 URI 则跳过，对齐 OIDC Back-Channel 注册要求。
-	if sessionID != "" && backChannelLogoutURI != "" {
-		_ = sso.NewSLOStore().Register(ctx, sessionID, sso.LogoutRegistration{
+	if grant.sessionID != "" && backChannelLogoutURI != "" {
+		_ = sso.NewSLOStore().Register(ctx, grant.sessionID, sso.LogoutRegistration{
 			OIDCSessionID:        accessTokenID,
 			ClientID:             clientID,
 			UserID:               BuildSubject(personID),
-			SessionID:            sessionID,
+			SessionID:            grant.sessionID,
 			BackChannelLogoutURI: backChannelLogoutURI,
 			Issuer:               requestIssuer(ctx),
 		})
@@ -962,13 +949,13 @@ func (s *PersistentStore) CreateAccessAndRefreshTokens(ctx context.Context, requ
 
 	// access token 元数据（M1/M2：introspection 与 userinfo 按 scope 裁剪）。
 	storeAccessTokenMeta(ctx, accessTokenID, accessTokenMeta{
-		Subject:    request.GetSubject(),
+		Subject:    grant.subject,
 		ClientID:   clientID,
-		Scopes:     scopes,
+		Scopes:     grant.scopes,
 		IssuedAt:   time.Now(),
 		ExpiresAt:  expiration,
 		TenantID:   userEntity.TenantID,
-		SessionID:  sessionID,
+		SessionID:  grant.sessionID,
 		TokenUsage: "",
 	})
 
@@ -1074,16 +1061,49 @@ func (r *refreshTokenRequest) SetCurrentScopes(scopes []string) { r.scopes = sco
 func (r *refreshTokenRequest) GetTenantID() string              { return r.tenantID }
 func (r *refreshTokenRequest) GetSessionID() string             { return r.sessionID }
 
-// selectedTenantFromRequest 返回请求携带的租户 ID（authorization code 或 refresh token 轮换时从其存储的 tenant 读取）。
-// 未设置（TenantID == ""）时返回 0，由调用方决定回退逻辑。
-func selectedTenantFromRequest(request op.TokenRequest) string {
-	if ar, ok := request.(*AuthRequest); ok {
-		return ar.GetTenantID()
+// tokenGrant 是 CreateAccessAndRefreshTokens 需要的授权信息，由 op.TokenRequest
+// 归一而来：授权码流的 *AuthRequest 与刷新流的 *refreshTokenRequest 字段来源不同
+// （client/tenant/session 等只能从具体类型取），主流程只读这份显式结构。
+type tokenGrant struct {
+	subject   string
+	scopes    []string
+	clientID  string
+	amr       []string
+	authTime  time.Time
+	tenantID  string
+	sessionID string
+}
+
+// grantFromRequest 归一 op.TokenRequest。当前只有授权码流（*AuthRequest）与
+// 刷新流（*refreshTokenRequest）会签发 refresh token：client_credentials 走
+// CreateAccessToken、不签 refresh token（zitadel op needsRefreshToken 的分派），
+// token_exchange / device 流程未实现。其他 request 类型一律报错，避免静默产出
+// 丢失 client 归属的 refresh token。
+func grantFromRequest(request op.TokenRequest) (tokenGrant, error) {
+	grant := tokenGrant{
+		subject: request.GetSubject(),
+		scopes:  append([]string(nil), request.GetScopes()...),
 	}
-	if rr, ok := request.(*refreshTokenRequest); ok {
-		return rr.GetTenantID()
+	switch req := request.(type) {
+	case *AuthRequest:
+		grant.clientID = req.GetClientID()
+		grant.amr = append([]string(nil), req.GetAMR()...)
+		grant.authTime = req.GetAuthTime()
+		grant.tenantID = req.GetTenantID()
+		grant.sessionID = req.GetSessionID()
+	case *refreshTokenRequest:
+		grant.clientID = req.GetClientID()
+		grant.amr = append([]string(nil), req.GetAMR()...)
+		grant.authTime = req.GetAuthTime()
+		grant.tenantID = req.GetTenantID()
+		grant.sessionID = req.GetSessionID()
+	default:
+		return tokenGrant{}, fmt.Errorf("unsupported token request type %T", request)
 	}
-	return ""
+	if grant.authTime.IsZero() {
+		grant.authTime = time.Now()
+	}
+	return grant, nil
 }
 
 func (s *PersistentStore) TerminateSession(ctx context.Context, userID string, clientID string) error {

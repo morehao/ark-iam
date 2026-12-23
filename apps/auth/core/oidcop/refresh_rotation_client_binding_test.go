@@ -63,6 +63,16 @@ func TestRefreshTokenRotationKeepsClientBinding(t *testing.T) {
 	if got := refreshReq.GetClientID(); got != clientCode {
 		t.Fatalf("initial refresh request clientID = %q, want %q", got, clientCode)
 	}
+	// 与 zitadel op 的 ValidateRefreshTokenRequest 同口径：client.GetID() 必须等于
+	// request.GetClientID()，否则刷新会被拒为 invalid_grant。
+	clientEntity, err := storage.GetClientByClientID(ctx, refreshReq.GetClientID())
+	if err != nil {
+		t.Fatalf("GetClientByClientID failed: %v", err)
+	}
+	if clientEntity.GetID() != refreshReq.GetClientID() {
+		t.Fatalf("initial refresh would be invalid_grant: client.GetID() = %q, request.GetClientID() = %q",
+			clientEntity.GetID(), refreshReq.GetClientID())
+	}
 	_, rotated, rotatedExp, err := storage.CreateAccessAndRefreshTokens(ctx, refreshReq, firstRefresh)
 	if err != nil {
 		t.Fatalf("first rotation failed: %v", err)
@@ -80,6 +90,18 @@ func TestRefreshTokenRotationKeepsClientBinding(t *testing.T) {
 	if rotatedRow.Issuer != issuer {
 		t.Fatalf("rotated refresh token issuer = %q, want %q", rotatedRow.Issuer, issuer)
 	}
+	if rotatedRow.ExpiredAt == nil {
+		t.Fatal("rotated refresh token has no expiration")
+	}
+	if remaining := time.Until(*rotatedRow.ExpiredAt); remaining < 29*24*time.Hour || remaining > 30*24*time.Hour+time.Minute {
+		t.Fatalf("rotated refresh token ttl should follow client config (2592000s), got %v", remaining)
+	}
+	if rotatedRow.SessionID != "sid-1" {
+		t.Fatalf("rotated refresh token lost sessionID: got %q", rotatedRow.SessionID)
+	}
+	if got := rotatedRow.AMR.Strings(); len(got) != 1 || got[0] != "pwd" {
+		t.Fatalf("rotated refresh token amr = %v, want [pwd]", got)
+	}
 	if remaining := time.Until(rotatedExp); remaining < 59*time.Minute || remaining > 61*time.Minute {
 		t.Fatalf("refreshed access token ttl should follow client config (3600s), got %v", remaining)
 	}
@@ -93,7 +115,25 @@ func TestRefreshTokenRotationKeepsClientBinding(t *testing.T) {
 	if got := refreshReq2.GetClientID(); got != clientCode {
 		t.Fatalf("rotated refresh request clientID = %q, want %q", got, clientCode)
 	}
+	clientEntity2, err := storage.GetClientByClientID(ctx, refreshReq2.GetClientID())
+	if err != nil {
+		t.Fatalf("GetClientByClientID after rotation failed: %v", err)
+	}
+	if clientEntity2.GetID() != refreshReq2.GetClientID() {
+		t.Fatalf("rotated refresh would be invalid_grant: client.GetID() = %q, request.GetClientID() = %q",
+			clientEntity2.GetID(), refreshReq2.GetClientID())
+	}
 	if _, _, _, err := storage.CreateAccessAndRefreshTokens(ctx, refreshReq2, rotated); err != nil {
 		t.Fatalf("second rotation failed: %v", err)
+	}
+}
+
+// TestGrantFromRequestRejectsUnsupportedTokenRequest 固定 tokenGrant 的边界：
+// 本实现只给授权码流与刷新流签发 refresh token（client_credentials 走
+// CreateAccessToken），其他 op.TokenRequest 必须显式报错，而不是静默产出
+// 丢失 client 归属的 token。
+func TestGrantFromRequestRejectsUnsupportedTokenRequest(t *testing.T) {
+	if _, err := grantFromRequest(&clientCredentialsTokenRequest{clientID: "headlamp_web"}); err == nil {
+		t.Fatal("expected unsupported token request type to be rejected")
 	}
 }
