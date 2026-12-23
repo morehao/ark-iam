@@ -1,6 +1,6 @@
 // Package middleware 内置服务端专用鉴权中间件。
 //
-// 本包内的 OIDC / API Key / 应用准入等中间件仅服务于 ark-iam 内置服务端
+// 本包内的 OIDC / 应用准入等中间件仅服务于 ark-iam 内置服务端
 // （apps/auth、platformadmin、tenantadmin、gateway 的进程装配），绑定了本仓的
 // dao/identity/oidckit/credential + gorm/redis，且把身份按本仓口径写入 gcontext。
 //
@@ -131,7 +131,7 @@ func WithVerifierBuilder(builder VerifierBuilder) AuthOption {
 
 // WithOIDCSSOValidation 注入 OIDC 访问令牌的 SSO 会话校验器。
 // 校验 OIDC 令牌有效后，如果该校验器返回 false（该令牌关联的 SSO 会话已失效），则本次请求按未认证处理，返回 401。
-// isMachineToken 标识该令牌是否为机器凭证（client_credentials/API Key）签发，
+// isMachineToken 标识该令牌是否为机器凭证（client_credentials）签发，
 // 机器凭证不依赖浏览器 SSO 会话活性，校验器可据此直接放行。
 func WithOIDCSSOValidation(validate func(ctx context.Context, personID, sessionID string, isMachineToken bool) bool) AuthOption {
 	return func(c *authConfig) {
@@ -160,18 +160,6 @@ func OIDCAuth(opts ...AuthOption) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
 		if isSkippedPath(ctx.Request.URL.Path, cfg.skipPaths) {
 			ctx.Next()
-			return
-		}
-
-		// 并行鉴权：若请求显式携带 x-api-key，则任一通过即可（OIDC 或 API Key）。
-		// 机器凭证（API Key）不依赖浏览器 SSO 会话活性，见设计文档 §4.4。
-		// 仅以 x-api-key 头作为机器凭证通道，避免与 Authorization: Bearer 的 OIDC 通道冲突。
-		if ctx.GetHeader("x-api-key") != "" {
-			if authenticateApiKey(ctx) {
-				ctx.Next()
-				return
-			}
-			// API Key 非法/过期/吊销：Authenticate 已写入 401 响应，直接终止
 			return
 		}
 
