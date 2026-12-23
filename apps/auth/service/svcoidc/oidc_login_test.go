@@ -73,6 +73,7 @@ func (f *fakeSSOSessionStore) RevokeSessionsByPersonAndIssuer(ctx context.Contex
 func TestCompleteLoginBySessionHonorsAuthRequestTenantHint(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
+	seedOIDCClientDB(t, "client-1")
 
 	appconfig.Conf = &pkgconfig.Config{
 		JWT: pkgconfig.JWT{SignKey: "test-sign-key"},
@@ -142,6 +143,7 @@ func TestCompleteLoginBySessionHonorsAuthRequestTenantHint(t *testing.T) {
 func TestCompleteLoginBySessionFallsBackWhenHintNotInPersonsTenants(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
+	seedOIDCClientDB(t, "client-1")
 
 	appconfig.Conf = &pkgconfig.Config{
 		JWT: pkgconfig.JWT{SignKey: "test-sign-key"},
@@ -204,6 +206,7 @@ func TestCompleteLoginBySessionFallsBackWhenHintNotInPersonsTenants(t *testing.T
 func TestCompleteLoginBySessionRejectsHintOnTenantLookupError(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
+	seedOIDCClientDB(t, "client-1")
 
 	appconfig.Conf = &pkgconfig.Config{
 		JWT: pkgconfig.JWT{SignKey: "test-sign-key"},
@@ -266,6 +269,7 @@ func TestCompleteLoginBySessionRejectsHintOnTenantLookupError(t *testing.T) {
 func TestCompleteLoginReturnsContinueURLAndCompletesRequest(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
+	seedOIDCClientDB(t, "client-1")
 
 	appconfig.Conf = &pkgconfig.Config{
 		JWT: pkgconfig.JWT{SignKey: "test-sign-key"},
@@ -497,6 +501,7 @@ func TestCompleteLoginZeroTenantAppDisallowFalse(t *testing.T) {
 func TestCompleteLoginMultiTenantRequiresSelection(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
+	seedOIDCClientDB(t, "client-1")
 
 	appconfig.Conf = &pkgconfig.Config{
 		JWT: pkgconfig.JWT{SignKey: "test-sign-key"},
@@ -575,6 +580,7 @@ func TestCompleteLoginMultiTenantRequiresSelection(t *testing.T) {
 func TestCompleteLoginHonorsTenantHint(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
+	seedOIDCClientDB(t, "client-1")
 
 	appconfig.Conf = &pkgconfig.Config{
 		JWT: pkgconfig.JWT{SignKey: "test-sign-key"},
@@ -660,6 +666,7 @@ func TestCompleteLoginHonorsTenantHint(t *testing.T) {
 func TestCompleteLoginIgnoresForgedTenantHint(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
+	seedOIDCClientDB(t, "client-1")
 
 	appconfig.Conf = &pkgconfig.Config{
 		JWT: pkgconfig.JWT{SignKey: "test-sign-key"},
@@ -739,6 +746,7 @@ func TestCompleteLoginIgnoresForgedTenantHint(t *testing.T) {
 func TestSelectTenantWritesTenantAndReturnsContinueURL(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
+	seedOIDCClientDB(t, "client-1")
 
 	appconfig.Conf = &pkgconfig.Config{
 		JWT: pkgconfig.JWT{SignKey: "test-sign-key"},
@@ -813,6 +821,7 @@ func TestSelectTenantWritesTenantAndReturnsContinueURL(t *testing.T) {
 func TestSelectTenantRejectsTenantNotBelongingToPerson(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
+	seedOIDCClientDB(t, "client-1")
 
 	appconfig.Conf = &pkgconfig.Config{
 		JWT: pkgconfig.JWT{SignKey: "test-sign-key"},
@@ -867,6 +876,7 @@ func TestSelectTenantRejectsTenantNotBelongingToPerson(t *testing.T) {
 func TestSelectTenantRejectsAlreadyDoneRequest(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
+	seedOIDCClientDB(t, "client-1")
 
 	appconfig.Conf = &pkgconfig.Config{
 		JWT: pkgconfig.JWT{SignKey: "test-sign-key"},

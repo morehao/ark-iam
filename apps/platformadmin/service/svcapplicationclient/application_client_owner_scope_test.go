@@ -134,12 +134,13 @@ func TestCreateBuiltinClientUnaffected(t *testing.T) {
 		Name: "平台管理后台", Source: model.ApplicationClientSourceBuiltin,
 		Status:                  model.ApplicationClientStatusEnable,
 		TokenEndpointAuthMethod: model.TokenEndpointAuthMethodNone,
+		RequirePKCE:             model.ClientPKCEPolicyEnable,
 	}
 	if err := dao.NewApplicationClientDao().Insert(dbclient.CrossTenantContext(t.Context()), builtin); err != nil {
 		t.Fatalf("seed builtin client: %v", err)
 	}
 
-	// 内置客户端可被其归属平台租户看到，认证方式不变
+	// 内置客户端可被其归属平台租户看到，认证方式/PKCE 不变
 	got, err := dao.NewApplicationClientDao().GetByID(dbclient.CurrentTenantContext(t.Context(), "t_platform"), builtin.ID)
 	if err != nil || got == nil || got.ID == "" {
 		t.Fatalf("内置客户端应可见: %v, %+v", err, got)
@@ -147,7 +148,7 @@ func TestCreateBuiltinClientUnaffected(t *testing.T) {
 	if got.TenantID != "t_platform" {
 		t.Fatalf("内置客户端 tenant_id 不应被改写: %q", got.TenantID)
 	}
-	if got.TokenEndpointAuthMethod != model.TokenEndpointAuthMethodNone {
-		t.Fatalf("内置客户端安全不变式不应被改写: auth=%q", got.TokenEndpointAuthMethod)
+	if got.TokenEndpointAuthMethod != model.TokenEndpointAuthMethodNone || got.RequirePKCE != model.ClientPKCEPolicyEnable {
+		t.Fatalf("内置客户端安全不变式不应被改写: auth=%q pkce=%q", got.TokenEndpointAuthMethod, got.RequirePKCE)
 	}
 }

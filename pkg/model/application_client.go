@@ -51,6 +51,16 @@ const (
 	TokenEndpointAuthMethodNone  TokenEndpointAuthMethod = "none"
 )
 
+// ClientPKCEPolicy application_client.require_pkce：机密客户端是否强制 PKCE 的注册策略。
+// 公共客户端（token_endpoint_auth_method=none）恒强制 PKCE（S256），该字段不参与判定。
+type ClientPKCEPolicy string
+
+// PKCE 强制策略取值（禁止硬编码）。
+const (
+	ClientPKCEPolicyEnable  ClientPKCEPolicy = "enable"
+	ClientPKCEPolicyDisable ClientPKCEPolicy = "disable"
+)
+
 // ClientAuthTimeClaimPolicy application_client.require_auth_time。
 type ClientAuthTimeClaimPolicy string
 
@@ -107,6 +117,7 @@ type ApplicationClientEntity struct {
 	ResponseTypes           ResponseTypeList          `gorm:"column:response_types;type:json;serializer:json;not null;default:('[\"code\"]');comment:响应类型" json:"responseTypes"`
 	TokenEndpointAuthMethod TokenEndpointAuthMethod   `gorm:"column:token_endpoint_auth_method;type:varchar(32);not null;default:'client_secret_basic';comment:令牌端点认证方式" json:"tokenEndpointAuthMethod"`
 	AllowedOrigins          AllowedOriginList         `gorm:"column:allowed_origins;type:json;serializer:json;not null;default:('[]');comment:CORS白名单" json:"allowedOrigins"`
+	RequirePKCE             ClientPKCEPolicy          `gorm:"column:require_pkce;type:varchar(16);not null;default:'enable';comment:是否强制PKCE(仅机密客户端;公共客户端恒强制)" json:"requirePKCE"`
 	RequireAuthTime         ClientAuthTimeClaimPolicy `gorm:"column:require_auth_time;type:varchar(16);not null;default:'disable';comment:是否需要auth_time声明(enable/disable)" json:"requireAuthTime"`
 	DefaultScopes           DefaultScopeList          `gorm:"column:default_scopes;type:json;serializer:json;not null;default:('[\"openid\",\"profile\"]');comment:默认权限范围" json:"defaultScopes"`
 	AccessTokenTTL          int64                     `gorm:"column:access_token_ttl;type:bigint;not null;default:900;comment:访问令牌有效期(秒)" json:"accessTokenTTL"`

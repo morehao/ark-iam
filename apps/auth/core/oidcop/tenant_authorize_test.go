@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/morehao/ark-iam/pkg/model"
 	"github.com/morehao/ark-iam/pkg/testsetup"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,7 +56,9 @@ func TestMiddlewareToStoragePropagatesTenant(t *testing.T) {
 	defer testsetup.Done(testsetup.AppNameAuth)
 
 	store := NewRedisProtocolStateStore()
-	storage := NewOIDCStorage(store, nil, nil, "")
+	ps, db := newProtocolConformanceStore(t)
+	seedTestOIDCClient(t, db, "client-1", model.TokenEndpointAuthMethodBasic, model.ClientPKCEPolicyEnable)
+	storage := NewOIDCStorage(store, ps, nil, "")
 
 	withValue := context.WithValue(context.Background(), TenantHintKey, "7")
 	res, err := storage.CreateAuthRequest(withValue, &oidc.AuthRequest{

@@ -46,7 +46,9 @@ func TestCompleteAuthRequestMarksRequestDone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	storage := NewOIDCStorage(NewRedisProtocolStateStore(), NewPersistentStore(), privateKey, "test-key")
+	ps, db := newProtocolConformanceStore(t)
+	seedTestOIDCClient(t, db, "client-1", model.TokenEndpointAuthMethodBasic, model.ClientPKCEPolicyEnable)
+	storage := NewOIDCStorage(NewRedisProtocolStateStore(), ps, privateKey, "test-key")
 	req, err := storage.CreateAuthRequest(context.Background(), &oidc.AuthRequest{
 		ClientID:            "client-1",
 		RedirectURI:         "https://client.example.com/callback",

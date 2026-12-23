@@ -24,6 +24,7 @@ type ApplicationClientDetailResp struct {
 	ResponseTypes           []string                        `json:"responseTypes"`           // 响应类型
 	TokenEndpointAuthMethod model.TokenEndpointAuthMethod   `json:"tokenEndpointAuthMethod"` // 令牌端点认证方式
 	AllowedOrigins          []string                        `json:"allowedOrigins"`          // CORS白名单
+	RequirePKCE             model.ClientPKCEPolicy          `json:"requirePKCE"`             // 是否强制PKCE(实际生效值；公共客户端恒为 enable)
 	RequireAuthTime         model.ClientAuthTimeClaimPolicy `json:"requireAuthTime"`         // 是否需要auth_time声明(enable/disable)
 	DefaultScopes           []string                        `json:"defaultScopes"`           // 默认权限范围
 	AccessTokenTTL          int64                           `json:"accessTokenTTL"`          // 访问令牌有效期(秒)

@@ -306,6 +306,9 @@ func TestBootstrap_GoldenDataManifest(t *testing.T) {
 		if client.Source != model.ApplicationClientSourceBuiltin {
 			t.Errorf("客户端 %s source = %q, want builtin", want.code, client.Source)
 		}
+		if client.RequirePKCE != model.ClientPKCEPolicyEnable {
+			t.Errorf("客户端 %s require_pkce = %q, want enable（PKCE 未强制意味着授权码可被重放）", want.code, client.RequirePKCE)
+		}
 		// 内置客户端是纯浏览器 SPA：必须登记为公共客户端（none），不得持有/要求客户端密钥
 		// （RFC 6749 §10.1、RFC 10017 §6.3.3.1）；登记成 basic/post 会让该控制台登录当场不可用。
 		if client.TokenEndpointAuthMethod != model.TokenEndpointAuthMethodNone {

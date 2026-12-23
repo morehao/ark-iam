@@ -23,6 +23,7 @@ import (
 func TestFullOIDCCodeFlow(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
+	seedOIDCClientDB(t, "client-1")
 
 	issuer := "http://localhost:8099/oidc"
 	appconfig.Conf = &pkgconfig.Config{

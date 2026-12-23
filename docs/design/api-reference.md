@@ -380,7 +380,7 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 | GET/PUT/DELETE | `/v1/platform/applications/{appID}` | 应用详情/更新/删除（内置应用 `source=builtin` 禁删报 `100746`；其编码只读报 `100749`——控制台菜单入口按它定位，改名即失去侧边栏。自建应用可改编码，非法值报 `100748`。`roleTemplate` 传 `null` 不修改、传 `[]` 清空、传值全量替换（全量语义见下）；形状非法报 `100765`） |
 | POST | `/v1/platform/application-clients` | 创建 OAuth 客户端（`code` 即 `client_id`，创建时必填；`issuer` 取请求上下文的 issuer、不信任 body） |
 | GET | `/v1/platform/application-clients` | 客户端分页 |
-| GET/PUT/DELETE | `/v1/platform/application-clients/{applicationClientID}` | 详情/更新/删除（内置客户端 `source=builtin`——含三个内置控制台 client——禁删报 `100820`，其编码只读报 `100823`（`client_id` 被控制台与网关按值引用）；其 `tokenEndpointAuthMethod` 不可改，报 `100825`——内置控制台是浏览器公共客户端，必须保持 `none`；授权码流一律强制 PKCE（S256）。`tokenEndpointAuthMethod` 非法值报 `100824`，**留空表示不修改**。`issuer` 在整个更新路径上都不写，事实上不可变） |
+| GET/PUT/DELETE | `/v1/platform/application-clients/{applicationClientID}` | 详情/更新/删除（内置客户端 `source=builtin`——含三个内置控制台 client——禁删报 `100820`，其编码只读报 `100823`（`client_id` 被控制台与网关按值引用）；其 `tokenEndpointAuthMethod` 与 `requirePKCE` 不可改，报 `100825`——内置控制台是浏览器公共客户端，必须保持 `none`；公共客户端恒强制 PKCE（S256），机密客户端按 `requirePKCE` 策略（默认 enable，可显式 disable）。`tokenEndpointAuthMethod` 非法值报 `100824`，**留空表示不修改**。`issuer` 在整个更新路径上都不写，事实上不可变） |
 | GET/POST | `/v1/platform/application-clients/{applicationClientID}/secrets` | 密钥列表/创建（**公共客户端 `token_endpoint_auth_method=none` 不得创建密钥**，报 `100826`：其代码会下发给用户、无法保密凭据（[sso-oidc-concepts.md](sso-oidc-concepts.md) §3.6），且令牌端点不会向其索取认证） |
 | DELETE | `/v1/platform/application-clients/{applicationClientID}/secrets/{secretID}` | 删除密钥 |
 

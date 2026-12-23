@@ -251,6 +251,7 @@ test('自定义登录页：authorize → 302 到 loginPageURL → login-config �
       grantTypes: ['authorization_code'],
       responseTypes: ['code'],
       tokenEndpointAuthMethod: 'none',
+      requirePKCE: 'enable',
       defaultScopes: ['openid', 'profile'],
       accessTokenTTL: 900,
       refreshTokenTTL: 2592000,

@@ -43,7 +43,8 @@ func newOIDCLoginLogEnv(t *testing.T) (*OIDCProvider, *gin.Context) {
 	}
 	provider, err := SetupOIDCProvider()
 	require.NoError(t, err)
-	testutil.SetupSQLite(t, &model.UserLoginLogEntity{}, &model.AuditLogEntity{})
+	db := testutil.SetupSQLite(t, &model.UserLoginLogEntity{}, &model.AuditLogEntity{}, &model.ApplicationClientEntity{})
+	seedOIDCClient(t, db, "client-1", model.TokenEndpointAuthMethodBasic, model.ClientPKCEPolicyEnable)
 	return provider, testsetup.NewCtx()
 }
 

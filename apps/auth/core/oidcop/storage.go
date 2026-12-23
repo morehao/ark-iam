@@ -15,6 +15,7 @@ import (
 	"github.com/morehao/ark-iam/pkg/core/application"
 	"github.com/morehao/ark-iam/pkg/dao"
 	"github.com/morehao/ark-iam/pkg/dbclient"
+	"github.com/morehao/ark-iam/pkg/model"
 	"github.com/morehao/ark-iam/pkg/object/objauth"
 	"github.com/morehao/ark-iam/pkg/sso"
 	"github.com/morehao/golib/glog"
@@ -396,24 +397,59 @@ func (s *OIDCStorage) CreateAuthRequest(ctx context.Context, authReq *oidc.AuthR
 	if v, ok := ctx.Value(TenantHintKey).(string); ok {
 		tenantID = v
 	}
-	// OAuth 2.1（授权码流）：含 code 的授权请求必须使用 PKCE（RFC 7636），且只接受 S256。
-	if err := enforcePKCE(authReq); err != nil {
+	// 授权码流的 PKCE 策略（RFC 9700 §2.1.1 / RFC 7636）：
+	// 公共客户端恒强制；机密客户端按注册策略 require_pkce；任何声明 PKCE 的请求只接受显式 S256。
+	if err := s.enforcePKCE(ctx, authReq); err != nil {
 		return nil, err
 	}
 	return s.protocolStore.CreateAuthRequest(ctx, authReq, userID, tenantID)
 }
 
-// enforcePKCE 对含 code 的授权码请求无条件强制 PKCE（与客户端认证方式无关）。
+// enforcePKCE 在授权请求入口执行 PKCE 策略（只约束含 code 的授权码请求）。
 //
-// OAuth 2.1 的窄例外（机密客户端且授权服务器能确认其正确校验 nonce）本系统无法验证，
-// 统一不采用例外。code_challenge_method 必须显式为 S256（plain 已从协议移除）。
-// 纯隐式响应类型（id_token / id_token token）不含 code，不在本函数约束范围。
-func enforcePKCE(authReq *oidc.AuthRequest) error {
+//   - 公共客户端（token_endpoint_auth_method=none）：无条件强制 PKCE，不读取 require_pkce 字段；
+//   - 机密客户端（client_secret_basic / post）：require_pkce=enable 时强制，disable 时允许省略；
+//   - 只要携带 code_challenge，code_challenge_method 必须显式为 S256（RFC 7636 缺省语义是
+//     plain，不得把缺省当 S256 接受）；
+//   - 无法判定客户端策略（存储缺失、查询失败、未知客户端类型/认证方式）一律 fail-closed。
+//
+// 兑换端由 zitadel op 的 AuthorizeCodeChallenge 校验 code_verifier，并拒绝「无 challenge 却
+// 携带 code_verifier」的降级请求（RFC 9700 §4.8.2）；本函数只在授权请求入口补策略判定。
+func (s *OIDCStorage) enforcePKCE(ctx context.Context, authReq *oidc.AuthRequest) error {
 	if !isAuthorizationCodeFlow(authReq.ResponseType) {
 		return nil
 	}
+	if s.persistentStore == nil {
+		glog.Errorf(ctx, "[oidcop.enforcePKCE] persistent store is nil, clientID:%s", authReq.ClientID)
+		return oidc.ErrServerError().WithDescription("PKCE policy unavailable")
+	}
+	client, err := s.persistentStore.GetClientByClientID(ctx, authReq.ClientID)
+	if err != nil {
+		glog.Errorf(ctx, "[oidcop.enforcePKCE] get client fail, clientID:%s, err:%v", authReq.ClientID, err)
+		return fmt.Errorf("load client for PKCE policy: %w", err)
+	}
+	oc, ok := client.(*OIDCClient)
+	if !ok {
+		glog.Errorf(ctx, "[oidcop.enforcePKCE] unexpected client implementation %T, clientID:%s", client, authReq.ClientID)
+		return oidc.ErrServerError().WithDescription("PKCE policy unavailable")
+	}
+	var requirePKCE bool
+	switch oc.clientEntity.TokenEndpointAuthMethod {
+	case model.TokenEndpointAuthMethodNone:
+		requirePKCE = true
+	case model.TokenEndpointAuthMethodBasic, model.TokenEndpointAuthMethodPost:
+		requirePKCE = oc.clientEntity.RequirePKCE == model.ClientPKCEPolicyEnable
+	default:
+		return oidc.ErrInvalidRequest().WithDescription("unsupported client authentication method")
+	}
 	if authReq.CodeChallenge == "" {
-		return oidc.ErrInvalidRequest().WithDescription("PKCE required: code_challenge missing")
+		if requirePKCE {
+			return oidc.ErrInvalidRequest().WithDescription("PKCE required: code_challenge missing")
+		}
+		if authReq.CodeChallengeMethod != "" {
+			return oidc.ErrInvalidRequest().WithDescription("code_challenge_method provided without code_challenge")
+		}
+		return nil
 	}
 	if authReq.CodeChallengeMethod != oidc.CodeChallengeMethodS256 {
 		return oidc.ErrInvalidRequest().WithDescription("PKCE code_challenge_method must be S256")

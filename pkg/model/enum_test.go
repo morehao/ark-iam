@@ -28,6 +28,7 @@ func hardenedSingleColumnTypes() []reflect.Type {
 		reflect.TypeOf(AppPersonCreateTenantPolicy("")),
 		reflect.TypeOf(AppJoinByInvitePolicy("")),
 		reflect.TypeOf(AppOwnerType("")),
+		reflect.TypeOf(ClientPKCEPolicy("")),
 		reflect.TypeOf(ClientAuthTimeClaimPolicy("")),
 		reflect.TypeOf(ConnectorAutoCreateUserFlag("")),
 		reflect.TypeOf(ConnectorSyncProfileFlag("")),
@@ -103,6 +104,7 @@ func TestFieldFlagConstantsUseEnableDisable(t *testing.T) {
 	pairs := map[string][2]string{
 		"AppPersonCreateTenantPolicy": {string(AppPersonCreateTenantPolicyEnable), string(AppPersonCreateTenantPolicyDisable)},
 		"AppJoinByInvitePolicy":       {string(AppJoinByInvitePolicyEnable), string(AppJoinByInvitePolicyDisable)},
+		"ClientPKCEPolicy":            {string(ClientPKCEPolicyEnable), string(ClientPKCEPolicyDisable)},
 		"ClientAuthTimeClaimPolicy":   {string(ClientAuthTimeClaimPolicyEnable), string(ClientAuthTimeClaimPolicyDisable)},
 		"ConnectorAutoCreateUserFlag": {string(ConnectorAutoCreateUserFlagEnable), string(ConnectorAutoCreateUserFlagDisable)},
 		"ConnectorSyncProfileFlag":    {string(ConnectorSyncProfileFlagEnable), string(ConnectorSyncProfileFlagDisable)},
@@ -161,6 +163,7 @@ func TestHardenedColumnsUseNamedEnums(t *testing.T) {
 		TableNameDomain + ".status":                          reflect.TypeOf(DomainStatus("")),
 		TableNameApplication + ".allow_person_create_tenant": reflect.TypeOf(AppPersonCreateTenantPolicy("")),
 		TableNameApplication + ".allow_join_by_invite":       reflect.TypeOf(AppJoinByInvitePolicy("")),
+		TableNameApplicationClient + ".require_pkce":         reflect.TypeOf(ClientPKCEPolicy("")),
 		TableNameApplicationClient + ".require_auth_time":    reflect.TypeOf(ClientAuthTimeClaimPolicy("")),
 		TableNameConnector + ".allow_auto_create_user":       reflect.TypeOf(ConnectorAutoCreateUserFlag("")),
 		TableNameConnector + ".sync_profile":                 reflect.TypeOf(ConnectorSyncProfileFlag("")),

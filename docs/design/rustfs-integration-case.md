@@ -151,7 +151,7 @@ flowchart LR
 | 策略前缀 | `iam_` | 下游策略是**全局命名实体**（C4）。前缀等于给本产品划一个命名空间，避免与下游自建策略或**其它产品**的策略撞名借权 | 策略名不再等于编码，运维核对时多一层心智。若确认下游只有本产品在用，可省前缀（`claim_prefix` 留空即用裸编码） |
 | 编码风格 | 小写 + 下划线（`console_admin`、`readonly`） | 受 IAM 侧编码规则约束（`^[a-z][a-z0-9_]*$`），且直接落到下游策略名里，可读性直接影响排障 | 编码**一经授权就难改**：改编码 = 下游策略改名 + 重新授权，按撤权操作对待 |
 | 粒度 | 按「人在存储侧的权限档位」划分，不按菜单项 | 策略是权限的原子单位；粒度过细则模板膨胀，且每次调整都触发全租户物化 | 若某应用需要逐桶精细授权，编码里塞不下这种维度，应改用桶策略而非 OIDC 角色 |
-| 客户端认证 | `client_secret_basic` | RustFS 是机密客户端（服务端持有密钥），比纯 PKCE 更强 | 需要密钥轮换与保管；若下游是**无法保密**的纯前端 SPA，应改用 PKCE |
+| 客户端认证 | `client_secret_basic` | RustFS 是机密客户端（服务端持有密钥）；机密客户端认证与 PKCE 是不同职责，可同时使用（本案例 requirePKCE=disable，由下游自行发送 S256 PKCE） | 需要密钥轮换与保管；若下游是**无法保密**的纯前端 SPA，应改用 PKCE |
 
 本例最终声明：
 
@@ -203,6 +203,7 @@ curl -X PUT http://localhost:8100/v1/platform/applications/{appID} \
 | `grantTypes` | `["authorization_code"]` | |
 | `responseTypes` | `["code"]` | |
 | `tokenEndpointAuthMethod` | `client_secret_basic` | 与 5.1 的决策一致 |
+| `requirePKCE` | `disable` | 机密客户端显式豁免；下游 RustFS 自行发送 S256 `code_challenge`，兑换时携带 `code_verifier`（不强制也要正确校验） |
 | `defaultScopes` | `["openid", "profile", "email"]` | **必须含 `profile`**：无 `profile` 时 `appendRoleGroupClaims` 直接返回、根本不产出 `groups`（`apps/auth/core/oidcop/persistent_store.go` 的同名函数开头即此判断）。漏配的表现是"登录成功但下游报策略未解析" |
 
 创建密钥后，明文只显示一次，落到下游的密钥载体（本案例为 `.env`，已 gitignore），

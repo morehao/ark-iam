@@ -3654,6 +3654,14 @@ const docTemplateplatformadmin = `{
                         }
                     ]
                 },
+                "requirePKCE": {
+                    "description": "是否强制PKCE(仅机密客户端生效；公共客户端恒强制；创建缺省 enable / 更新留空不修改)",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.ClientPKCEPolicy"
+                        }
+                    ]
+                },
                 "responseTypes": {
                     "description": "响应类型",
                     "type": "array",
@@ -3775,6 +3783,14 @@ const docTemplateplatformadmin = `{
                     "allOf": [
                         {
                             "$ref": "#/definitions/model.ClientAuthTimeClaimPolicy"
+                        }
+                    ]
+                },
+                "requirePKCE": {
+                    "description": "是否强制PKCE(实际生效值；公共客户端恒为 enable)",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.ClientPKCEPolicy"
                         }
                     ]
                 },
@@ -3914,6 +3930,14 @@ const docTemplateplatformadmin = `{
                     "allOf": [
                         {
                             "$ref": "#/definitions/model.ClientAuthTimeClaimPolicy"
+                        }
+                    ]
+                },
+                "requirePKCE": {
+                    "description": "是否强制PKCE(仅机密客户端生效；公共客户端恒强制；留空不修改)",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.ClientPKCEPolicy"
                         }
                     ]
                 },
@@ -6291,6 +6315,17 @@ const docTemplateplatformadmin = `{
             "x-enum-varnames": [
                 "ClientAuthTimeClaimPolicyEnable",
                 "ClientAuthTimeClaimPolicyDisable"
+            ]
+        },
+        "model.ClientPKCEPolicy": {
+            "type": "string",
+            "enum": [
+                "enable",
+                "disable"
+            ],
+            "x-enum-varnames": [
+                "ClientPKCEPolicyEnable",
+                "ClientPKCEPolicyDisable"
             ]
         },
         "model.ConnectorAutoCreateUserFlag": {

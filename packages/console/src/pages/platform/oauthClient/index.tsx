@@ -29,7 +29,7 @@ import {
   getOAuthClientPageList,
   updateOAuthClient,
 } from '@ark-iam/api'
-import type { ClientAuthTimeClaimPolicy, GrantType, OAuthClientItem, TokenEndpointAuthMethod } from '@ark-iam/types'
+import type { ClientAuthTimeClaimPolicy, ClientPKCEPolicy, GrantType, OAuthClientItem, TokenEndpointAuthMethod } from '@ark-iam/types'
 import { useNavigate } from 'react-router-dom'
 import { oauthClientDetailPath } from '../../../routes'
 
@@ -58,19 +58,21 @@ const SCOPE_OPTIONS = [
 ]
 
 // 新建缺省协议参数，与后端 application_client 的列默认值同口径（授权类型/响应类型/Scopes/TTL）。
-// 授权码流恒强制 PKCE（S256），不再有客户端级开关；requireAuthTime 仍是字符串枚举 enable/disable。
+// 机密客户端默认强制 PKCE（可显式关闭）；公共客户端（none）恒强制、表单置灰并固定 enable。
+// requirePKCE/requireAuthTime 已为字符串枚举 enable/disable（P3），不能再出现 boolean/0-1。
 const CREATE_DEFAULTS = {
   tokenEndpointAuthMethod: 'client_secret_basic' as TokenEndpointAuthMethod,
   grantTypes: ['authorization_code'] as GrantType[],
   responseTypes: ['code'],
   defaultScopes: ['openid', 'profile', 'email'],
+  requirePKCE: 'enable' as ClientPKCEPolicy,
   requireAuthTime: 'disable' as ClientAuthTimeClaimPolicy,
   accessTokenTTL: 900,
   refreshTokenTTL: 2592000,
 }
 
 /**
- * 协议开关（requireAuthTime）是字符串枚举 enable/disable：Switch 需要 boolean，
+ * 协议开关（requirePKCE/requireAuthTime）是字符串枚举 enable/disable：Switch 需要 boolean，
  * 回显用 getValueProps 把 'enable' 显式转成 checked，提交用 getValueFromEvent 转回字符串枚举。
  */
 const ENABLE_FLAG_FORM_PROPS = {
@@ -134,6 +136,16 @@ export default function OAuthClientList() {
   const [submitLoading, setSubmitLoading] = useState(false)
   // 内置控制台客户端：编码（= client_id）是网关 aud 白名单与前端构建期默认值的取值来源，保持只读
   const builtinClient = editing?.source === 'builtin'
+  const authMethod = Form.useWatch('tokenEndpointAuthMethod', form)
+  // 公共客户端（none）恒强制 PKCE，不允许在表单里关闭。
+  const publicClient = authMethod === 'none'
+
+  useEffect(() => {
+    if (!modalOpen || !publicClient) return
+    if (form.getFieldValue('requirePKCE') !== 'enable') {
+      form.setFieldsValue({ requirePKCE: 'enable' })
+    }
+  }, [modalOpen, publicClient, form])
 
   // 应用可增长，所属应用下拉走服务端搜索（RemoteSelect），不再一次性只取前 100 条
   const fetchAppOptions = useCallback(async (search: string) => {
@@ -195,6 +207,7 @@ export default function OAuthClientList() {
           responseTypes: detail.responseTypes || [],
           defaultScopes: detail.defaultScopes || [],
           allowedOrigins: detail.allowedOrigins || [],
+          requirePKCE: detail.requirePKCE,
           requireAuthTime: detail.requireAuthTime,
           accessTokenTTL: detail.accessTokenTTL,
           refreshTokenTTL: detail.refreshTokenTTL,
@@ -211,6 +224,8 @@ export default function OAuthClientList() {
       // 列表字段清洗为字符串数组：编辑接口是全量覆盖，缺字段会把这几个 JSON 列清空
       const payload = {
         ...values,
+        // 公共客户端恒强制 PKCE：即使表单值异常也以 enable 提交（后端同样会归一）
+        requirePKCE: values.tokenEndpointAuthMethod === 'none' ? 'enable' : values.requirePKCE,
         redirectURIs: cleanStringList(values.redirectURIs),
         postLogoutRedirectURIs: cleanStringList(values.postLogoutRedirectURIs),
         allowedOrigins: cleanStringList(values.allowedOrigins),
@@ -386,7 +401,7 @@ export default function OAuthClientList() {
             tooltip={
               builtinClient
                 ? '内置控制台是浏览器公共客户端，必须保持 none：它的代码会下发给每个用户，无法保密客户端密钥（RFC 6749 §10.1 / RFC 10017 §6.3.3.1）；改成机密客户端会当场锁死该控制台'
-                : 'none = 公共客户端（浏览器 / 移动端，不发密钥）；client_secret_basic / client_secret_post = 机密客户端（服务端，可签发密钥）。授权码流一律强制 PKCE（S256）'
+                : 'none = 公共客户端（浏览器 / 移动端，不发密钥；授权码流恒强制 PKCE）；client_secret_basic / client_secret_post = 机密客户端（服务端，可签发密钥）'
             }
             rules={[{ required: true, message: '请选择认证方式' }]}
           >
@@ -474,6 +489,18 @@ export default function OAuthClientList() {
           />
 
           <Space size={24} align="start">
+            <Form.Item
+              name="requirePKCE"
+              label="强制 PKCE"
+              {...ENABLE_FLAG_FORM_PROPS}
+              tooltip={
+                publicClient
+                  ? '公共客户端恒强制 PKCE（S256），不可关闭：没有客户端密钥时 PKCE 是授权码绑定与防注入的关键手段'
+                  : '机密客户端默认强制 PKCE（S256）；仅在兼容不支持 PKCE 的第三方接入时显式关闭'
+              }
+            >
+              <Switch disabled={publicClient || builtinClient} />
+            </Form.Item>
             <Form.Item
               name="requireAuthTime"
               label="需要 auth_time"

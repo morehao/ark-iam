@@ -58,6 +58,7 @@ const detail: OAuthClientDetailType = {
   loggedOutPageURL: '',
   responseTypes: ['code'],
   allowedOrigins: [],
+  requirePKCE: 'enable',
   requireAuthTime: 'disable',
   defaultScopes: ['openid', 'profile', 'email'],
   accessTokenTTL: 900,
@@ -255,9 +256,9 @@ describe('内置客户端不可删除', () => {
  * 授权请求被 OP 以 "The requested redirect_uri is missing in the client configuration" 拒绝；
  * 而编辑接口是全量覆盖，界面回传不了的字段会被再次清空。
  */
-describe('客户端协议参数（回调地址 / 授权类型 / Scopes / auth_time）', () => {
+describe('客户端协议参数（回调地址 / 授权类型 / Scopes / PKCE）', () => {
   /** 列表行只有摘要字段，协议参数必须从详情接口回填 */
-  it('编辑态回显详情里的回调地址、后端登出地址与 auth_time', async () => {
+  it('编辑态回显详情里的回调地址、后端登出地址与 PKCE', async () => {
     renderApp(OAUTH_CLIENT_LIST_PATH)
 
     fireEvent.click(await screen.findByText('编辑'))
@@ -266,9 +267,8 @@ describe('客户端协议参数（回调地址 / 授权类型 / Scopes / auth_ti
     expect(screen.getByDisplayValue('http://localhost:8100/oidc/bc-logout/platform')).toBeInTheDocument()
     const modal = document.querySelector('.ant-modal') as HTMLElement
     const switches = within(modal).getAllByRole('switch')
-    expect(switches).toHaveLength(1) // 仅剩 auth_time 开关；强制 PKCE 已无客户端级开关
-    expect(switches[0]).toHaveAttribute('aria-checked', 'false') // 需要 auth_time
-    expect(within(modal).queryByText('强制 PKCE')).not.toBeInTheDocument()
+    expect(switches[0]).toHaveAttribute('aria-checked', 'true') // 强制 PKCE
+    expect(switches[1]).toHaveAttribute('aria-checked', 'false') // 需要 auth_time
   })
 
   it('提交时把协议参数一并回传，避免全量覆盖把回调地址/Scopes/TTL 清空', async () => {
@@ -288,7 +288,7 @@ describe('客户端协议参数（回调地址 / 授权类型 / Scopes / auth_ti
     expect(payload.grantTypes).toEqual(['authorization_code', 'refresh_token'])
     expect(payload.responseTypes).toEqual(['code'])
     expect(payload.defaultScopes).toEqual(['openid', 'profile', 'email'])
-    expect(payload).not.toHaveProperty('requirePKCE')
+    expect(payload.requirePKCE).toBe('enable')
     expect(payload.requireAuthTime).toBe('disable')
     expect(payload.accessTokenTTL).toBe(900)
     expect(payload.refreshTokenTTL).toBe(2592000)
@@ -513,40 +513,141 @@ describe('无应用准入提示页地址 / 登出落地页地址', () => {
 })
 
 /**
- * 详情页 auth_time 展示：requireAuthTime 是字符串枚举 enable/disable，'disable' 是真值，
- * 必须显式判 `=== 'enable'`。强制 PKCE 恒由服务端执行，详情不再展示客户端级开关。
+ * D3 回归（P3 枚举契约）：requirePKCE/requireAuthTime 由 Go bool 改为字符串枚举 enable/disable。
+ * 详情页若写成 `detail.requirePKCE ? …`，'disable' 是恒真值 → 永远显示"是"；必须判 `=== 'enable'`。
  */
-describe('详情页 auth_time 展示', () => {
-  it("requireAuthTime='enable' 显示\"是\"", async () => {
-    mockGetOAuthClientDetail.mockResolvedValue({ ...detail, requireAuthTime: 'enable' })
+describe('详情页 PKCE 展示', () => {
+  it("requirePKCE='enable' 显示\"是\"", async () => {
     renderApp(oauthClientDetailPath(clients[0].applicationClientID))
 
-    const label = await screen.findByText('需要 auth_time')
+    const label = await screen.findByText('强制 PKCE')
+    // bordered 布局下标签是 th、内容是同级 td：按所在行（tr）定位，不能按单元格容器定位
     const row = label.closest('tr') as HTMLElement
     expect(within(row).getByText('是')).toBeInTheDocument()
-    expect(screen.queryByText('强制 PKCE')).not.toBeInTheDocument()
   })
 
-  it("requireAuthTime='disable' 显示\"否\"（枚举真值判断回归）", async () => {
-    mockGetOAuthClientDetail.mockResolvedValue({ ...detail, requireAuthTime: 'disable' })
+  it("requirePKCE='disable' 显示\"否\"（枚举真值判断回归）", async () => {
+    // 机密客户端按 requirePKCE 策略展示（'disable' 是字符串枚举，须显式判 'enable'）
+    mockGetOAuthClientDetail.mockResolvedValue({
+      ...detail,
+      tokenEndpointAuthMethod: 'client_secret_basic',
+      requirePKCE: 'disable',
+      requireAuthTime: 'enable',
+    })
+
     renderApp(oauthClientDetailPath(clients[0].applicationClientID))
 
-    const row = (await screen.findByText('需要 auth_time')).closest('tr') as HTMLElement
-    expect(within(row).getByText('否')).toBeInTheDocument()
+    const pkceRow = (await screen.findByText('强制 PKCE')).closest('tr') as HTMLElement
+    expect(within(pkceRow).getByText('否')).toBeInTheDocument()
+
+    const authTimeRow = (await screen.findByText('需要 auth_time')).closest('tr') as HTMLElement
+    expect(within(authTimeRow).getByText('是')).toBeInTheDocument()
+  })
+
+  it('公共客户端（tokenEndpointAuthMethod=none）即使存量 requirePKCE=disable，详情也显示“是”', async () => {
+    mockGetOAuthClientDetail.mockResolvedValue({
+      ...detail,
+      tokenEndpointAuthMethod: 'none',
+      requirePKCE: 'disable',
+    })
+
+    renderApp(oauthClientDetailPath(clients[0].applicationClientID))
+
+    const pkceRow = (await screen.findByText('强制 PKCE')).closest('tr') as HTMLElement
+    expect(within(pkceRow).getByText('是')).toBeInTheDocument()
+  })
+})
+
+/**
+ * 方案 C 的客户端侧交互：
+ * - 公共客户端（none）恒强制 PKCE：表单开关固定开启并置灰（与是否内置无关）；
+ * - 机密客户端默认开启、允许显式关闭；
+ * - 新建表单默认机密客户端 → 强制 PKCE 默认开启且可改。
+ */
+describe('公共客户端强制 PKCE / 机密客户端可显式关闭', () => {
+  it('新建客户端默认机密形态：强制 PKCE 默认开启且可改', async () => {
+    renderApp(OAUTH_CLIENT_LIST_PATH)
+
+    fireEvent.click(await screen.findByRole('button', { name: /新建客户端/ }))
+    const modal = document.querySelector('.ant-modal') as HTMLElement
+    const label = await within(modal).findByText('强制 PKCE')
+    const sw = label.closest('.ant-form-item')?.querySelector('.ant-switch') as HTMLElement
+    expect(sw).toHaveClass('ant-switch-checked')
+    expect(sw).not.toBeDisabled()
+  })
+
+  it('第三方公共客户端：强制 PKCE 置灰且开启，认证方式仍可改', async () => {
+    const custom: OAuthClientItem = {
+      ...clients[0],
+      applicationClientID: 'c-public',
+      code: 'public_client',
+      name: '第三方公共客户端',
+      source: 'third_party',
+      tokenEndpointAuthMethod: 'none',
+    }
+    mockGetOAuthClientPageList.mockResolvedValue({ list: [custom], total: 1 })
+    mockGetOAuthClientDetail.mockResolvedValue({ ...detail, ...custom })
+
+    renderApp(OAUTH_CLIENT_LIST_PATH)
+
+    fireEvent.click(await screen.findByText('编辑'))
+    await screen.findByDisplayValue('http://localhost:4001/auth/callback')
+    const modal = document.querySelector('.ant-modal') as HTMLElement
+    const label = await within(modal).findByText('强制 PKCE')
+    const sw = label.closest('.ant-form-item')?.querySelector('.ant-switch') as HTMLElement
+    expect(sw).toHaveClass('ant-switch-checked')
+    expect(sw).toBeDisabled()
+
+    const authMethodItem = (await within(modal).findByText('令牌端点认证方式')).closest('.ant-form-item') as HTMLElement
+    expect(authMethodItem.querySelector('.ant-select-disabled')).toBeNull()
+  })
+
+  it('机密第三方客户端可关闭强制 PKCE，提交 requirePKCE=disable', async () => {
+    const custom: OAuthClientItem = {
+      ...clients[0],
+      applicationClientID: 'c-conf',
+      code: 'conf_client',
+      name: '机密第三方客户端',
+      source: 'third_party',
+      tokenEndpointAuthMethod: 'client_secret_basic',
+    }
+    mockGetOAuthClientPageList.mockResolvedValue({ list: [custom], total: 1 })
+    mockGetOAuthClientDetail.mockResolvedValue({
+      ...detail,
+      ...custom,
+      tokenEndpointAuthMethod: 'client_secret_basic',
+      requirePKCE: 'enable',
+    })
+
+    renderApp(OAUTH_CLIENT_LIST_PATH)
+
+    fireEvent.click(await screen.findByText('编辑'))
+    await screen.findByDisplayValue('http://localhost:4001/auth/callback')
+    const modal = document.querySelector('.ant-modal') as HTMLElement
+    const label = await within(modal).findByText('强制 PKCE')
+    const sw = label.closest('.ant-form-item')?.querySelector('.ant-switch') as HTMLElement
+    expect(sw).not.toBeDisabled()
+    expect(sw).toHaveClass('ant-switch-checked')
+    fireEvent.click(sw)
+
+    fireEvent.click(modal.querySelector('.ant-modal-footer .ant-btn-primary') as HTMLElement)
+    await waitFor(() => expect(mockUpdateOAuthClient).toHaveBeenCalledTimes(1))
+    const payload = mockUpdateOAuthClient.mock.calls[0][0] as Record<string, unknown>
+    expect(payload.requirePKCE).toBe('disable')
   })
 })
 
 /**
  * 客户端类型不变式的控制台侧收口（后端 svcapplicationclient 同步拒写，报 100825）。
  *
- * 内置控制台是纯浏览器 SPA：必须保持 token_endpoint_auth_method=none。
+ * 内置控制台是纯浏览器 SPA：必须保持 token_endpoint_auth_method=none + 强制 PKCE。
  * RFC 6749 §10.1 禁止为 user-agent 类客户端签发/要求客户端凭据，RFC 10017 §6.3.3.1 要求
  * 浏览器客户端登记为 public 且授权服务器不得对其要求客户端认证；而在工程上，改成机密客户端
  * 会当场锁死该控制台——前端只传 client_id、不持密钥，token 端点要求认证 → 登录与静默续期
  * 全部 invalid_client，修复入口又恰在被锁死的控制台内部。
  */
-describe('内置客户端的认证方式置灰', () => {
-  it('编辑内置客户端时「令牌端点认证方式」不可改，且不再有强制 PKCE 开关', async () => {
+describe('内置客户端的认证方式与强制 PKCE 置灰', () => {
+  it('编辑内置客户端时「令牌端点认证方式」与「强制 PKCE」均不可改', async () => {
     renderApp(OAUTH_CLIENT_LIST_PATH)
 
     fireEvent.click(await screen.findByText('编辑'))
@@ -556,8 +657,7 @@ describe('内置客户端的认证方式置灰', () => {
     const authMethodItem = authMethodLabel.closest('.ant-form-item') as HTMLElement
     expect(authMethodItem.querySelector('.ant-select-disabled')).not.toBeNull()
 
-    expect(within(modal).queryByText('强制 PKCE')).not.toBeInTheDocument()
-    expect(within(modal).getAllByRole('switch')).toHaveLength(1) // 仅剩 auth_time，不受内置限制
+    expect(within(modal).getAllByRole('switch')[0]).toBeDisabled() // 强制 PKCE
   })
 
   it('第三方客户端的认证方式保持可改（收口不得误伤自建客户端）', async () => {

@@ -41,7 +41,8 @@ export type ConnectorStatus = 'enable' | 'disable'
 export type AppPersonCreateTenantPolicy = 'enable' | 'disable'
 export type AppJoinByInvitePolicy = 'enable' | 'disable'
 
-/** 客户端协议开关（后端具名类型）：requireAuthTime，取值 enable/disable。 */
+/** 客户端协议开关（后端具名类型）：requirePKCE / requireAuthTime，取值 enable/disable。 */
+export type ClientPKCEPolicy = 'enable' | 'disable'
 export type ClientAuthTimeClaimPolicy = 'enable' | 'disable'
 
 /**
@@ -147,6 +148,8 @@ export interface OAuthClientDetail extends OAuthClientItem {
   loggedOutPageURL: string
   responseTypes: string[]
   allowedOrigins: string[]
+  /** 是否强制 PKCE（后端 model.ClientPKCEPolicy）：enable/disable。 */
+  requirePKCE: ClientPKCEPolicy
   /** 是否要求 id_token 带 auth_time（后端 model.ClientAuthTimeClaimPolicy）：enable/disable。 */
   requireAuthTime: ClientAuthTimeClaimPolicy
   defaultScopes: string[]
@@ -172,6 +175,8 @@ export interface OAuthClientCreateReq {
   responseTypes?: string[]
   tokenEndpointAuthMethod?: TokenEndpointAuthMethod
   allowedOrigins?: string[]
+  /** 规则开关（后端具名类型 ClientPKCEPolicy）：enable/disable */
+  requirePKCE?: ClientPKCEPolicy
   requireAuthTime?: ClientAuthTimeClaimPolicy
   defaultScopes?: string[]
   accessTokenTTL?: number
@@ -197,6 +202,8 @@ export interface OAuthClientUpdateReq {
   responseTypes?: string[]
   tokenEndpointAuthMethod?: TokenEndpointAuthMethod
   allowedOrigins?: string[]
+  /** 规则开关（后端具名类型 ClientPKCEPolicy）：enable/disable */
+  requirePKCE?: ClientPKCEPolicy
   requireAuthTime?: ClientAuthTimeClaimPolicy
   defaultScopes?: string[]
   accessTokenTTL?: number
