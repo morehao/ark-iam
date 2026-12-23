@@ -22,6 +22,8 @@ import (
 	pkgconfig "github.com/morehao/ark-iam/pkg/config"
 	"github.com/morehao/ark-iam/pkg/model"
 	"github.com/morehao/golib/dbaccess/dbgorm"
+	_ "github.com/morehao/golib/dbaccess/dbgorm/driver/postgres"
+	_ "github.com/morehao/golib/glog/driver/zap"
 	"github.com/morehao/golib/gutil"
 	"gorm.io/gorm"
 )
