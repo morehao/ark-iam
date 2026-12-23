@@ -42,15 +42,28 @@ type Exchanger interface {
 	Exchange(ctx context.Context, issuer, externalSubject string, profile *ExternalProfile) (*ExternalExchangeResult, error)
 }
 
+// TokenProvider 是外部主体换取入口的取令牌接口。
+//
+// Token 返回可用的 access token（通常注入 *TokenClient：它自带 900s 令牌缓存、并发刷新与
+// 提前续期）；Invalidate 丢弃缓存令牌（Exchange 收到 401 后调用，随后只重试一次）。
+// 与 directory.TokenProvider 同形（两方法），*TokenClient 可同时满足两处注入。
+type TokenProvider interface {
+	Token(ctx context.Context) (string, error)
+	Invalidate()
+}
+
 // ExchangerConfig 是外部主体换取客户端的配置。
 //
-// 该入口仅允许服务端机器调用（m2m / API Key 通道），绝不暴露给终端直连：
+// 该入口仅允许服务端机器调用（服务账号 machine token），绝不暴露给终端直连：
 // 否则任意人可伪造 openid 换取到他人 token（越权登录）。
+// 调用方用 TokenProvider 取 Bearer token——推荐注入 *TokenClient，并配置
+// Resource="iam_exchange"、Scopes=[]string{"external:exchange"}（server 端按 external:exchange
+// scope 门禁放行；普通机器 token 会被拒绝）。
 type ExchangerConfig struct {
 	// BaseURL 是 ark-iam 服务基地址，如 http://iam:8081。
 	BaseURL string
-	// APIKey 是调用方（服务账号）的 API Key，请求时放 x-api-key 头。
-	APIKey string
+	// TokenProvider 提供调用方服务账号的 Bearer token（必填，构造时校验）。
+	TokenProvider TokenProvider
 }
 
 // exchangePath 是 ark-iam 外部身份换取入口的路由。
@@ -59,33 +72,35 @@ const exchangePath = "/v1/auth/external/exchange"
 // exchanger 是 Exchanger 的 HTTP 实现。
 type exchanger struct {
 	baseURL string
-	apiKey  string
+	tokens  TokenProvider
 	client  *http.Client
 }
 
 var _ Exchanger = (*exchanger)(nil)
+var _ TokenProvider = (*TokenClient)(nil)
 
-// NewExchanger 构造外部主体换取客户端。BaseURL / APIKey 为空时报错（构造即失败，不延后到请求）。
+// NewExchanger 构造外部主体换取客户端。BaseURL / TokenProvider 为空时报错（构造即失败，不延后到请求）。
 // hc 为 nil 时用带 DefaultHTTPTimeout 的默认 client。
 func NewExchanger(cfg ExchangerConfig, hc *http.Client) (Exchanger, error) {
 	if strings.TrimSpace(cfg.BaseURL) == "" {
 		return nil, errors.New("rp: exchanger requires baseURL")
 	}
-	if strings.TrimSpace(cfg.APIKey) == "" {
-		return nil, errors.New("rp: exchanger requires apiKey")
+	if cfg.TokenProvider == nil {
+		return nil, errors.New("rp: exchanger requires tokenProvider")
 	}
 	if hc == nil {
 		hc = &http.Client{Timeout: DefaultHTTPTimeout}
 	}
 	return &exchanger{
 		baseURL: strings.TrimRight(cfg.BaseURL, "/"),
-		apiKey:  cfg.APIKey,
+		tokens:  cfg.TokenProvider,
 		client:  hc,
 	}, nil
 }
 
-// Exchange 调 ark-iam external/exchange。任何非 2xx / 信封 code!=0 / 缺 accessToken 或 personId
-// 都返回错误。本方法只如实返回错误，不降级、不自签——降级策略由消费方决定。
+// Exchange 调 ark-iam external/exchange。每次请求前从 TokenProvider 取 Bearer token；
+// 收到 401 时 Invalidate 后只重试一次（仍失败即报错），其它错误不重试、不降级、不自签。
+// 任何非 2xx / 信封 code!=0 / 缺 accessToken 或 personId 都返回错误——降级策略由消费方决定。
 func (e *exchanger) Exchange(ctx context.Context, issuer, externalSubject string, profile *ExternalProfile) (*ExternalExchangeResult, error) {
 	if issuer == "" {
 		return nil, errors.New("rp: exchange requires issuer")
@@ -104,25 +119,28 @@ func (e *exchanger) Exchange(ctx context.Context, issuer, externalSubject string
 		return nil, fmt.Errorf("rp: marshal exchange request: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.baseURL+exchangePath, bytes.NewReader(payload))
+	token, err := e.tokens.Token(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("rp: new exchange request: %w", err)
+		return nil, fmt.Errorf("rp: get exchange token: %w", err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-api-key", e.apiKey)
-
-	resp, err := e.client.Do(req)
+	status, body, err := e.post(ctx, payload, token)
 	if err != nil {
-		return nil, fmt.Errorf("rp: call exchange: %w", err)
+		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil, fmt.Errorf("rp: read exchange body: %w", err)
+	if status == http.StatusUnauthorized {
+		// 401：令牌可能被撤销/过期。Invalidate 后只重试一次（TokenClient 会重新取令牌）。
+		e.tokens.Invalidate()
+		token, err = e.tokens.Token(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("rp: get exchange token after 401: %w", err)
+		}
+		status, body, err = e.post(ctx, payload, token)
+		if err != nil {
+			return nil, err
+		}
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("rp: exchange returned %d: %s", resp.StatusCode, truncate(string(body), 256))
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("rp: exchange returned %d: %s", status, truncate(string(body), 256))
 	}
 
 	var env struct {
@@ -150,4 +168,26 @@ func (e *exchanger) Exchange(ctx context.Context, issuer, externalSubject string
 		TokenType:   env.Data.TokenType,
 		PersonID:    env.Data.PersonID,
 	}, nil
+}
+
+// post 发一次 exchange 请求，返回状态码与响应体（已读全文、已关 body）。
+func (e *exchanger) post(ctx context.Context, payload []byte, token string) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.baseURL+exchangePath, bytes.NewReader(payload))
+	if err != nil {
+		return 0, nil, fmt.Errorf("rp: new exchange request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	resp, err := e.client.Do(req)
+	if err != nil {
+		return 0, nil, fmt.Errorf("rp: call exchange: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return 0, nil, fmt.Errorf("rp: read exchange body: %w", err)
+	}
+	return resp.StatusCode, body, nil
 }

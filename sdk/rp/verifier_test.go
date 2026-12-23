@@ -145,16 +145,46 @@ func TestVerify_AcceptsMachineToken(t *testing.T) {
 	v := newTestVerifier(t, newKeysFromKeyset(t, k))
 
 	token := signToken(t, k, func(c jwt.MapClaims) {
-		c["sub"] = "ak_abcdefg"
+		c["sub"] = "sa:machine-user-1"
 		c["token_usage"] = "machine"
 		c["user_id"] = "machine-user-1"
-		delete(c, "client_id")
+		c["client_id"] = "sa_machine-user-1"
 	})
 	id, err := v.Verify(context.Background(), token)
 	require.NoError(t, err)
 	assert.True(t, id.IsMachine)
 	assert.Equal(t, "machine-user-1", id.UserID)
+	assert.Equal(t, "sa_machine-user-1", id.ClientID)
 	assert.Equal(t, "", id.PersonID, "机器令牌无自然人 ID")
+}
+
+// TestVerify_MachineTokenAuthorizationIsSeparate 确认 Verify 成功不等于已授权：
+// 有效 machine token 缺所需 scope / groups 时，RequireScopeAndGroup 返回可判别错误
+// （RP 必须据此自行返回 403，不能仅凭 Verify 通过就放行）。
+func TestVerify_MachineTokenAuthorizationIsSeparate(t *testing.T) {
+	k := newTestKey(t, "kid-1")
+	v := newTestVerifier(t, newKeysFromKeyset(t, k))
+
+	token := signToken(t, k, func(c jwt.MapClaims) {
+		c["sub"] = "sa:machine-user-1"
+		c["token_usage"] = "machine"
+		c["user_id"] = "machine-user-1"
+		c["client_id"] = "sa_machine-user-1"
+		c["scope"] = "directory.read"
+		c["groups"] = []string{"viewer"}
+	})
+	id, err := v.Verify(context.Background(), token)
+	require.NoError(t, err)
+	assert.True(t, id.IsMachine)
+	assert.True(t, id.HasScope("directory.read"))
+	assert.False(t, id.HasScope("directory.write"))
+	assert.True(t, id.HasGroup("viewer"))
+	assert.False(t, id.HasGroup("operator"))
+	require.NoError(t, id.RequireScopeAndGroup("directory.read", "viewer"))
+	assert.ErrorIs(t, id.RequireScopeAndGroup("directory.write", "viewer"), contract.ErrMissingScope)
+	assert.ErrorIs(t, id.RequireScopeAndGroup("directory.read", "operator"), contract.ErrMissingGroup)
+	assert.ErrorIs(t, id.RequireScopeAndGroup("directory.write", "operator"), contract.ErrMissingScope)
+	assert.ErrorIs(t, id.RequireScopeAndGroup("directory.write", "operator"), contract.ErrMissingGroup)
 }
 
 func TestVerify_ParsesScopeAndGroups(t *testing.T) {
@@ -336,8 +366,8 @@ func TestVerify_RejectsTokenWithoutPersonOrMachine(t *testing.T) {
 	_, err := v.Verify(context.Background(), token)
 	assert.ErrorIs(t, err, contract.ErrMissingClaim)
 
-	// 普通 OIDC 客户端的纯 client_credentials 令牌就是这一形态：sub/client_id 都是
-	// client_id，既无 person: 前缀也无 token_usage=machine。它必须被拒——否则一个
+	// 既非 person: 前缀也无 token_usage=machine 的令牌就是这一形态：sub/client_id 都是
+	// client_id。它必须被拒——否则一个
 	// 没有任何租户归属的令牌就能通过验签，任何"只验签、不判租户"的接口都会被它绕过。
 	plainClientCredentials := signToken(t, k, func(c jwt.MapClaims) {
 		c["sub"] = "svc-client"

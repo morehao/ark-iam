@@ -11,21 +11,38 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/golang-jwt/jwt/v5"
 )
 
-// ClientCredentialsConfig 是 M2M（client_credentials）凭证配置。
+// ClientCredentialsConfig 是 M2M（client_credentials）服务账号凭据配置。
 //
-// 用途：目录 API、introspect 等需要"应用自身身份"的调用。
+// 用途：目录 API、introspect、external/exchange 等需要"服务账号自身身份"的调用。
 // token_usage=machine 的令牌由 OP 签发，服务端据此识别机器主体。
+//
+// 客户端认证二选一：
+//   - client_secret：填 ClientSecret，token 请求走 HTTP Basic（client_secret_basic）；
+//   - private_key_jwt：填 PrivateKeyPEM + KeyID + SigningAlgorithm，token 请求发送
+//     client_assertion_type + client_assertion（不发送 client_secret）。
 type ClientCredentialsConfig struct {
 	// TokenURL 是 OP 的 token 端点（如 http://iam:8081/oidc/oauth/token）。
 	TokenURL string
-	// ClientID / ClientSecret 是服务端客户端凭证（不要复用前端 PKCE 客户端）。
-	ClientID     string
+	// ClientID 是服务账号的 OAuth client_id（sa_<iam_user.id>）；不要复用前端 PKCE 客户端。
+	ClientID string
+	// ClientSecret 是 client_secret 凭据的明文（client_secret 认证模式）。
+	// 与 PrivateKeyPEM 二选一。
 	ClientSecret string
-	// Scopes 是请求的 scope（目录 API 需 directory.read）。
+	// PrivateKeyPEM 是 private_key_jwt 断言签名私钥的 PEM（RSA 或 P-256 EC）。
+	// 与 ClientSecret 二选一；填了它即进入断言模式。
+	PrivateKeyPEM string
+	// KeyID 是凭据 ID（credential.id），作为 client_assertion 的 JWT 头 kid。
+	KeyID string
+	// SigningAlgorithm 是断言签名算法：RS256（RSA 私钥）或 ES256（P-256 EC 私钥）。
+	SigningAlgorithm string
+	// Scopes 是请求的 scope（可选；目录 API 需 directory.read）。
 	Scopes []string
-	// Resource 是 RFC 8707 resource 参数，决定令牌 aud；留空则 aud 为客户端自身标识。
+	// Resource 是 RFC 8707 resource 参数（**必填**）：必须是已登记的 iam_api_resource
+	// audience，决定令牌 aud。留空在 NewTokenClient 构造时即报错（不再留到请求时）。
 	Resource string
 }
 
@@ -37,6 +54,10 @@ type TokenClient struct {
 	cfg        ClientCredentialsConfig
 	httpClient *http.Client
 
+	// assertionKey / assertionMethod 是 private_key_jwt 模式的签名材料（构造时解析校验）。
+	assertionKey    any
+	assertionMethod jwt.SigningMethod
+
 	mu          sync.Mutex
 	accessToken string
 	expiresAt   time.Time
@@ -46,15 +67,45 @@ type TokenClient struct {
 // tokenExpiryLeeway 是 M2M 令牌的提前续期窗口。
 const tokenExpiryLeeway = 60 * time.Second
 
-// NewTokenClient 构造 M2M 令牌客户端。TokenURL/ClientID/ClientSecret 为空时报错。
+// NewTokenClient 构造 M2M 令牌客户端。
+//
+// 构造时 fast-fail：TokenURL、ClientID、Resource 必填；认证配置必须且只能是
+// ClientSecret 或 private_key_jwt 断言模式之一（PrivateKeyPEM + KeyID + SigningAlgorithm），
+// 断言模式的私钥与算法不匹配也在此报错。
 func NewTokenClient(cfg ClientCredentialsConfig, hc *http.Client) (*TokenClient, error) {
-	if cfg.TokenURL == "" || cfg.ClientID == "" || cfg.ClientSecret == "" {
-		return nil, errors.New("rp: token client requires tokenURL, clientID and clientSecret")
+	if strings.TrimSpace(cfg.TokenURL) == "" || strings.TrimSpace(cfg.ClientID) == "" {
+		return nil, errors.New("rp: token client requires tokenURL and clientID")
+	}
+	if strings.TrimSpace(cfg.Resource) == "" {
+		return nil, errors.New("rp: token client requires resource")
+	}
+	assertionMode := cfg.PrivateKeyPEM != "" || cfg.KeyID != "" || cfg.SigningAlgorithm != ""
+	if cfg.ClientSecret != "" && assertionMode {
+		return nil, errors.New("rp: clientSecret and private_key_jwt config are mutually exclusive")
+	}
+	if cfg.ClientSecret == "" && cfg.PrivateKeyPEM == "" {
+		return nil, errors.New("rp: token client requires clientSecret or privateKeyPEM")
+	}
+	tc := &TokenClient{cfg: cfg, httpClient: hc, now: time.Now}
+	if cfg.PrivateKeyPEM != "" {
+		if strings.TrimSpace(cfg.KeyID) == "" {
+			return nil, errors.New("rp: private_key_jwt requires keyID")
+		}
+		if strings.TrimSpace(cfg.SigningAlgorithm) == "" {
+			return nil, errors.New("rp: private_key_jwt requires signingAlgorithm")
+		}
+		key, method, err := parseClientAssertionKey(cfg.PrivateKeyPEM, cfg.SigningAlgorithm)
+		if err != nil {
+			return nil, err
+		}
+		tc.assertionKey = key
+		tc.assertionMethod = method
 	}
 	if hc == nil {
 		hc = &http.Client{Timeout: DefaultHTTPTimeout}
 	}
-	return &TokenClient{cfg: cfg, httpClient: hc, now: time.Now}, nil
+	tc.httpClient = hc
+	return tc, nil
 }
 
 // Token 返回可用令牌，必要时自动续期。
@@ -93,17 +144,26 @@ func (c *TokenClient) fetch(ctx context.Context) (string, time.Duration, error) 
 	if len(c.cfg.Scopes) > 0 {
 		form.Set("scope", strings.Join(c.cfg.Scopes, " "))
 	}
-	if c.cfg.Resource != "" {
-		form.Set("resource", c.cfg.Resource)
+	form.Set("resource", c.cfg.Resource)
+	if c.cfg.ClientSecret == "" {
+		assertion, err := c.newClientAssertion()
+		if err != nil {
+			return "", 0, err
+		}
+		form.Set("client_id", c.cfg.ClientID)
+		form.Set("client_assertion_type", ClientAssertionTypeJWTBearer)
+		form.Set("client_assertion", assertion)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.TokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", 0, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	// 与 introspect / revoke 客户端一致：传原始凭证。SetBasicAuth 内部按 RFC 7617 处理编码，
-	// 若在此再 QueryEscape 会被 OP 侧再 Unescape 一次，含 + / = % 或空格的密钥即被双重转义而失配。
-	req.SetBasicAuth(c.cfg.ClientID, c.cfg.ClientSecret)
+	if c.cfg.ClientSecret != "" {
+		// 与 introspect / revoke 客户端一致：传原始凭证。SetBasicAuth 内部按 RFC 7617 处理编码，
+		// 若在此再 QueryEscape 会被 OP 侧再 Unescape 一次，含 + / = % 或空格的密钥即被双重转义而失配。
+		req.SetBasicAuth(c.cfg.ClientID, c.cfg.ClientSecret)
+	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return "", 0, err
