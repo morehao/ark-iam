@@ -3,6 +3,7 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -60,6 +61,36 @@ func TestResourceHint_stashesHintInGinContext(t *testing.T) {
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/oauth/token", nil)
 	req.PostForm = map[string][]string{"resource": {"https://api.example.com"}}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusOK, w.Code)
+}
+
+func TestResourceHint_multiValueIsNotStashed(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Any("/oauth/token", ResourceHint(), func(ctx *gin.Context) {
+		assert.Equal(t, "", ctx.GetString(ginKeyResourceHint), "多值 resource 不得写入 hint")
+		ctx.Status(http.StatusOK)
+	})
+	for _, body := range []string{"resource=a&resource=b", "resource=&resource=a", "resource=", "resource=" + strings.Repeat("a", 256)} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusOK, w.Code)
+	}
+}
+
+func TestResourceHint_singleTrimmedValueIsStashed(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Any("/oauth/token", ResourceHint(), func(ctx *gin.Context) {
+		assert.Equal(t, "https://api.example.com", ctx.GetString(ginKeyResourceHint))
+		ctx.Status(http.StatusOK)
+	})
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader("resource=+https%3A%2F%2Fapi.example.com+"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusOK, w.Code)

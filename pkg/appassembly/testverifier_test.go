@@ -77,10 +77,6 @@ func (v *testVerifier) Verify(_ context.Context, raw string) (*contract.Identity
 		return nil, fmt.Errorf("%w: neither person nor machine token", contract.ErrMissingClaim)
 	}
 	scopes := strings.Fields(strings.TrimSpace(claims.Scope))
-	var actorID string
-	if claims.Actor != nil {
-		actorID, _ = claims.Actor["sub"].(string)
-	}
 	return &contract.Identity{
 		PersonID:  claims.PersonID(),
 		TenantID:  claims.TenantID,
@@ -89,7 +85,7 @@ func (v *testVerifier) Verify(_ context.Context, raw string) (*contract.Identity
 		IsMachine: claims.IsMachine(),
 		SessionID: claims.SessionID,
 		Scopes:    scopes,
-		ActorID:   actorID,
+		Groups:    claims.Groups,
 	}, nil
 }
 

@@ -1,6 +1,6 @@
 # 应用接入指南（Application Integration Guide）
 
-> 本文指导**业务应用（RP）**如何接入 Ark IAM，实现：OIDC 登录（SSO）、令牌校验、单点登出（SLO）、机器凭证（API Key / client_credentials）、只读目录查询五种能力。
+> 本文指导**业务应用（RP）**如何接入 Ark IAM，实现：OIDC 登录（SSO）、令牌校验、单点登出（SLO）、机器凭证（服务账号 client_credentials）、只读目录查询五种能力。
 >
 > **先选路径**：目标项目已支持 OIDC → 路径 A（页面配置，不写代码）；新项目或不支持 OIDC → 路径 B（代码开发接入）。见 §1.1。
 >
@@ -19,7 +19,7 @@
 3. [创建应用与 OAuth 客户端](#3-创建应用与-oauth-客户端)
 4. [前端接入：授权码 + PKCE](#4-前端接入授权码--pkce)
 5. [后端接入：令牌校验中间件](#5-后端接入令牌校验中间件)
-6. [机器凭证接入：client_credentials 与 API Key](#6-机器凭证接入client_credentials-与-api-key)
+6. [服务账号机器凭证（client_credentials）](#6-服务账号机器凭证client_credentials)
 7. [只读目录 API 接入（M2M）](#7-只读目录-api-接入m2m)
 8. [单点登出（SLO）接入](#8-单点登出slo接入)
 9. [验收清单](#9-验收清单)
@@ -72,7 +72,7 @@ flowchart LR
     Q{"谁持有令牌 / 谁换码？"}
     Q -->|"浏览器直连 API：SPA / 移动端"| PUB["public 客户端<br>tokenEndpointAuthMethod=none<br>authorization_code + PKCE（§4.1）"]
     Q -->|"应用后端换码，浏览器只见会话 Cookie"| BFF["confidential 客户端<br>client_secret_basic<br>authorization_code + PKCE（§4.3）"]
-    Q -->|"服务到服务，没有用户"| M2M["API Key 换 token<br>（§6.2；client_credentials 只用于协议自交互）"]
+    Q -->|"服务到服务，没有用户"| M2M["服务账号 client_credentials 换 token<br>（§6）"]
 ```
 
 **接入前需明确的问题**：
@@ -80,11 +80,11 @@ flowchart LR
 | 问题 | 影响 |
 |---|---|
 | **客户端代码会被下发给用户吗？** | 会（浏览器 SPA / 移动端）→ **public 客户端**：`tokenEndpointAuthMethod=none` + 强制 PKCE，**不发密钥**；不会（服务端进程）→ **confidential 客户端**：`client_secret_basic` + 密钥。判据见 [sso-oidc-concepts.md](sso-oidc-concepts.md) §3.6 |
-| 应用有前端页面吗？ | 前端用授权码 + PKCE；无前端用 client_credentials |
+| 应用有前端页面吗？ | 前端用授权码 + PKCE；无前端 → 服务账号 client_credentials（§6） |
 | 是自有应用还是第三方应用？ | 来源（`application.source`）：控制台创建恒为 `third_party`；`builtin` 仅由首次初始化引导写入，`first_party` 仅由运维自建产生（**第一方 ≠ 机密客户端**，判据只看代码是否下发） |
 | 回调地址是什么？ | `redirect_uri` 必须**精确白名单**（HTTPS 生产必填） |
 | 需要免登录串访吗？ | 需要 → 确保与 IAM 同浏览器环境（SSO Cookie 生效） |
-| 需要服务端到服务端调用吗？ | 需要 → 额外申请 API Key 或 client_credentials |
+| 需要服务端到服务端调用吗？ | 需要 → 申请服务账号 + 凭据（client_secret / public_key）→ §6 |
 | 需要展示成员姓名/部门/角色吗？ | 需要 → M2M 机器令牌 + `/v1/rp/directory/*`（§7），**不**复用用户令牌 |
 
 > **部署形态（与接入路径无关）**：本指南面向**外部业务应用**接入已部署的 ark-iam（默认独立部署）。把 IAM 装配进业务进程的「形态 2」仅限 ark-iam 自身、不对外发布，见 §11。
@@ -389,21 +389,17 @@ sequenceDiagram
 flowchart TB
     REQ["请求进入"] --> SKIP{"路径在白名单?"}
     SKIP -->|是| NEXT["放行"]
-    SKIP -->|否| AK{"带 x-api-key?"}
-    AK -->|是| AKAUTH["API Key 校验<br>（哈希/过期/吊销/归属主体/租户状态）<br>仅 IAM 内置应用：需查 IAM 库"]
-    AKAUTH -->|通过| NEXT
-    AKAUTH -->|失败| 401["401"]
-    AK -->|否| TOKEN{"带 Bearer token?"}
+    SKIP -->|否| TOKEN{"带 Bearer token?"}
     TOKEN -->|否| 401
     TOKEN -->|是| JWT["本地验签 RS256（按 kid 取公钥）<br>+ 校验 iss/aud/exp"]
     JWT -->|失败| 401
-    JWT -->|成功| SSO{"SSO 会话活性校验<br>（可选，机器凭证豁免）"}
+    JWT -->|成功| SSO{"SSO 会话活性校验<br>（可选，token_usage=machine 豁免）"}
     SSO -->|失效| 401
     SSO -->|有效| CTX["注入 rp.Identity<br>（PersonID/UserID/TenantID/Scopes…）"]
     CTX --> NEXT
 ```
 
-> 外部应用**校验不了 `x-api-key`**（那需要查 IAM 的 `api_key` 表），请改用「API Key 换 token」后走同一 Bearer 通道（§6.2）。
+> 业务 API 只接受 `Authorization: Bearer <access_token>`（唯一鉴权通道）。机器调用方按 §6 用服务账号 `client_credentials` 换 token。
 
 **参考实现**（`rp.NewKeys` + `rp.NewVerifier` + 约 20 行 gin 中间件）：
 
@@ -461,7 +457,7 @@ func OIDCAuth(verifier *rp.Verifier) gin.HandlerFunc {
 }
 ```
 
-> **本仓内置应用**的参考实现是 `pkg/middleware/oidc_auth.go`（公钥来源用 `oidckit.NewKeySourceFromConfig` 装配 + `middleware.OIDCAuth`）：除本地验签外，它还做 SSO 会话活性校验、`x-api-key` 直连通道，并把 `Identity` 投影到 gin context（`gcontext.KeyPersonID` / `KeyUserID` / `KeyTenantID` / `KeyAuthToken`）供既有处理器读取，完整身份用 `pkg/identity.OIDCIdentityFromContext` 取回（`client_id` 用 `pkg/identity.ClientIDFromContext`）。新代码请用 `middleware.WithOIDCKeySource` / `oidckit.NewKeySourceFromConfig`，或直接按上面的 SDK 写法。
+> **本仓内置应用**的参考实现是 `pkg/middleware/oidc_auth.go`（公钥来源用 `oidckit.NewKeySourceFromConfig` 装配 + `middleware.OIDCAuth`）：除本地验签外，它还做 SSO 会话活性校验，并把 `Identity` 投影到 gin context（`gcontext.KeyPersonID` / `KeyUserID` / `KeyTenantID` / `KeyAuthToken`）供既有处理器读取，完整身份用 `pkg/identity.OIDCIdentityFromContext` 取回（`client_id` 用 `pkg/identity.ClientIDFromContext`）。新代码请用 `middleware.WithOIDCKeySource` / `oidckit.NewKeySourceFromConfig`，或直接按上面的 SDK 写法。
 
 > **多 issuer（每租户自定义域）时的验签**：一个 issuer 一套 `rp.Keys` + `rp.Verifier`。所有 issuer 共用同一组签名公钥，但 `iss` 与 `aud` 的期望值各不相同，**不能**用一个 `WithIssuer` 覆盖全部租户——按令牌的 `iss` 选到对应那套再完整校验，`iss` 不匹配即拒。
 >
@@ -501,101 +497,104 @@ func OIDCAuth(verifier *rp.Verifier) gin.HandlerFunc {
 | `IsMachine` | 是否机器凭证（`token_usage=machine`） |
 | `SessionID` | SSO 会话标识（`sid`），用于会话粒度登出 |
 | `Scopes` | 标准 `scope` 声明（空格分隔），`HasScope("...")` |
-| `ActorID` | 代操作主体（`act.sub`），机器凭证代表某人操作时承载原操作者 |
+| `Groups` | 服务账号在 `aud` 对应应用内的角色 code 集合（`[]string`），用 `HasGroup` / `RequireScopeAndGroup` 判定（`ActorID` 已删除） |
 
 **access token 私有 claim**（契约单一事实源：`contract` 独立 module）：
 
 | claim | 人令牌 | 机器令牌 | 说明 |
 |---|---|---|---|
-| `sub` | `person:<person_id>` | `<key_prefix>`（或 client_id） | 用 `contract.ParsePersonSubject` 解析 |
+| `sub` | `person:<person_id>` | `sa:<iam_user.id>` | 用 `contract.ParsePersonSubject` / `ParseServiceAccountSubject` 解析 |
 | `person_id` | ✅ | — | 自然人 ID 的显式声明 |
-| `user_id` | ✅ = `user.id` | ✅ = 机器主体（`api_key.owner_user_id`） | 审计操作者列取值 |
-| `tenant_id` | 映射唯一时 ✅ | ✅（API Key 归属租户） | 租户作用域 |
+| `user_id` | ✅ = `user.id` | ✅ = `iam_user.id`（服务账号） | 审计操作者列取值 |
+| `tenant_id` | 映射唯一时 ✅ | ✅（服务账号所属租户） | 租户作用域 |
 | `sid` | 有中心会话时 ✅ | — | 会话标识 |
-| `token_usage` | — | `machine` | 机器凭证标记 |
-| `scope` | ✅ | ✅ | 空格分隔（目录 API 据此判定） |
-| `act` | — | 创建人 ≠ 机器主体时 `{"sub":"<user.id>"}` | 代操作主体 |
+| `token_usage` | — | `machine` | 服务账号机器令牌标记（`grant_type=client_credentials` 签发） |
+| `scope` | ✅ | ✅ | 空格分隔；机器令牌只含授权子集（空合法，只证明身份） |
+| `groups` | — | ✅（仅 app-bound 资源） | 该 `aud` 对应应用的角色 code 去重集合（字典序） |
+| `client_id` | `application_client.code` | `sa_<iam_user.id>` | 机器令牌的 OAuth client 标识 |
+
+> 机器令牌还带标准 `aud` = `api_resource.audience`（单值）、`exp-iat=900`（固定），无 `refresh_token`；**无 `act`**。
 
 > **`tenant_id` 不是令牌有效性条件**：签发侧在「自然人 → 租户映射不唯一」时**不写**该 claim，验签照常通过、`Identity.TenantID` 为空。因此**需要租户的接口必须自行判定并返回 403**，绝不依赖 `dbclient.ErrTenantScopeMissing` 冒成 500（目录 API 就是这么做的，见 §7.3）。
 
 > **签名密钥轮换**：客户端按令牌头的 `kid` 定位公钥（`kid` 必填；`jwk`/`jku`/`x5u` 头一律拒绝）。例行轮换 = 追加新 key → 切 `active` → 等 ≥2×JWKS TTL → 摘除旧 key；紧急轮换 = 删除旧 key，立即生效。`rp.NewKeys` 遇未知 `kid` 会限速刷新一次 JWKS，**无需重启 RP**。
 
-> **非 Gin 技术栈**（Java/Node/Python）：自行实现等价的本地校验——从 discovery 文档（`{issuer}/.well-known/openid-configuration`）的 `jwks_uri` 取公钥（本仓 OP 为 `{issuer}/keys`，**不是** `{issuer}/.well-known/jwks.json`）、按 `kid` 选键、验 RS256 签名、校验 `iss`/`aud`/`exp`；私有 claim 见上表。业务侧的资源级鉴权自行实现：IAM 只在目录 API 上用 `directory.read` 做 M2M 策略判定，不承载业务 `resource`。
+> **非 Gin 技术栈**（Java/Node/Python）：自行实现等价的本地校验——从 discovery 文档（`{issuer}/.well-known/openid-configuration`）的 `jwks_uri` 取公钥（本仓 OP 为 `{issuer}/keys`，**不是** `{issuer}/.well-known/jwks.json`）、按 `kid` 选键、验 RS256 签名、校验 `iss`/`aud`/`exp`；私有 claim 见上表。业务侧的授权判定由 RP 自行实现：`Verify` 只校验身份与令牌完整性、**不是授权**；RP 必须按自己的资源要求调用 `Identity.HasScope` / `Identity.HasGroup` / `Identity.RequireScopeAndGroup(scope, group)`（无授权返回 sentinel error → 403）。目录 API 的 `RequireDirectoryRead` 是例子（只要求 `directory.read`）。
 
 ---
 
-## 6. 机器凭证接入：client_credentials 与 API Key
+## 6. 服务账号机器凭证（client_credentials）
 
-### 6.1 client_credentials（服务端到服务端）
+服务账号是租户内的非人类主体（`iam_user.user_type=machine`），同时是一个 **OAuth 2.0 客户端**：`client_id = sa_<iam_user.id>`。机器调用方只能走 `POST /oidc/oauth/token` 的 `grant_type=client_credentials` 换取短时 JWT（固定 900 秒、无 refresh token），再用与用户令牌同一套 JWKS 本地验签。**`application_client` 不再接受 `client_credentials`**（该 grant 被拒）。
 
-前提：客户端 `grantTypes` 需包含 `client_credentials`。
+### 6.1 准备：服务账号、凭据与 scope
+
+1. 在租户控制台「服务账号」创建/选用服务账号（或 `POST /v1/tenant/machine-users`）。
+2. 在服务账号详情「凭据」Tab 创建凭据（或 `POST /v1/tenant/machine-users/{machineUserID}/credentials`）：
+   - `type=client_secret`：服务端生成 32 字节随机 secret，响应**仅此一次**返回 `secret`、`clientID`、`credentialID`、`expiresAt`；库里只存 `secret_hash` + 展示前缀；
+   - `type=public_key`：上传公开 JWK 并填 `keyAlgorithm`（`RS256` 配 `kty=RSA`、`ES256` 配 `kty=EC`/`P-256`），走 `private_key_jwt`（`kid = credentialID`）；**私钥不经过 IAM**；
+   - `expiresAt` 可省略：缺省 `now+90d`，最大 `now+365d`；过期后新 token 请求被拒。
+3. 在「API 权限」Tab 给服务账号授 scope（或 `PUT /v1/tenant/machine-users/{machineUserID}/scopes`，全量替换 `{grants:[{resourceID, scopes:[...]}]}`）；scope 按 `(服务账号, API 资源)` 授予。
+4. 目标 `resource` 必须是已注册且启用的 API 资源 audience（`iam_api_resource.audience`；内置 `rpapi` / `iam_exchange` 为 app-less）。app-bound 资源还要求该服务账号有该应用的准入（`user_application`），否则 `access_denied`；通过后 token 带该应用的角色 `groups`。
+
+### 6.2 client_credentials 换 token
 
 ```bash
+# client_secret_basic（推荐：secret 不进 URL）
+curl -u "sa_<iam_user.id>:<client_secret>" -X POST http://localhost:8081/oidc/oauth/token \
+  -d "grant_type=client_credentials&resource=rpapi&scope=directory.read"
+
+# client_secret_post
 curl -X POST http://localhost:8081/oidc/oauth/token \
-  -u "my-app-backend:客户端密钥" \
-  -d "grant_type=client_credentials&scope=openid"
-# 返回 access_token，sub=client_id（标准 client_credentials 的私有声明仅此一项，无 token_usage）
+  -d "grant_type=client_credentials&client_id=sa_<iam_user.id>&client_secret=<client_secret>" \
+  -d "resource=rpapi&scope=directory.read"
+
+# private_key_jwt（public_key 凭据）：client_assertion_type + client_assertion；kid=credentialID
+curl -X POST http://localhost:8081/oidc/oauth/token \
+  -d "grant_type=client_credentials&client_id=sa_<iam_user.id>" \
+  -d "client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer&client_assertion=<JWT>" \
+  -d "resource=rpapi&scope=directory.read"
 ```
 
-> ⚠️ **标准 `client_credentials` 令牌不能直接访问本系统的业务 API**：它既不是人令牌（无 `sub=person:<id>` / `tenant_id`），也不是机器令牌（无 `token_usage=machine`），本地验签按「既非人亦非机器」直接拒绝（`contract.ErrMissingClaim` → 401）。业务场景的机器凭证请用 **API Key**（见 §6.2）——包括「把 API Key 当 client credential 换 token」的用法，那条路径才会签发 `sub=<keyPrefix>` + `token_usage=machine` 的令牌。`client_credentials` 仅用于 OIDC 端点自身的交互。
+- `resource` **必填且恰好一个**（缺失/空串/重复 → `invalid_request`）；写入 token 的 `aud` 是命中的 `iam_api_resource.audience` 原值（字节精确、大小写敏感、不规范化）；未知/停用 → `invalid_target`。
+- `scope` 可选（空格分隔），必须是该 SA 对该 resource 的授权子集 → 否则 `invalid_scope`。**空 scope 合法**（只证明身份，不代表任何 API 能力）。
+- 成功：`200 {"access_token":"…","token_type":"Bearer","expires_in":900}`（+ 可选 `scope`）；`Cache-Control: no-store`；**无 `refresh_token`**。
+- 错误：body 只有 `{"error":"...","error_description":"..."}`（无 `pkg/code` 信封）：`invalid_client` 401 / `invalid_request` 400 / `invalid_target` 400 / `invalid_scope` 400 / `access_denied` 403（app-bound 资源无应用准入）。
 
-**SDK 客户端（自动续期）**：`rp.NewTokenClient` 封装了 `grant_type=client_credentials` 的取令牌与缓存（并发安全），距 `exp` 不足 60s 自动换新；`rp/directory` 等子客户端把它作为 `TokenProvider` 注入（§7.1）。
+### 6.3 机器令牌 claims
+
+| claim | 取值 | 说明 |
+|---|---|---|
+| `sub` | `sa:<iam_user.id>` | 服务账号主体（跨凭据稳定） |
+| `client_id` | `sa_<iam_user.id>` | 本次认证的 OAuth client |
+| `tenant_id` | 服务账号的租户 ID | 租户作用域来源 |
+| `user_id` | `iam_user.id` | 审计操作者口径 |
+| `token_usage` | `machine` | 机器令牌标记（`Identity.IsMachine`） |
+| `aud` | `api_resource.audience`（单值） | 接收方必须按自己的 audience 严格校验 |
+| `scope` | 请求的 scope 集合（空格分隔） | 只含已授子集；空则省略 |
+| `groups` | 该 `aud` 对应应用内的角色 code 去重集合（字典序） | 仅 app-bound 资源出现；空集合省略；custom role 不出现 |
+| `iss` / `iat` / `exp` / `jti` | issuer / 签发时刻 / 900s 后 / 唯一 id | `exp-iat=900` 固定 |
+
+- **没有 `act` / `sid` / `person_id`**（`act` 已从 `contract.TokenClaims` 删除）；创建人只记管理审计。
+- **`Verify` 只做身份与令牌完整性校验，不是授权**。每个 RP 必须按自己的资源要求用 `Identity.HasScope(scope)` / `Identity.HasGroup(group)` / `Identity.RequireScopeAndGroup(scope, group)` 判定（无授权 → 403）；目录 API 的 `RequireDirectoryRead` 是例子。
+- **吊销窗口**：服务账号/租户状态、凭据状态、resource、scope、应用准入、角色都在**签发时**判定——停用/撤销对**新令牌**立即生效，**已签发令牌无状态有效到 `exp`（最多 900 秒）**；不做每请求 introspection，无 refresh token。
+
+**SDK 客户端（自动续期）**：`rp.NewTokenClient` 封装 `grant_type=client_credentials` 的取令牌与缓存（并发安全），距 `exp` 不足 60s 自动换新；`rp/directory` 等子客户端把它作为 `TokenProvider` 注入（§7.1）。
 
 ```go
 tc, err := rp.NewTokenClient(rp.ClientCredentialsConfig{
     TokenURL:     "http://localhost:8081/oidc/oauth/token",
-    ClientID:     "<client_id>",
-    ClientSecret: "<client_secret>",
-    Scopes:       []string{"directory.read"}, // 按需；目录 API 对应 directory.ScopeRead
-    Resource:     "<接收方 client_id>",        // RFC 8707：决定令牌 aud，不填则 aud = 自己
+    ClientID:     "sa_<iam_user.id>",
+    ClientSecret: "<凭据创建时返回的 secret>",
+    Scopes:       []string{"directory.read"}, // 可选；目录 API 对应 directory.ScopeRead
+    Resource:     "rpapi",                     // 必填（构造 fast-fail）：已注册 API 资源 audience
 }, nil)
 if err != nil {
     log.Fatalf("init token client: %v", err)
 }
 ```
 
-> 接收方本地验签要求令牌是「人令牌或机器令牌」，即必须携带 `token_usage=machine`。普通 OIDC 客户端的纯 `client_credentials` 只有 `client_id` 声明（见上方 ⚠️）；**外部应用取机器令牌的可靠路径是「API Key 换 token」（§6.2）**——把原始 API Key 同时填入 `ClientID` 与 `ClientSecret`、`Resource` 填接收方 `client_id`，即可复用 `rp.NewTokenClient` 的自动续期。
-
-### 6.2 API Key（推荐，可审计可吊销）
-
-1. 在**租户控制台「API密钥」模块**为服务账号创建 API Key（或 `POST /v1/tenant/api-keys`，body `machineUserID` 指定归属服务账号），得到明文（仅展示一次）；
-2. 服务请求时携带 `x-api-key: <64 位 hex 明文>` 头（明文为 32 字节随机数的 64 位小写 hex，无 `ak_` 前缀；也可放进 `Authorization: Bearer`）；
-3. 中间件校验：哈希定位 → 未过期/未吊销 → 解析归属服务账号注入身份上下文 → 通过。
-
-```bash
-curl https://my-api.example.com/v1/... -H "x-api-key: 8f3ab2c9d0e1..."
-```
-
-**差异对比**：
-
-| 维度 | client_credentials | API Key |
-|---|---|---|
-| 凭证形态 | client_id + client_secret | 单串 API Key |
-| 交互方式 | token 端点换令牌 | 直接请求头携带 |
-| 生命周期 | 随客户端配置 | 可独立过期/吊销 |
-| 适用 | 标准 OAuth 客户端 | 轻量服务/脚本/集成 |
-
-> **API Key 签发的 token**（`token_usage=machine`）**不依赖浏览器 SSO 会话活性**，登出不会使其失效，需通过吊销/过期管理。（普通 `client_credentials` 令牌没有该标记，也过不了业务中间件，见 §6.1。）
-
-**路径 B：API Key 换短期 JWT（外部应用用这条）**
-
-外部应用无法本地校验 `x-api-key`（那需要查 IAM 的 `api_key` 表）。替代做法是把 API Key 换成短期 JWT，再用与用户令牌同一套 JWKS 本地验签：
-
-```bash
-# client_id 与 client_secret 都填同一个原始 API Key；resource 决定 aud（填接收方 client_id）
-curl -u "$API_KEY:$API_KEY" -X POST http://localhost:8081/oidc/oauth/token \
-  -d "grant_type=client_credentials&resource=<接收方 client_id>"
-```
-
-| claim | 取值 | 说明 |
-|---|---|---|
-| `sub` | `<api_key.key_prefix>` | 公开前缀；**原始密钥绝不进 claim** |
-| `token_usage` | `machine` | 接收方据此识别机器凭证 |
-| `tenant_id` | API Key 归属租户 | 租户作用域的来源 |
-| `user_id` | `api_key.owner_user_id`（机器主体/归属服务账号） | 审计操作者口径，与 `x-api-key` 直连通道一致 |
-| `act.sub` | `api_key.created_by`（仅当它 ≠ 机器主体时下发） | 代操作主体：创建密钥的人 |
-
-> 审计口径：两条通道的「操作者」都是**机器主体**（`user_id`）；**创建密钥的人在 `act.sub`**。密钥轮换零中断：新增 Secret/API Key → 调用方切换 → 撤销旧的。
+`private_key_jwt` 方式：`ClientCredentialsConfig` 的 `PrivateKeyPEM` + `KeyID`（= credentialID）+ `SigningAlgorithm`（`RS256`/`ES256`）与 `ClientSecret` 二选一，构造时校验；断言模式发送 `client_assertion_type` + `client_assertion`，不发送 secret。
 
 ---
 
@@ -607,15 +606,15 @@ curl -u "$API_KEY:$API_KEY" -X POST http://localhost:8081/oidc/oauth/token \
 
 ### 7.1 取令牌与建客户端
 
-前提：令牌 `aud` 命中**目录应用自身的 client_id**（`gateway` 配置的 `oidc.audiences`，当前取值 `rpapi`），且携带 `directory.read`。取令牌用 API Key 换 token（§6.2），再交给目录客户端自动续期：
+前提：令牌 `aud` 命中**目录 API 的 audience**（`iam_api_resource.audience` 的 `rpapi`；`gateway` 的 `oidc.audiences` 亦为 `rpapi`），且携带 `directory.read`。取令牌用服务账号 `client_credentials`（§6），再交给目录客户端自动续期：
 
 ```go
 tc, err := rp.NewTokenClient(rp.ClientCredentialsConfig{
     TokenURL:     "http://localhost:8081/oidc/oauth/token",
-    ClientID:     "<原始 API Key>",   // 形式：client_id == client_secret == rawKey
-    ClientSecret: "<同一原始 API Key>",
+    ClientID:     "sa_<iam_user.id>",  // 服务账号 OAuth client 标识
+    ClientSecret: "<凭据创建时返回的 secret>",
     Scopes:       []string{directory.ScopeRead}, // "directory.read"
-    Resource:     "<目录应用的 client_id>",      // RFC 8707：aud 必须命中目录应用（gateway 的 oidc.audiences）
+    Resource:     "rpapi",                        // 必填：已注册的 API 资源 audience（iam_api_resource）
 }, nil)
 if err != nil {
     log.Fatalf("init token client: %v", err)
@@ -769,7 +768,7 @@ flowchart LR
 | 3 | SSO 免密 | 先登录平台管理台，再访问本应用（同浏览器）应免密 |
 | 4 | 登出即失效 | 任一应用登出 → 本应用刷新 → 跳登录 |
 | 5 | 令牌续期 | 等 access_token 过期（默认 15min）自动静默续期 |
-| 6 | 机器凭证 | 服务间调用带 `x-api-key` 成功；吊销后立即 401 |
+| 6 | 机器凭证 | 服务账号 `client_credentials`（`resource`/`scope`）换 token 成功；撤销凭据后**新** token 401，已签发 token 到 `exp` 失效（≤900s） |
 | 7 | 审计 | 平台管理台可见本应用相关登录/操作审计 |
 | 8 | 生产安全 | issuer 为正式域名、HTTPS、`cookieSecure: true`、密钥非默认 |
 | 9 | 目录 API 鉴权 | 用 `aud`=目录应用 client_id（gateway 配置 `oidc.audiences`，当前值 `rpapi`）+ `directory.read` 的机器令牌调 `GET /v1/rp/directory/members/{userID}` → 200 |
@@ -800,7 +799,7 @@ flowchart LR
 可以：不开启 `EnableSSOSessionValidation`，仅做 JWT 验签 + iss/aud 校验；登出即时性退化为"access_token 过期后失效"。
 
 **Q5：token 里能拿到什么身份信息？**
-标准声明：`sub`（人登录为 `person:<id>`）、`client_id`、`scope`、`iss`/`aud`/`exp` 等。私有声明：**人登录令牌**含 `tenant_id`、`user_id`（= `user.id`，审计口径）、`person_id`，有中心会话时另含 `sid`；**机器令牌**含 `token_usage=machine` 与 `user_id`（机器主体），API Key 代操作时另含 `act.sub`（创建人）。以上全部映射到 SDK 的 `rp.Identity`（§5），校验后直接读字段即可。`/oidc/userinfo` 按 scope 返回 `name`/`preferred_username`/`email`/`phone`（**不含头像**）。
+标准声明：`sub`（人登录为 `person:<id>`）、`client_id`、`scope`、`iss`/`aud`/`exp` 等。私有声明：**人登录令牌**含 `tenant_id`、`user_id`（= `user.id`，审计口径）、`person_id`，有中心会话时另含 `sid`；**机器令牌**含 `token_usage=machine`、`user_id`、`sub=sa:<id>`、`client_id=sa_<id>`、`aud`、`scope`、`groups`（app-bound）；**没有 `act`**。以上全部映射到 SDK 的 `rp.Identity`（§5），校验后直接读字段即可。`/oidc/userinfo` 按 scope 返回 `name`/`preferred_username`/`email`/`phone`（**不含头像**）。
 
 **Q6：前端如何获取用户资料？**
 `GET /v1/auth/userinfo`（`Authorization: Bearer <access_token>`）返回 `personInfo` + `userInfo`（租户内信息）。⚠️ **`/v1/auth/*` 是 OP 自身的业务 API（服务登录前端），不是 RP 的长期契约**——字段与状态码随登录前端演进；RP 的实体类查询请一律用 `/v1/rp/directory/*`（§7）。
@@ -916,7 +915,7 @@ if err := application.MountConfig(engine, ""); err != nil {
 
 - `Domains` 为空 = **全量**（等同形态 1 的全部控制台能力）。
 - `appassembly.DefaultConsoleDomains` = 最小集：`core-auth` + `install` + `person` + `user` + `department` + `role` + `menu`。
-- 可选企业级域：`tenant` / `application` / `oauth-client` / `connector` / `domain` / `audit` / `api-key` / `machine-user` / `invite` / `tenant-app` / `self-service`。
+- 可选企业级域：`tenant` / `application` / `oauth-client` / `connector` / `domain` / `audit` / `machine-user` / `service-account`（或凭据/scope 所在域，以代码为准） / `api-resource` / `invite` / `tenant-app` / `self-service`。
 - 域依赖：`role` 依赖 `menu`，缺则 `appassembly.New` 返回 `ErrDomainDependency`。
 - ⚠️ 未选 `application` 域时，`/v1/platform/applications` 等应用管理端点**不会挂载**（404 属预期），需要时显式加 `DomainApplication`。
 

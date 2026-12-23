@@ -61,7 +61,8 @@ func TestBootstrapAgainstPostgres(t *testing.T) {
 			model.TableNameApplicationClientSecret, model.TableNameApplicationClient, model.TableNameMenu,
 			model.TableNameRole, model.TableNameUserIdentity, model.TableNameUserLoginLog,
 			model.TableNameDepartmentUser, model.TableNameDepartment, model.TableNameUser, model.TableNamePerson,
-			model.TableNameRefreshToken, model.TableNameSession, model.TableNameAuditLog, model.TableNameApiKey, model.TableNameConnector,
+			model.TableNameRefreshToken, model.TableNameSession, model.TableNameAuditLog, model.TableNameConnector,
+			model.TableNameServiceAccountScope, model.TableNameServiceAccountCredential, model.TableNameAPIResource,
 			model.TableNameDomain, "system", "log", model.TableNameApplication, model.TableNameTenant,
 		}
 		for _, tbl := range tables {
@@ -103,12 +104,13 @@ func TestBootstrapAgainstPostgres(t *testing.T) {
 	assertCount(model.TableNameTenant, 1)
 	assertCount(model.TableNameApplication, 2)
 	assertCount(model.TableNameRole, 2)
-	assertCount(model.TableNameMenu, 14)
+	assertCount(model.TableNameMenu, 18)
 	assertCount(model.TableNamePerson, 1)
 	assertCount(model.TableNameUser, 1)
 	assertCount(model.TableNameApplicationClient, 2)
 	assertCount(model.TableNameUserRole, 2)
-	assertCount(model.TableNameRoleMenu, 14)
+	assertCount(model.TableNameRoleMenu, 19)
+	assertCount(model.TableNameAPIResource, 2)
 	assertCount(model.TableNameTenantApplication, 2)
 	assertCount(model.TableNameDepartment, 1)
 	assertCount(model.TableNameDepartmentUser, 1)
@@ -213,8 +215,6 @@ func TestBootstrapAgainstPostgres(t *testing.T) {
 		{model.TableNameUser, "custom_data"},
 		{model.TableNameUser, "is_owner"},
 		{model.TableNameUser, "is_suspended"},
-		{model.TableNameApiKey, "scope"},
-		{model.TableNameApiKey, "last_used_at"},
 		{model.TableNameUserIdentity, "last_used_at"},
 		{model.TableNameDomain, "is_verified"},
 		{model.TableNameDomain, "verified_at"},
@@ -225,7 +225,7 @@ func TestBootstrapAgainstPostgres(t *testing.T) {
 	}
 
 	// 已下线表必须不存在
-	for _, tbl := range []string{"log", "system", "scope", "resource", "role_scope"} {
+	for _, tbl := range []string{"log", "system", "scope", "resource", "role_scope", "iam_api_key"} {
 		var n int64
 		if err := db.Raw(`SELECT count(*) FROM information_schema.tables
 			WHERE table_schema = current_schema() AND table_name = ?`, tbl).Scan(&n).Error; err != nil {

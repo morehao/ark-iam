@@ -32,7 +32,9 @@ func AllEntities() []any {
 		&DomainOwnershipEntity{},
 		&DomainIssuerRetirementEntity{},
 		&ConsoleBindingEntity{},
-		&ApiKeyEntity{},
+		&ServiceAccountCredentialEntity{},
+		&APIResourceEntity{},
+		&ServiceAccountScopeEntity{},
 		&RefreshTokenEntity{},
 		&SessionAuditEntity{},
 		&AuditLogEntity{},
@@ -77,6 +79,13 @@ var performanceIndexes = []string{
 	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_domain_cert_not_after ON %s (cert_not_after)`, TableNameDomain),
 	// refresh 按 (issuer, token) 定位。
 	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_refresh_issuer_token ON %s (issuer, token)`, TableNameRefreshToken),
+	// ===== 服务账号 P0：凭据 / API 资源（2026-12-23-service-account-p0-design.md §数据模型「索引与查询匹配」）=====
+	// 查询 ① token 签发：按 tenant_id + service_account_id 列凭据（部分索引：只看未删行）。
+	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_service_account_credential_sa ON %s (tenant_id, service_account_id) WHERE deleted_at IS NULL`, TableNameServiceAccountCredential),
+	// 查询 ⑦ 到期指标：按 expires_at 统计 7/30 天内到期的有效凭据（未删且未撤销）。
+	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_service_account_credential_expiring ON %s (expires_at) WHERE deleted_at IS NULL AND revoked_at IS NULL`, TableNameServiceAccountCredential),
+	// 查询 ④ 应用详情/授权界面：列该应用绑定且启用的资源。
+	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_api_resource_app ON %s (app_id, status) WHERE deleted_at IS NULL`, TableNameAPIResource),
 }
 
 // EnsurePerformanceIndexes 创建普通性能索引（幂等；PostgreSQL 与 SQLite 均支持该语法）。

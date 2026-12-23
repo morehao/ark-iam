@@ -161,7 +161,7 @@ flowchart TB
     GT -.不推荐/未启用.-> IMP["implicit 隐式流"]
     GT -.未实现.-> TE["token_exchange / jwt-bearer"]
     AC -->|"本系统：前端应用"| USE1["react-oidc-context + oidc-client-ts"]
-    CC -->|"本系统：业务 API 机器凭证用 API Key"| USE2["x-api-key；client_credentials 仅供 OP 端点"]
+    CC -->|"本系统：服务账号 client_credentials（唯一机器入口）"| USE2["client_credentials + resource（必填）；短时 JWT"]
 ```
 
 - **authorization_code**：前端 / 原生应用标准流程，配合 **PKCE** 防止授权码拦截。
@@ -173,7 +173,7 @@ flowchart TB
 | 令牌 | 载体 | 用途 | 关键点 |
 |---|---|---|---|
 | **ID Token** | JWT | 证明"用户是谁" | 必须校验签名、`iss`、`aud`、`nonce`；有效期短（本系统 10 分钟） |
-| **Access Token** | JWT（本系统为 JWT，RS256） | 访问业务 API 的凭证 | 携带标准声明 `sub`、`client_id`，以及私有声明 `tenant_id`（有中心会话时含 `sid`）；**API Key 机器令牌**另含 `token_usage`/`user_id` |
+| **Access Token** | JWT（本系统为 JWT，RS256） | 访问业务 API 的凭证 | 携带标准声明 `sub`、`client_id`，以及私有声明 `tenant_id`（有中心会话时含 `sid`）；**服务账号机器令牌**另含 `token_usage`/`user_id`/`scope`/`groups`（app-bound）/`aud`；无 `act` |
 | **Refresh Token** | 不透明字符串 | 换取新的 Access Token | 库中只存哈希；支持轮换与吊销 |
 | **ID Token 声明（Claims）** | JWT 载荷 | 用户身份信息 | `sub`/`iss`/`aud`/`exp`/`iat`/`amr`/`auth_time`/`sid` 等 |
 
@@ -181,13 +181,15 @@ flowchart TB
 
 | Claim | 来源 | 含义 |
 |---|---|---|
-| `sub` | 标准 | 主体标识：人登录为 `person:<personID>`；API Key 机器令牌为 `<keyPrefix>` |
+| `sub` | 标准 | 主体标识：人登录为 `person:<personID>`；服务账号机器令牌为 `sa:<iam_user.id>` |
 | `iss` | 标准 | 签发该令牌的 issuer：中央 issuer 或某个 D 租户 issuer（见 §3.7）。RP 必须按 `iss` 精确匹配、并按 `iss` 取对应 JWKS |
-| `client_id` | 标准（zitadel 写入） | 签发该令牌的 OAuth Client |
+| `client_id` | 标准（zitadel 写入） | 签发该令牌的 OAuth Client；服务账号机器令牌为 `sa_<iam_user.id>` |
 | `tenant_id` | 私有 | 用户当前所在的租户（人登录令牌） |
 | `sid` | 私有 | 中心会话 ID（有 SSO 会话时写入，用于反向通道登出定位） |
-| `user_id` | 私有 | 租户内成员 ID（**仅 API Key 机器令牌**） |
-| `token_usage` | 私有 | 令牌用途 `machine`（**仅 API Key 机器令牌**）；人登录令牌与普通 `client_credentials` 令牌都不写该声明 |
+| `user_id` | 私有 | 租户内成员 ID（人令牌）；**服务账号机器令牌 = `iam_user.id`** |
+| `token_usage` | 私有 | 令牌用途 `machine`（**仅服务账号机器令牌**，`grant_type=client_credentials` 签发）；人登录令牌不写该声明 |
+| `groups` | 私有 | 服务账号在 `aud` 对应应用内的角色 code 去重集合（JSON `[]string`，仅 app-bound 资源出现；空集合省略） |
+| `aud` | 标准 | 机器令牌 = `api_resource.audience`（单值）；`exp-iat=900`、无 `refresh_token` |
 
 > 业务中间件并不读取 `user_id` claim 来定位成员，而是用 `(tenant_id, personID)` 反查该 person 在本租户的成员记录。
 
@@ -227,7 +229,7 @@ flowchart TB
 |---|---|---|---|---|
 | 浏览器 SPA（本系统两个控制台） | public | `none` | **不需要**（且不得发） | PKCE（`require_pkce=enable`）+ redirect_uri 精确白名单 + 令牌短 TTL + refresh 轮换 |
 | 移动端 / 桌面 App | public | `none` | **不需要**（且不得发） | 同上 + 系统浏览器（RFC 8252） |
-| 后端服务换取机器令牌（M2M） | confidential | `client_secret_basic` | **必须** | 密钥 + 轮换；本系统**业务 API** 另用 API Key（见 §5.3） |
+| 后端服务换取机器令牌（M2M） | confidential | `client_secret_basic` | **必须** | **服务账号**凭据（`client_secret` / `public_key`），走 `grant_type=client_credentials`（§5.3）；`application_client` 不再接受该 grant |
 | 后端服务代用户走授权码 | confidential | `client_secret_basic` | **必须** | 密钥 + PKCE（双保险） |
 | 浏览器 + 后端组件（BFF） | confidential（**只给后端组件**） | `client_secret_basic` | 后端组件持有，**浏览器侧不持有** | 令牌不落到浏览器（见 §3.6.4） |
 
@@ -265,8 +267,7 @@ flowchart TB
   支持多把并存、可设过期、可吊销，校验用恒定时间比较。参见 [rustfs-integration-case.md](rustfs-integration-case.md) §5。
 - **公共客户端不得走 `client_credentials`**：该授权类型没有用户参与，唯一凭据就是密钥，公共客户端走它等于无认证。
   本系统在 `oidcop` 显式拒绝（`AuthMethodNone` → `ErrInvalidClient`），并有回归测试覆盖。
-- **业务 API 的机器凭证一律用 API Key**，不要复用内置客户端的 `client_credentials`
-  （见 §5.3 与 [application-integration-guide.md](application-integration-guide.md) §6.2）。
+- **业务 API 的机器凭证用服务账号 `client_credentials`**（`client_id=sa_<iam_user.id>`、`resource` 必填、`scope` 为授权子集；见 §5.3 与 [application-integration-guide.md](application-integration-guide.md) §6）。不要拿内置 `application_client` 的 `client_credentials` 调业务 API（该 grant 已不再接受）。
 
 #### 3.6.4 需要更强保证时的正解：BFF，而不是给 SPA 加密钥
 
@@ -301,7 +302,7 @@ flowchart TB
 | "给 SPA 配个密钥更安全" | 密钥随 bundle 公开，且规范禁止（RFC 6749 §10.1）；收益为零，代价是登录全站不可用 |
 | "两个控制台是自家应用，所以能当机密客户端" | **第一方 ≠ 机密**：判据是"代码是否下发给用户"，与归属无关（RFC 10017 §5 明确第一方同样适用） |
 | "密钥放环境变量 / 构建参数就不会泄露" | 前端环境变量在**构建期**被内联进静态产物，仍对用户可见 |
-| "用内置客户端的 `client_credentials` 调业务 API" | 该令牌既非人令牌也非机器令牌，业务中间件直接 401；应改用 API Key（§5.3） |
+| "用内置客户端的 `client_credentials` 调业务 API" | `application_client` 的 `client_credentials` 已不再接受（该令牌既非人令牌也非机器令牌）；应改用**服务账号** `client_credentials`（`client_id=sa_<id>` + `resource`，§5.3） |
 | "public 客户端没有 secret，所以不安全" | 它由 PKCE + redirect_uri 白名单 + 短 TTL + refresh 轮换保护，正是 RFC 9700 / RFC 10017 的推荐形态 |
 
 ### 3.7 issuer：同一个 OP 的多个身份来源
@@ -442,22 +443,24 @@ sequenceDiagram
     RPB-->>U: 直接进入应用 B<br/>（全程无密码输入）
 ```
 
-### 5.3 client_credentials（机器凭证）
+### 5.3 client_credentials（服务账号机器凭证）
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant SVC as 后端服务 (RP)
+    participant SVC as 调用方服务 (RP)
     participant OP as 认证中心 (OP)
     participant API as 目标业务 API
 
-    SVC->>OP: POST /oidc/oauth/token<br/>（grant_type=client_credentials<br/>+ client 认证）
-    OP->>OP: 校验 client_id / client_secret
-    OP-->>SVC: access_token（sub=client_id；<br/>仅 API Key 路径带 token_usage=machine）
+    SVC->>OP: POST /oidc/oauth/token<br/>（grant_type=client_credentials<br/>client_secret / private_key_jwt）<br/>+ resource（必填，恰好一个）+ scope（可选）
+    OP->>OP: 校验凭据 → resource → scope → CheckUsable（app-bound）→ groups
+    OP-->>SVC: access_token（sub=sa:<iam_user.id>、client_id=sa_<id>、<br/>token_usage=machine、aud=resource.audience、scope、groups；exp-iat=900）
     SVC->>API: 请求业务接口<br/>（Authorization: Bearer access_token）
-    API->>API: 校验令牌（机器凭证<br/>不依赖浏览器 SSO 会话）
+    API->>API: 本地验签 + HasScope/HasGroup 授权判定
     API-->>SVC: 业务数据
 ```
+
+> 机器 token 唯一入口是服务账号的 `grant_type=client_credentials`：`client_id=sa_<iam_user.id>`，凭据为 `client_secret` 或 `public_key`（private_key_jwt）；`resource` 必填且恰好一个（`iam_api_resource.audience`）；`scope` 必须是授权子集（空合法，只证明身份）；TTL 900 秒、无 refresh token；停用/撤销对新令牌立即生效，已签发令牌最多再活 900 秒。
 
 ### 5.4 刷新令牌轮换
 
@@ -624,4 +627,4 @@ flowchart LR
 | 中央（平台）issuer | central issuer | 配置项 `oidc.issuer` 的取值，服务平台控制台、平台 API、目录 API 与 M2M |
 | D 租户 issuer | dedicated issuer | `https://<归一化域名>/oidc`，由租户 primary 域名派生，服务该租户域下的登录与 D 控制台 |
 
-> 更多与本系统强相关的术语（租户、自然人、应用、OAuth 客户端、连接器、API Key 等）见 [glossary.md](glossary.md)。
+> 更多与本系统强相关的术语（租户、自然人、应用、OAuth 客户端、连接器、服务账号凭据等）见 [glossary.md](glossary.md)。

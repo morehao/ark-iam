@@ -254,7 +254,6 @@ func tenantKeysFor(keep map[Domain]bool) []string {
 		DomainMenu:        "menu",
 		DomainMachineUser: "machine-user",
 		DomainInvite:      "invite",
-		DomainAPIKey:      "api-key",
 		DomainApplication: "application",
 		DomainDomain:      "tenant-domain",
 	}

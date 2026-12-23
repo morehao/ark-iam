@@ -98,7 +98,7 @@
 | 用户-角色 ✅ | User-Role | 用户与角色的多对多关联（表 `user_role`）；属**授权层**——授权不产生可用性：写角色会在同事务**自动补**该应用下的准入（`source=role`），撤销角色**不**回撤准入；某用户能否使用该应用只由「准入」判定（见上） |
 | 角色-菜单 ✅ | Role-Menu | 角色可访问菜单的授权（表 `role_menu`）；属**授权层**，是**准入之后**的应用内可见范围，不参与「能否登录/使用该应用」的判定（见上「准入」） |
 
-> 资源级权限（权限点 Scope / 资源 Resource / 角色-权限点 Role-Scope）**不属于 IAM 的授权模型**，相关表与接口不存在；IAM 的授权粒度到「角色—菜单」，业务细粒度鉴权由各业务应用自行实现。
+> 业务资源级的细粒度权限（权限点 Scope / 资源 Resource / 角色-权限点 Role-Scope）**不属于 IAM 的授权模型**；P0 的 `iam_api_resource` / `iam_service_account_scope` 只承载机器 token 的 API 资源目录与 scope 授权（不是业务策略引擎），业务细粒度鉴权仍由各业务应用自行实现。
 
 ## 七、认证通道与凭证
 
@@ -108,8 +108,12 @@
 | 连接器 | Connector | **平台级全局对象**：外部身份源接入配置（OIDC/OAuth2 驱动；内置工厂提供 Google、GitHub、Microsoft Entra ID）。与 OAuth 客户端同层，由平台运营端统一管理（`/v1/platform/connectors*`，跨租户）；运行时授权/回调在 auth。一次认证可进入多租户，故连接器不归属单个租户 |
 | 默认落租户 | Default Tenant | `connector.default_tenant_id`（实体 `DefaultTenantID`）：**自动创建用户时用户默认落在的租户**（准入门），非管理归属边界。仅当 `allow_auto_create_user=enable` 时有意义且必填；为空却开启自动开户则拒绝。仅作 autocreate 落租户决策点，其余为回显 |
 | 登录风控 | Login Guard | 失败次数窗口与锁定（默认 5 次/5 分钟/锁 15 分钟） |
-| API Key ✅ | API Key | 机器凭证（`x-api-key` 头或 `Authorization: Bearer` 携带，SHA-256 哈希存储、可过期/吊销；`scope` 列随行存储，**鉴权判定不读取它**） |
-| 机器令牌 ✅ | Machine Token | 带 `token_usage=machine` 的令牌（**仅 API Key 签发**，含「API Key 当 client credential」路径），不依赖浏览器会话；普通 `client_credentials` 令牌不带该标记，也不能访问业务 API |
+| 服务账号 ✅ | Service Account | 租户内的非人类主体（`iam_user.user_type=machine`，`person_id` 恒空、不可登录）；同时是 OAuth client：`client_id=sa_<iam_user.id>`、`sub=sa:<iam_user.id>` |
+| 服务账号凭据 ✅ | Service Account Credential | `iam_service_account_credential`：`client_secret`（32 字节随机 secret，库只存 SHA-256 摘要 + 前缀）或 `public_key`（公开 JWK + `keyAlgorithm`，走 private_key_jwt）；一 SA 多凭据并存，`expires_at` 必填（缺省 90 天、最大 365 天）、`last_used_at`、`revoked_at` |
+| API 资源 ✅ | API Resource | `iam_api_resource`：OAuth `resource`/`aud` 目录；`audience` 全局唯一（含软删）、大小写敏感、创建后不可改；`app_id` 空串 = app-less 资源（只做 scope 授权，如 `rpapi`、`iam_exchange`），非空 = app-bound（签发时走 `CheckUsable` 并产出 `groups`） |
+| scope 授权 ✅ | Service Account Scope | `iam_service_account_scope`：按 `(服务账号, API 资源)` 授予的 scope 集合（一 scope 一行，全量替换物理 DELETE + INSERT）；请求的 `scope` 必须是它的子集 |
+| 机器令牌 ✅ | Machine Token | 带 `token_usage=machine` 的令牌，由**服务账号** `client_credentials`（`client_secret` / `private_key_jwt`）签发；`sub=sa:<iam_user.id>`、`client_id=sa_<iam_user.id>`、`aud=resource.audience`、`scope`，app-bound 带 `groups`；TTL 900s、无 refresh token |
+| `groups` ✅ | Groups | 服务账号在 `aud` 对应应用内的角色 code 去重集合（JSON `[]string`，字典序）；仅 app-bound 资源出现，空集合省略，custom role 不出现；用 `Identity.HasGroup` / `RequireScopeAndGroup` 判定 |
 | 通道 A ✅ | Channel A: Self-Serve Signup | 自助注册自然人并开通自己的租户（`POST /oidc/registerPerson` → `POST /oidc/createTenant`），注册人成为该租户**拥有者**（`user.owner_type=owner`）；门禁是应用级 `application.allow_person_create_tenant`（非全局开关） |
 | 通道 B ✅ | Channel B: Join by Invite | 已登录用户凭邀请码加入**已有**租户（`POST /v1/auth/joinTenant`），加入者恒为**普通成员**；门禁是应用级 `application.allow_join_by_invite` 加邀请单自身有效——详见 [system-design.md](system-design.md) §5.1 |
 | 入口策略 ✅ | Entry Policy | `application` 上按两条自助通道各一个的**具名枚举开关列**（`allow_person_create_tenant`：`AppPersonCreateTenantPolicy`、`allow_join_by_invite`：`AppJoinByInvitePolicy`，取值 `enable`/`disable`，列类型 `varchar(16)`；NULL ≡ `disable`）；判定时按调用方 `client_id` 解析应用后读取，解析不出应用一律拒绝（fail-closed） |

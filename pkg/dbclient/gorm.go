@@ -45,6 +45,9 @@ var tenantScopeSkipTables = []string{
 	// C3 不可变历史归属账本：无 tenant_id 列（归属租户为 owner_tenant_id 语义列），
 	// 读走 CrossTenantContext；登记为全局表。
 	model.TableNameDomainOwnership,
+	// 服务账号 P0：API 资源目录是全局表（无 tenant_id 列，audience 全局唯一）。
+	// audience 查找/平台管理走显式跨租户作用域；登记为全局表避免注入 tenant_id 过滤。
+	model.TableNameAPIResource,
 }
 
 // componentSkipTables 是「外部组件自建、非 pkg/model 实体」的全局表（无 tenant_id）。

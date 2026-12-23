@@ -41,7 +41,6 @@ const CLIENT_CODE_PATTERN = /^[a-z][a-z_]*$/
 const GRANT_TYPE_OPTIONS = [
   { value: 'authorization_code', label: 'authorization_code' },
   { value: 'refresh_token', label: 'refresh_token' },
-  { value: 'client_credentials', label: 'client_credentials' },
 ]
 
 const RESPONSE_TYPE_OPTIONS = [

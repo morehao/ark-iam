@@ -68,7 +68,7 @@ func Routers(engine *gin.Engine) (io.Closer, error) {
 }
 
 // tenantDomains 返回 tenantadmin 独立进程的域集（user/department/role/menu/machine-user/
-// invite/api-key/application）。role 依赖 menu，故含 menu。
+// invite/application）。role 依赖 menu，故含 menu。
 func tenantDomains() []appassembly.Domain {
 	return []appassembly.Domain{
 		appassembly.DomainUser,
@@ -77,7 +77,6 @@ func tenantDomains() []appassembly.Domain {
 		appassembly.DomainMenu,
 		appassembly.DomainMachineUser,
 		appassembly.DomainInvite,
-		appassembly.DomainAPIKey,
 		appassembly.DomainApplication,
 	}
 }

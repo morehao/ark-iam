@@ -67,7 +67,7 @@
 
 所有前后端交互的时间字段统一为**秒级 int64 Unix 时间戳**；列表项出参统一回传 `createdAt`/`updatedAt`：
 
-- 记录可被编辑/状态流转的业务主体（租户、应用、OAuth 客户端、域名、租户应用、菜单、角色、成员、服务账号、部门、API Key）**两者都回传**，前端列表对应展示「创建时间」「更新时间」两列；
+- 记录可被编辑/状态流转的业务主体（租户、应用、OAuth 客户端、域名、租户应用、菜单、角色、成员、服务账号、服务账号凭据）**两者都回传**，前端列表对应展示「创建时间」「更新时间」两列；
 - 纯追加型 / 不可变记录（审计日志、登录日志、OAuth Secret、第三方身份绑定）的 `updatedAt` 恒等于 `createdAt`，仅作字段兼容回传，前端不展示「更新时间」列；
 - 出参可空时间用指针 `*int64`（无值返回 `null`），入参可空时间用 `int64`（无值传 `0`）。
 
@@ -81,15 +81,14 @@
 flowchart LR
     REQ["业务请求"] --> AUTH{"鉴权通道"}
     AUTH -->|"Authorization: Bearer access_token"| OIDC["OIDC Access Token<br/>（RS256，校验 iss/aud/会话活性；租户作用域由消费方判定）"]
-    AUTH -->|"x-api-key: <64 位 hex 明文>"| AK["API Key<br/>（SHA-256 哈希/过期/吊销校验）"]
     OIDC --> PASS["注入 personID / userID / tenantID（可缺）"]
-    AK --> PASS
 ```
 
 | 通道 | 使用方 | 说明 |
 |---|---|---|
-| `Authorization: Bearer <access_token>` | 登录用户（前端）/ M2M 应用 | OIDC JWT，`sub=person:<id>`，私有声明 `tenant_id`/`user_id`/`person_id`/`sid`/`client_id`/`token_usage`/`scope`/`act`（口径见 §2.2） |
-| `x-api-key: <64 位 hex 明文>` | 机器/服务 | 明文为 32 字节随机数的 64 位小写 hex，**无 `ak_` 之类前缀**；列表展示用 `keyPrefix`（前 7 位）。也可放进 `Authorization: Bearer`，与 `x-api-key` 二选一，任一通过即可 |
+| `Authorization: Bearer <access_token>` | 登录用户（前端）/ 服务账号（机器）/ 服务端到服务端 | 唯一鉴权通道。OIDC JWT：人令牌 `sub=person:<id>`；**服务账号机器令牌** `sub=sa:<iam_user.id>`、`token_usage=machine`，由 `POST /oidc/oauth/token` 的 `grant_type=client_credentials` 签发（见 §3.4）。私有声明口径见 §2.2 |
+
+**不再有第二条鉴权通道**：`x-api-key` 直连（含 `Authorization: Bearer <原始 API Key>`）已删除，旧 API Key 一律 401。
 
 免鉴权路径（跳过业务鉴权中间件）：`/v1/auth/connectors/callback`（Connector 回调）。**全部 `/oidc/*` 端点直接挂在 engine 上、不经业务鉴权**（鉴权中间件只作用于 `/v1/*`），由协议自身校验（token 端点校验 client 凭据，bc-logout 校验 `logout_token` JWT）。**`/install/*` 同样不经业务鉴权**：`GET /install/status` 公开只读，`POST /install/initialize` 只认请求头 `X-Bootstrap-Token`（与部署侧令牌比对：环境变量 `BOOTSTRAP_TOKEN` 优先、配置项 `install.bootstrapToken` 回落，见 §9）。
 
@@ -101,15 +100,18 @@ flowchart LR
 
 | 声明 | 含义 |
 |---|---|
-| `sub` | 人令牌为 `person:<personID>`；机器凭证令牌（`token_usage=machine`）的 `sub` 不是自然人 |
-| `user_id` | **审计操作者的唯一口径**。人令牌 = `user.id`（与 IAM 自身 `created_by`/`updated_by` 同口径）；API Key / client_credentials 机器令牌 = 机器主体（`api_key.owner_user_id`），创建者另在 `act.sub` |
-| `person_id` | 自然人 ID（与 `sub` 的 `person:` 前缀同源，便于下游无库访问识别主体） |
-| `sid` | SSO 中心会话标识，用于按会话作废与 back-channel 登出匹配 |
+| `sub` | 人令牌为 `person:<personID>`；**服务账号机器令牌（`token_usage=machine`）为 `sa:<iam_user.id>`**（`contract.ServiceAccountSubjectPrefix` / `ParseServiceAccountSubject`） |
+| `user_id` | **审计操作者的唯一口径**。人令牌 = `user.id`（与 IAM 自身 `created_by`/`updated_by` 同口径）；**服务账号机器令牌 = `iam_user.id`（服务账号 id）** |
+| `person_id` | 自然人 ID（与 `sub` 的 `person:` 前缀同源，便于下游无库访问识别主体）；机器令牌无此声明 |
+| `sid` | SSO 中心会话标识，用于按会话作废与 back-channel 登出匹配；机器令牌无此声明 |
 | `tenant_id` | 租户作用域。**不是令牌有效性条件**：签发侧在「自然人 → 租户映射不唯一」时**不写**该 claim，验签照常通过、身份里的租户为空。需要租户作用域的下游接口必须自行判定并返回自己的业务错误码，不得让 `dbclient.ErrTenantScopeMissing` 冒成 500 |
-| `client_id` | 令牌所属客户端 |
-| `token_usage` | `machine` 表示机器凭证（API Key / client_credentials）；缺省为自然人令牌 |
-| `scope` | 标准 OAuth scope（空格分隔，RFC 6749 §3.3）；目录 API 等 M2M 权限据此判定 |
-| `act` | 代操作声明，wire 形态 `{"act":{"sub":"<user.id>"}}`（机器凭证代表某人操作时承载原操作者） |
+| `client_id` | 令牌所属客户端；服务账号机器令牌为 **`sa_<iam_user.id>`**（OAuth client 标识，不再是 key prefix） |
+| `token_usage` | `machine` 表示**服务账号机器令牌**（`grant_type=client_credentials` 签发）；缺省为自然人令牌 |
+| `scope` | 标准 OAuth scope（空格分隔，RFC 6749 §3.3）；**机器令牌**的 `scope` = 请求的 scope 集合（必须是授权子集；空则省略或为空串）；目录 API 等 M2M 权限据此判定，接收方必须显式用 `Identity.HasScope` 校验 |
+| `groups` | **服务账号在 `aud` 对应应用内的角色 code 去重集合**（JSON `[]string`，字典序；**仅 app-bound 资源**出现，空集合省略，custom role（code 空）不出现）；下游用 `Identity.HasGroup` / `RequireScopeAndGroup` 校验 |
+
+> 机器令牌还带标准 `aud` = `api_resource.audience`（单值）与 `exp-iat=900`（固定），无 `refresh_token`。
+> `act` / `ActorID` 已删除（创建人只记管理审计，不是代操作主体）。
 
 ### 2.3 Host 路由与多 issuer
 
@@ -160,7 +162,7 @@ Host → issuer/client/audience 的解析**v3 起常开（`oidc.enableHostBindin
 | `/oidc/.well-known/openid-configuration` | GET | 服务发现元数据 |
 | `/oidc/authorize` | GET | 认证与授权端点（返回授权码）；按 OIDC Core §3.1.2.1 **仅 GET**，POST 会 404。挂 `TenantHint` 与静默登录校验（校验跳转目标确为该 client 注册的回调地址） |
 | `/oidc/authorize/callback` | GET/POST | 授权回调 |
-| `/oidc/oauth/token` | POST | 令牌端点（授权码/刷新/客户端凭证）；读取 RFC 8707 `resource` 参数（`ResourceHint`）决定 access token 的 `aud` |
+| `/oidc/oauth/token` | POST | 令牌端点（授权码/刷新/**服务账号 `client_credentials`**）；`grant_type=client_credentials` 的请求**全量分派**给 `ServiceAccountTokenHandler`（不走 zitadel 标准 client_credentials handler，见 §3.4）；`resource` 按 §3.4 的精确规则校验。其它 grant 原样交回 provider |
 | `/oidc/oauth/introspect` | POST | Access Token 检查（RFC 7662） |
 | `/oidc/userinfo` | GET | 用户信息（按 scope 裁剪） |
 | `/oidc/revoke` | POST | 吊销 Refresh Token |
@@ -204,11 +206,50 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 
 自建的 confidential 客户端（`token_endpoint_auth_method=client_secret_basic`）才用 HTTP Basic：`-u "<client_id>:<client_secret>"`。
 
+
+### 3.4 服务账号 client_credentials 令牌端点
+
+`POST /oidc/oauth/token` 的 `grant_type=client_credentials` 请求**全部**分派到服务账号令牌处理器（`ServiceAccountTokenHandler`）——不走 zitadel 标准 client_credentials 流程，其它 grant 原样交回 provider。`application_client` 不再接受 `client_credentials`（该 grant 被拒）。
+
+**请求参数**
+
+| 参数 | 说明 |
+|---|---|
+| `grant_type` | 必填 `client_credentials` |
+| client 认证 | `client_secret_basic` 或 `client_secret_post`（`client_id` + `client_secret`）；或 `client_id` + `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer` + `client_assertion`（private_key_jwt；`kid` = credential.id）。两者**二选一**，同时出现 → `invalid_request` |
+| `resource` | **必填且恰好一个**；按原始 `application/x-www-form-urlencoded` 的 `r.PostForm["resource"]` 值切片判断（缺失/空串/重复 → `invalid_request`）。值必须是 `iam_api_resource` 的启用 audience（如 `rpapi`、`iam_exchange`）；未知/停用 → `invalid_target`。≤255 字符；与 `audience` **按字节精确比较、大小写敏感**，不规范化、不删尾斜杠；`aud` 写命中 audience 的**原值** |
+| `scope` | 可选，空格分隔；每个 scope 必须在该 SA 对该 resource 的 `iam_service_account_scope` 授权集合内 → 否则 `invalid_scope`；空 scope 合法（只证明身份，不代表任何 API 能力）；请求值回写 token 的 `scope` |
+
+**成功响应**（标准 OAuth，无 `pkg/code` 信封）：
+
+```json
+{"access_token":"…","token_type":"Bearer","expires_in":900}
+```
+
+- `expires_in=900`、`exp-iat=900`（固定）；**无 `refresh_token`**；请求非空 scope 时带回 `scope`。
+- `Content-Type: application/json; charset=UTF-8`、`Cache-Control: no-store`、`Pragma: no-cache`。
+
+**错误响应**（body 只有 `error` 与 `error_description`，不返回 error_uri，不透出内部原因；同样 `no-store`）：
+
+| 错误 | HTTP | error_description（固定文案） | 触发 |
+|---|---|---|---|
+| `invalid_client` | 401（可带 `WWW-Authenticate: Basic realm="token"`） | `client authentication failed` | 凭据错/过期/撤销、服务账号或租户非 active、issuer 不匹配、客户端认证方式混用；对客户端一律同一响应，内部原因只进日志 |
+| `invalid_request` | 400 | `invalid token request` | 缺参、空/多个 resource、同时给 client_secret 与 client_assertion、grant_type 不合法 |
+| `invalid_target` | 400 | `invalid target` | resource 未知/停用 |
+| `invalid_scope` | 400 | `invalid scope` | 请求 scope 非授予子集 |
+| `access_denied` | 403 | `access denied` | app-bound 资源无应用准入（本地扩展；不是 RFC 6749 §5.2 的注册错误码） |
+| `server_error` | 500 | `server error` | 内部错误（查询/签名等系统错误，不透出细节） |
+
+> **private_key_jwt 断言校验（RFC 7523 最小规则）**：只信存储公钥（`kid=credential.id`），断言头 `alg` 必须精确等于存储 `keyAlgorithm`，出现 `jwk`/`jku`/`x5u`/`x5c` 拒绝；校验签名、`iss == sub == client_id`、`aud` 必须等于本次请求 Host 对应的 token endpoint 绝对 URL（精确字符串）、`exp` 晚于当下且不晚于 now+5 分钟、`iat` 若出现不得晚于 now+60s、`jti` 非空 ≤128 字符；通过后单条原子 `SET oidc:client_assertion:<credentialID>:<jti> 1 NX EX <ceil(exp-now)，至少1秒>` 占位，失败或 Redis 错误 fail-closed `invalid_client`，签名失败不得写 `jti`。
+> **状态与吊销窗口**：服务账号/租户状态、凭据状态、resource、scope、应用准入、角色都在**签发时**判定；停用/撤销对**新令牌**立即生效，已签发令牌无状态有效到 `exp`（最多 900 秒），不做每请求 introspection。**管理面仍是业务信封**（HTTP 200 + `pkg/code`），不要与上述 OAuth 端点错误混用。
+
 ---
 
 ## 4. 认证端点（/v1/auth/*）
 
 > 前缀 `auth`：`/v1/auth/...`。除标注外均需 Bearer 令牌。
+>
+> **机器 token 路由边界**：`/v1/auth/*` 除 `POST /v1/auth/external/exchange` 外，逐条拒绝机器 token → **403**（身份有效但无权；`pkg/middleware.RejectMachineTokenUnless`，allowlist 只有该路由）。明确列表：`GET /v1/auth/me`、`GET /v1/auth/me/tenants`、`POST /v1/auth/me/changePassword`、`POST /v1/auth/me/email-verification`、`GET/DELETE /v1/auth/me/sessions`、`DELETE /v1/auth/me/sessions/{sessionID}`、`POST /v1/auth/joinTenant`、`POST /v1/auth/logout`、`POST /v1/auth/logoutAll`、`GET /v1/auth/userinfo`、`POST /v1/auth/connectors/{connectorID}/authorize`、`GET /v1/auth/connectors/callback`。person token 行为不变。
 
 ### 4.1 当前用户
 
@@ -229,6 +270,7 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
+| POST | `/v1/auth/external/exchange` | **外部主体换取**：只接受带 `external:exchange` scope 的机器 token（`IsMachine && HasScope("external:exchange")`，且 `tenant_id` 必须等于目标租户）；仅 `rpapi` scope 或空 scope 的 token 被拒（403），无该 scope 的 SA 即使有其它有效 scope 也被拒。`/v1/auth/*` 其它人类语义路由逐条拒绝机器 token（403） |
 | POST | `/v1/auth/joinTenant` | 凭邀请码加入已有租户（通道 B）。门禁：① 应用级 `application.allow_join_by_invite`（枚举 `enable`/`disable`，NULL≡`disable`）——按 access token 的 `client_id` 解析应用后判定，解析不出应用或未配置一律拒绝（fail-closed）；② 邀请本身有效、未过期、未使用。入参只有 `inviteCode`，**不接受 `tenantID`**（落哪个租户由邀请码决定） |
 | POST | `/v1/auth/logout` | **自然人级登出**：跨该自然人**全部 issuer / 全部租户**撤销 refresh token、撤销 SSO 会话，并入队 back-channel 登出任务。D Host 上不受限制 |
 | POST | `/v1/auth/logoutAll` | 全局登出：仅当「请求 issuer 非空 **且** 不等于配置的中央 issuer `oidc.issuer`」时拒绝，返回业务码 **`110017`**（`AuthLogoutAllDisabledError`，「D 租户不支持全局登出」，**HTTP 200**）；否则等价于 `logout`（自然人级全撤） |
@@ -360,7 +402,7 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 
 ### 5.7 域名
 
-> 平台端不提供 API Key 接口；密钥的创建/吊销/删除等生命周期管理统一在租户自服务 `/v1/tenant/api-keys`（见 §6）。
+> 平台端不提供 API 资源之外的机器凭据接口：API 资源目录由平台端 `/v1/platform/api-resources` 维护（见 §5.11）；服务账号凭据与 scope 的创建/吊销/授权统一在租户自服务 `/v1/tenant/machine-users/{machineUserID}/credentials*` 与 `/scopes`（见 §6）。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -437,6 +479,18 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 
 ---
 
+### 5.11 API 资源（平台管理）
+
+API 资源 = OAuth `resource` / `aud` 的目录（`iam_api_resource`）。`audience` 全局唯一（**含软删行**，软删也不释放）、大小写敏感；`audience` 与 `app_id` 创建后**不可改**。`app_id=''` 表示 app-less 资源（只做 scope 授权，不经应用准入）；**平台 API 不得创建 app-less 资源**（`app_id=''` 只能由内置种子写入：`rpapi`、`iam_exchange`）。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/v1/platform/api-resources` | API 资源列表（平台管理员；可选过滤 `name`（模糊）/ `status`（enable/disable）） |
+| POST | `/v1/platform/api-resources` | 创建 API 资源：`{name, audience, appID, status?}`；**`appID` 必填且非空**（不能创建 app-less 资源）；`audience` 全局唯一 |
+| PUT | `/v1/platform/api-resources/{apiResourceID}` | 更新 API 资源（`name`/`status` 可改；`audience`、`appID` 不可改） |
+
+---
+
 ## 6. 租户自服务端点（/v1/tenant/*）
 
 > 前缀 `tenant`：`/v1/tenant/...`。全部需 Bearer 令牌（租户成员视角，tenant_id 取自令牌）。
@@ -456,18 +510,20 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 | POST | `/v1/tenant/users/{userID}/identities` | 绑定第三方身份 {issuer, identityID, detail?}（租户取自登录上下文，不传 tenantID；同 issuer+identityID 全局唯一） |
 | DELETE | `/v1/tenant/users/{userID}/identities/{identityID}` | 解绑第三方身份 |
 | GET | `/v1/tenant/users/{userID}/login-logs` | 用户登录日志（只读，租户 + 用户双重过滤） |
-| GET | `/v1/tenant/machine-users` | 服务账号分页（?name=&status=active/suspended 枚举筛选，含 primaryDepartmentID/primaryDepartmentName；服务账号=租户内机器主体 user_type=machine，不可登录/无自然人/不可任部门负责人，作为角色主体与 API Key 归属） |
+| GET | `/v1/tenant/machine-users` | 服务账号分页（?name=&status=active/suspended 枚举筛选，含 primaryDepartmentID/primaryDepartmentName；服务账号=租户内机器主体 user_type=machine，不可登录/无自然人/不可任部门负责人，作为角色主体与凭据归属；OAuth client `client_id=sa_<iam_user.id>`） |
 | POST | `/v1/tenant/machine-users` | 创建服务账号 {name,description,primaryDepartmentID(主部门,单值,必传),secondaryDepartmentIDs?(参与部门)}（需系统管理能力 super） |
-| GET | `/v1/tenant/machine-users/{machineUserID}` | 服务账号详情（部门归属 departments + 已授权角色） |
+| GET | `/v1/tenant/machine-users/{machineUserID}` | 服务账号详情（部门归属 departments + 已授权角色 + `clientID`） |
 | PUT | `/v1/tenant/machine-users/{machineUserID}` | 更新服务账号（名称/描述 + primaryDepartmentID? 换主部门不可清空 + secondaryDepartmentIDs? 参与部门全量替换,nil=不变） |
-| PATCH | `/v1/tenant/machine-users/{machineUserID}` | 挂起/启用（{status}：active/suspended，挂起后其密钥鉴权失效） |
-| DELETE | `/v1/tenant/machine-users/{machineUserID}` | 删除服务账号（须先删除其全部 API Key；级联清理角色与部门关系） |
+| PATCH | `/v1/tenant/machine-users/{machineUserID}` | 挂起/启用（{status}：active/suspended；挂起后**新 token 请求被拒** `invalid_client`，已签发 token 到 `exp` 前仍有效（≤900s 窗口）） |
+| DELETE | `/v1/tenant/machine-users/{machineUserID}` | 删除服务账号：**存在未撤销且未过期凭据时拒绝**（沿用删除守卫错误码，文案「仍有有效凭据」）；仅当全部凭据都已撤销/过期才允许，并在**同一事务**内软删凭据、角色关系、部门关系与用户 |
 | GET | `/v1/tenant/machine-users/{machineUserID}/roles` | 服务账号已分配角色 |
 | PUT | `/v1/tenant/machine-users/{machineUserID}/roles` | 全量替换服务账号角色（**禁止授予 admin_type=admin 的管理员类型角色**） |
-| GET | `/v1/tenant/api-keys` | 服务账号密钥分页（?name=&machineUserID= 指定服务账号，空=租户全部；需 super；含归属 ownerType/ownerName） |
-| POST | `/v1/tenant/api-keys` | 创建 API Key {name,machineUserID(必填:归属服务账号),expiredAt?}（需 super；明文仅此一次返回） |
-| POST | `/v1/tenant/api-keys/{apiKeyID}/revoke` | 吊销（需 super） |
-| DELETE | `/v1/tenant/api-keys/{apiKeyID}` | 删除（需 super） |
+| POST | `/v1/tenant/machine-users/{machineUserID}/credentials` | 创建服务账号凭据（需系统管理能力）：`{name, type, expiresAt?, publicKeyJWK?, keyAlgorithm?}`。`type=client_secret` 时服务端生成 32 字节随机 secret，响应**仅本次**回 `credentialID`、`clientID`、`name`、`type`、`secret`（仅 client_secret）、`secretPrefix`、`keyAlgorithm`、`expiresAt`；`type=public_key` 时入参带公开 JWK 且 `keyAlgorithm` 必填（`RS256`/`ES256`，若 JWK 自带 `alg` 必须一致），拒绝全部私钥成员（`d,p,q,dp,dq,qi,oth,k`）；`expiresAt` 缺省 `now+90d`、超过 `now+365d` 拒绝；成功响应 `Cache-Control: no-store` |
+| GET | `/v1/tenant/machine-users/{machineUserID}/credentials` | 凭据列表（需系统管理能力）：`credentialID`、`serviceAccountID`、`name`、`type`、`secretPrefix`、`publicKeyFingerprint`、`keyAlgorithm`、`lastUsedAt`、`expiresAt`、`revokedAt`、`createdAt`、`updatedAt`；不返回 secret/hash |
+| POST | `/v1/tenant/machine-users/{machineUserID}/credentials/{credentialID}/revoke` | 撤销凭据（需系统管理能力）：幂等置 `revoked_at=now`；已撤销再次调用仍成功；不删行（保留审计） |
+| GET | `/v1/tenant/machine-users/{machineUserID}/scopes` | 服务账号 scope 授权（需系统管理能力）：返回 `[{resourceID, name, audience, appID, appName, scopes[]}]` |
+| PUT | `/v1/tenant/machine-users/{machineUserID}/scopes` | 全量替换该服务账号的 scope 授权（需系统管理能力）：`{grants:[{resourceID, scopes:[...]}]}`；校验资源启用与 scope 语法；空 `scopes` 等价于不授该资源；事务内先 `SELECT ... FOR UPDATE` 锁该服务账号的 `iam_user` 行，再物理 `DELETE` 旧授权并 `INSERT` 新集合（无 tombstone） |
+| GET | `/v1/tenant/api-resources` | 读可授权资源目录（启用资源；app-bound 只展示本租户订阅且可用的应用；app-less 只包含内置租户域资源） |
 | POST | `/v1/tenant/invites` | 生成租户加入邀请（返回邀请码，供通道 B 使用） |
 | GET | `/v1/tenant/invites` | 邀请分页 |
 | DELETE | `/v1/tenant/invites/{inviteID}` | 撤销邀请 |
@@ -515,7 +571,7 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 
 清单是「本租户订阅行 ∪ 该成员准入行」的**并集**——含未准入的订阅应用，供 UI 呈现全集与选中态；仅有准入行而订阅已被停用/删除的应用同样如实返回。查询失败报 `100785`。
 
-**`PUT /v1/tenant/users/{userID}/applications`**：请求体 `dtotenant.UserApplicationsUpdateReq`，唯一字段 `appIDs`（`[]string`，**必填指针语义**：字段缺失或传 `null` 报参数错误，传 `[]` 是合法的「清空全部准入」）。语义为**全量替换**：集合内 upsert 为 `enable`（`source=manual`）；**集合外且原本 `enable` 的应用置 `status=disable`（保留行）**，并在**同一事务内级联软删该应用下的 `user_role`**（不变式 I2：单向级联，只删被撤销应用的角色绑定，其他应用与角色行本身不动）；目标集合中任一应用「不存在 / 已停用 / 本租户未订阅」时整体拒绝报 `100786`（订阅是准入的上界），且预检先于写库、失败零写入。响应 `data` 为字符串（成功文案）；更新失败（含事务与系统错误兜底）报 `100784`；命中防自锁报 `100787`。相关不变式：写角色在同事务**自动补准入**（I1，`source=role`）而撤销角色**不**回撤准入；取消订阅**不**级联删除准入行（I3，重新订阅即恢复）；门禁只作用于人类令牌（I4，`client_credentials`/API Key 通道豁免）。
+**`PUT /v1/tenant/users/{userID}/applications`**：请求体 `dtotenant.UserApplicationsUpdateReq`，唯一字段 `appIDs`（`[]string`，**必填指针语义**：字段缺失或传 `null` 报参数错误，传 `[]` 是合法的「清空全部准入」）。语义为**全量替换**：集合内 upsert 为 `enable`（`source=manual`）；**集合外且原本 `enable` 的应用置 `status=disable`（保留行）**，并在**同一事务内级联软删该应用下的 `user_role`**（不变式 I2：单向级联，只删被撤销应用的角色绑定，其他应用与角色行本身不动）；目标集合中任一应用「不存在 / 已停用 / 本租户未订阅」时整体拒绝报 `100786`（订阅是准入的上界），且预检先于写库、失败零写入。响应 `data` 为字符串（成功文案）；更新失败（含事务与系统错误兜底）报 `100784`；命中防自锁报 `100787`。相关不变式：写角色在同事务**自动补准入**（I1，`source=role`）而撤销角色**不**回撤准入；取消订阅**不**级联删除准入行（I3，重新订阅即恢复）；门禁只作用于人类令牌（I4，服务账号机器令牌通道豁免）。
 
 **`GET /v1/tenant/applications/{appID}/users`**（`appID` 取自 path）→ `dtotenant.ApplicationUsersListResp`（`list[]` + `total`，**无分页，`total` 即本次返回条数**）：应用视角的**被准入成员**列表，**仅返回该应用下 `user_application.status=enable` 的成员**（含服务账号；不要求订阅当前仍启用）。`list[]` 每行：
 
@@ -542,12 +598,12 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 规则化混合风格（REST 资源式为主 + 显式动作式补充），三条硬规则：
 
 1. **R1 资源 CRUD → REST**：`/{版本}/{服务标识}/{资源}[/{id}[/{子资源}]]`；
-2. **R2 业务动作 → 动作子路径**：`POST /资源/{id}/动作`（如 `/api-keys/{apiKeyID}/revoke`、`/domains/{domainID}/activate`、`/console-bindings/{bindingID}/enable`）；认证/会话类动作挂 `/v1/auth` 动作段（`joinTenant`/`logout`/`logoutAll`/`userinfo`；自助注册不在业务路由，收口在 `/oidc/registerPerson` + `/oidc/createTenant`）；
+2. **R2 业务动作 → 动作子路径**：`POST /资源/{id}/动作`（如 `/machine-users/{machineUserID}/credentials/{credentialID}/revoke`、`/domains/{domainID}/activate`、`/console-bindings/{bindingID}/enable`）；认证/会话类动作挂 `/v1/auth` 动作段（`joinTenant`/`logout`/`logoutAll`/`userinfo`；自助注册不在业务路由，收口在 `/oidc/registerPerson` + `/oidc/createTenant`）；
 3. **R3 标准协议 → 专用前缀**：`/oidc/*`（含 back-channel logout）、**初始化引导 `/install/*`**（自举入口，见 §9）不走业务路由规范。
 
 | 规范 | 说明 |
 |---|---|
-| 资源命名 | 复数 + kebab-case（`application-clients`、`api-keys`、`console-bindings`），禁驼峰 |
+| 资源命名 | 复数 + kebab-case（`application-clients`、`machine-users`、`api-resources`、`console-bindings`），禁驼峰 |
 | 方法语义 | GET 查询 / POST 创建与动作 / PUT 全量更新与批量授权 / PATCH 局部更新 / DELETE 删除 |
 | 关联建模 | 从属资源用子资源（`/users/{userID}/identities`）；多对多用双端视角 + `PUT` 全量替换（`/users/{userID}/roles` ↔ `/roles/{roleID}/menus`） |
 | 层级限制 | 集合层级 ≤ 3（路径段 ≤ 6） |

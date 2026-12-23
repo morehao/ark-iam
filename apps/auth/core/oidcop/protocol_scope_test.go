@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/morehao/ark-iam/apps/auth/testutil"
-	"github.com/morehao/ark-iam/pkg/credential"
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/model"
 	"github.com/morehao/golib/dbaccess/gormdao"
@@ -21,19 +20,14 @@ import (
 // 而不是在线上退化成"静默跨租户读"或"静默 0 行 UPDATE"。
 //
 // 覆盖两类真实形态：
-//  1. 按全局唯一键反查（client_id / API Key 摘要）→ 跨全部租户；
+//  1. 按全局唯一键反查（client_id / 服务账号 iam_user.id）→ 跨全部租户；
 //  2. 按自然人列出成员关系（私有 claim 的 tenant_id）→ 跨全部租户。
-//
-// 注：原第 3 类「按行所属租户写回 last_used_at」的用例随 `api_key.last_used_at` 下线一并删除
-// （P4：该列与降频写回块已整体移除，协议层不再有行级写回路径）。
 func TestProtocolStoreDeclaresTenantScope(t *testing.T) {
 	db := testutil.SetupSQLite(t,
 		&model.ApplicationClientEntity{},
-		&model.ApiKeyEntity{},
 		&model.UserEntity{},
 	)
 
-	rawAPIKey := "probe-raw-api-key"
 	probeNow := time.Now()
 	require.NoError(t, db.Create(&model.ApplicationClientEntity{
 		BaseEntity: gormdao.BaseEntity{StringID: gormdao.StringID{ID: "ac-b"}},
@@ -43,13 +37,12 @@ func TestProtocolStoreDeclaresTenantScope(t *testing.T) {
 		Name:       "probe-b",
 		Status:     model.ApplicationClientStatusEnable,
 	}).Error)
-	require.NoError(t, db.Create(&model.ApiKeyEntity{
-		BaseEntity:  gormdao.BaseEntity{StringID: gormdao.StringID{ID: "ak-a"}},
-		TenantID:    "t-a",
-		OwnerUserID: "u-a",
-		Name:        "probe-key",
-		KeyHash:     credential.HashSecret(rawAPIKey),
-		KeyPrefix:   "probe-r",
+	require.NoError(t, db.Create(&model.UserEntity{
+		BaseEntity: gormdao.BaseEntity{StringID: gormdao.StringID{ID: "sa-probe"}},
+		TenantID:   "t-a",
+		UserType:   model.UserTypeMachine,
+		Status:     model.UserStatusActive,
+		JoinedAt:   &probeNow,
 	}).Error)
 	require.NoError(t, db.Create(&model.UserEntity{
 		BaseEntity: gormdao.BaseEntity{StringID: gormdao.StringID{ID: "u-a"}},
@@ -67,6 +60,7 @@ func TestProtocolStoreDeclaresTenantScope(t *testing.T) {
 		dbclient.ErrTenantScopeMissing)
 
 	store := NewPersistentStore()
+	storage := NewOIDCStorage(nil, store, nil, "test-key")
 	protocolCtx := context.Background() // 协议端点真实入参：不含任何租户作用域
 
 	// 1. 全局唯一键：client_id 反查（authorize/token/end_session 必经）
@@ -74,11 +68,12 @@ func TestProtocolStoreDeclaresTenantScope(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "probe_client_b", client.GetID())
 
-	// 1'. 全局唯一键：API Key 摘要反查（api key 客户端通道必经）
-	apiKey, err := store.LookupApiKeyByRawKey(protocolCtx, rawAPIKey)
+	// 1'. 全局唯一键：服务账号 iam_user.id 反查（client_id 尚未确定租户时唯一一步跨租户读）
+	sa, err := storage.FindServiceAccountByID(protocolCtx, "sa-probe")
 	require.NoError(t, err)
-	require.NotNil(t, apiKey)
-	require.Equal(t, "t-a", apiKey.TenantID)
+	require.NotNil(t, sa)
+	require.Equal(t, "t-a", sa.TenantID)
+	require.Equal(t, model.UserTypeMachine, sa.UserType)
 
 	// 2. 自然人范围：私有 claim 的 tenant_id（多租户列表在协议层可见）
 	claims, err := store.GetPrivateClaimsFromScopes(protocolCtx, BuildSubject("p-probe"), "probe_client_b", []string{model.ScopeOpenID})

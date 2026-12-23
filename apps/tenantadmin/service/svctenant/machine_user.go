@@ -2,7 +2,11 @@ package svctenant
 
 import (
 	"context"
+	"errors"
+	"time"
+
 	"github.com/morehao/ark-iam/apps/tenantadmin/dto/dtotenant"
+	"github.com/morehao/ark-iam/pkg/audit"
 	"github.com/morehao/ark-iam/pkg/code"
 	"github.com/morehao/ark-iam/pkg/core/application"
 	"github.com/morehao/ark-iam/pkg/dao"
@@ -13,11 +17,12 @@ import (
 	"github.com/morehao/golib/glog"
 	"github.com/morehao/golib/gutil"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // MachineUserSvc 服务账号（租户内机器主体，user_type=machine）领域服务。
 // 服务账号不可登录、无自然人；从属于部门（primary 主部门必填 + secondary 参与可多条），
-// 可被授权角色并作为 API Key 归属主体；管理员角色（admin_type=admin）禁止授予服务账号。
+// 可被授权角色并作为服务账号凭据的归属主体；管理员角色（admin_type=admin）禁止授予服务账号。
 type MachineUserSvc interface {
 	PageList(ctx context.Context, req *dtotenant.MachineUserPageListReq) (*dtotenant.MachineUserPageListResp, error)
 	Create(ctx context.Context, req *dtotenant.MachineUserCreateReq) (*dtotenant.MachineUserCreateResp, error)
@@ -152,6 +157,7 @@ func (svc *machineUserSvc) PageList(ctx context.Context, req *dtotenant.MachineU
 	for _, v := range list {
 		respList = append(respList, dtotenant.MachineUserPageListItem{
 			MachineUserID: v.ID,
+			ClientID:      model.BuildServiceAccountClientID(v.ID),
 			TenantID:      v.TenantID,
 			Name:          v.Name,
 			Description:   v.Description,
@@ -302,7 +308,8 @@ func (svc *machineUserSvc) UpdateStatus(ctx context.Context, req *dtotenant.Mach
 		return code.GetError(code.MachineUserStatusUpdateError)
 	}
 	tenantID := dbclient.TenantIDFromContext(ctx)
-	if _, err := svc.loadMachineUser(ctx, tenantID, req.MachineUserID); err != nil {
+	target, err := svc.loadMachineUser(ctx, tenantID, req.MachineUserID)
+	if err != nil {
 		return err
 	}
 	if err := dao.NewUserDao(dao.WithDBGetter(svc.db)).UpdateMap(ctx, req.MachineUserID, map[string]any{
@@ -312,6 +319,15 @@ func (svc *machineUserSvc) UpdateStatus(ctx context.Context, req *dtotenant.Mach
 		glog.Errorf(ctx, "[svcmachine.UpdateStatus] dao UpdateMap fail, err:%v, id:%s", err, req.MachineUserID)
 		return code.GetError(code.MachineUserStatusUpdateError)
 	}
+	audit.WriteAudit(ctx, audit.AuditEntry{
+		Action:     model.AuditActionServiceAccountStatusUpdate,
+		TenantID:   tenantID,
+		Result:     model.AuditResultSuccess,
+		TargetType: model.AuditTargetTypeServiceAccount,
+		TargetID:   req.MachineUserID,
+		Detail:     gutil.ToJsonString(map[string]any{"previousStatus": target.Status, "status": req.Status}),
+		Operator:   req.Operator,
+	})
 	return nil
 }
 
@@ -323,21 +339,41 @@ func (svc *machineUserSvc) Delete(ctx context.Context, req *dtotenant.MachineUse
 	if _, err := svc.loadMachineUser(ctx, tenantID, req.MachineUserID); err != nil {
 		return err
 	}
-	// 孤儿凭证防护：服务账号下仍有 API Key 时禁止删除
-	keyList, _, err := dao.NewApiKeyDao(dao.WithDBGetter(svc.db)).GetPageListByCond(ctx, &dao.ApiKeyCond{
-		TenantID:    tenantID,
-		OwnerUserID: req.MachineUserID,
-	})
-	if err != nil {
-		glog.Errorf(ctx, "[svcmachine.Delete] dao query api keys fail, err:%v, id:%s", err, req.MachineUserID)
-		return code.GetError(code.MachineUserDeleteError)
-	}
-	if len(keyList) > 0 {
-		return code.GetError(code.MachineUserDeleteHasKeysError)
-	}
-
 	operator := req.Operator.UserID
 	txErr := svc.db(ctx).Transaction(func(tx *gorm.DB) error {
+		// 与凭据创建串行：先锁 iam_user 的 SA 行，再判「无未撤销未过期凭据」。
+		var locked model.UserEntity
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND tenant_id = ? AND user_type = ? AND deleted_at IS NULL", req.MachineUserID, tenantID, model.UserTypeMachine).
+			First(&locked).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return code.GetError(code.UserNotExistError)
+			}
+			return err
+		}
+		credentials, err := dao.NewServiceAccountCredentialDao(dao.WithDBGetter(svc.db)).WithTx(tx).
+			GetListByCond(ctx, &dao.ServiceAccountCredentialCond{TenantID: tenantID, ServiceAccountID: req.MachineUserID})
+		if err != nil {
+			return err
+		}
+		now := time.Now()
+		for _, c := range credentials {
+			if c.RevokedAt == nil && c.ExpiresAt.After(now) {
+				return code.GetError(code.MachineUserDeleteHasValidCredentialsError)
+			}
+		}
+		// 所有凭据均已撤销或过期 → 同事务软删这些凭据（保留行供审计，不物理删）。
+		for _, c := range credentials {
+			if err := dao.NewServiceAccountCredentialDao(dao.WithDBGetter(svc.db)).WithTx(tx).Delete(ctx, c.ID, operator); err != nil {
+				return err
+			}
+		}
+		// scope 授权是物理删除表（无 deleted_at 列）：同事务整体物理 Delete。
+		if err := dao.NewServiceAccountScopeDao(dao.WithDBGetter(svc.db)).WithTx(tx).DB(ctx).
+			Where("tenant_id = ? AND service_account_id = ?", tenantID, req.MachineUserID).
+			Delete(&model.ServiceAccountScopeEntity{}).Error; err != nil {
+			return err
+		}
 		// 级联清理角色关联
 		oldRoles, err := dao.NewUserRoleDao(dao.WithDBGetter(svc.db)).GetListByCond(ctx, &dao.UserRoleCond{TenantID: tenantID, UserID: req.MachineUserID})
 		if err != nil {
@@ -364,9 +400,20 @@ func (svc *machineUserSvc) Delete(ctx context.Context, req *dtotenant.MachineUse
 		return nil
 	})
 	if txErr != nil {
+		if txErr == code.GetError(code.MachineUserDeleteHasValidCredentialsError) || txErr == code.GetError(code.UserNotExistError) {
+			return txErr
+		}
 		glog.Errorf(ctx, "[svcmachine.Delete] transaction fail, err:%v, id:%s", txErr, req.MachineUserID)
 		return code.GetError(code.MachineUserDeleteError)
 	}
+	audit.WriteAudit(ctx, audit.AuditEntry{
+		Action:     model.AuditActionServiceAccountDelete,
+		TenantID:   tenantID,
+		Result:     model.AuditResultSuccess,
+		TargetType: model.AuditTargetTypeServiceAccount,
+		TargetID:   req.MachineUserID,
+		Operator:   req.Operator,
+	})
 	return nil
 }
 
@@ -388,6 +435,7 @@ func (svc *machineUserSvc) Detail(ctx context.Context, req *dtotenant.MachineUse
 	return &dtotenant.MachineUserDetailResp{
 		MachineUserPageListItem: dtotenant.MachineUserPageListItem{
 			MachineUserID: entity.ID,
+			ClientID:      model.BuildServiceAccountClientID(entity.ID),
 			TenantID:      entity.TenantID,
 			Name:          entity.Name,
 			Description:   entity.Description,
@@ -496,5 +544,14 @@ func (svc *machineUserSvc) UpdateRoles(ctx context.Context, req *dtotenant.Machi
 		glog.Errorf(ctx, "[svcmachine.UpdateRoles] transaction fail, err:%v, req:%s", txErr, gutil.ToJsonString(req))
 		return code.GetError(code.MachineUserRoleReplaceError)
 	}
+	audit.WriteAudit(ctx, audit.AuditEntry{
+		Action:     model.AuditActionServiceAccountRoleReplace,
+		TenantID:   tenantID,
+		Result:     model.AuditResultSuccess,
+		TargetType: model.AuditTargetTypeServiceAccount,
+		TargetID:   req.MachineUserID,
+		Detail:     gutil.ToJsonString(map[string]any{"appID": req.AppID, "roleIDs": req.RoleIDs}),
+		Operator:   req.Operator,
+	})
 	return nil
 }

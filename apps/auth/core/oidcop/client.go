@@ -78,13 +78,13 @@ func (c *OIDCClient) GrantTypes() []oidc.GrantType {
 		switch gt {
 		case model.GrantTypeAuthorizationCode:
 			types = append(types, oidc.GrantTypeCode)
-		case model.GrantTypeClientCredentials:
-			types = append(types, oidc.GrantTypeClientCredentials)
 		case model.GrantTypeRefreshToken:
 			types = append(types, oidc.GrantTypeRefreshToken)
 		}
 		// M5：token-exchange / jwt-bearer 尚未实现（无 TokenExchangeStorage / JWT 公钥注册），
 		// 一律不映射，避免向客户端宣称实际不支持的能力。
+		// 服务账号 P0 终态：application_client 不再提供/接受 client_credentials grant，
+		// 该值即使仍在库中也不映射 → ValidateGrantType 拒绝（服务账号走独立 ServiceAccountTokenHandler）。
 	}
 	return types
 }

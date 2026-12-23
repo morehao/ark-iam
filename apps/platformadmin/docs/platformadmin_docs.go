@@ -15,6 +15,145 @@ const docTemplateplatformadmin = `{
     "host": "{{.Host}}",
     "basePath": "{{.BasePath}}",
     "paths": {
+        "/v1/platform/api-resources": {
+            "get": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API资源"
+                ],
+                "summary": "API 资源列表",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "名称(模糊)",
+                        "name": "name",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "enable",
+                            "disable"
+                        ],
+                        "type": "string",
+                        "x-enum-varnames": [
+                            "APIResourceStatusEnable",
+                            "APIResourceStatusDisable"
+                        ],
+                        "description": "状态过滤(enable/disable,空=不限)",
+                        "name": "status",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dtoapiresource.APIResourceListResp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API资源"
+                ],
+                "summary": "创建 API 资源",
+                "parameters": [
+                    {
+                        "description": "创建API资源",
+                        "name": "req",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dtoapiresource.APIResourceCreateReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dtoapiresource.APIResourceCreateResp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/platform/api-resources/{apiResourceID}": {
+            "put": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API资源"
+                ],
+                "summary": "修改 API 资源（改名/状态）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "API资源ID",
+                        "name": "apiResourceID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "修改API资源",
+                        "name": "req",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dtoapiresource.APIResourceUpdateReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gincontext.DtoRender"
+                        }
+                    }
+                }
+            }
+        },
         "/v1/platform/application-clients": {
             "get": {
                 "consumes": [
@@ -743,10 +882,20 @@ const docTemplateplatformadmin = `{
                             "application_client.create_secret",
                             "api_key.create",
                             "api_key.revoke",
-                            "installation.initialize"
+                            "installation.initialize",
+                            "service_account_credential.create",
+                            "service_account_credential.revoke",
+                            "service_account_scope.update",
+                            "service_account.status_update",
+                            "service_account.role_replace",
+                            "service_account.delete",
+                            "api_resource.create",
+                            "api_resource.update"
                         ],
                         "type": "string",
                         "x-enum-comments": {
+                            "AuditActionAPIResourceCreate": "创建 API 资源",
+                            "AuditActionAPIResourceUpdate": "修改 API 资源",
                             "AuditActionApiKeyCreate": "创建 API Key",
                             "AuditActionApiKeyRevoke": "吊销 API Key",
                             "AuditActionApplicationClientCreate": "创建 OAuth 客户端",
@@ -755,6 +904,12 @@ const docTemplateplatformadmin = `{
                             "AuditActionInstallationInitialize": "系统首次初始化",
                             "AuditActionLogin": "登录",
                             "AuditActionLogout": "登出",
+                            "AuditActionServiceAccountCredentialCreate": "创建服务账号凭据",
+                            "AuditActionServiceAccountCredentialRevoke": "撤销服务账号凭据",
+                            "AuditActionServiceAccountDelete": "删除服务账号",
+                            "AuditActionServiceAccountRoleReplace": "服务账号角色替换",
+                            "AuditActionServiceAccountScopeUpdate": "更新服务账号 scope 授权",
+                            "AuditActionServiceAccountStatusUpdate": "服务账号停用/启用",
                             "AuditActionTenantAdminPasswordReset": "重置租户管理员密码",
                             "AuditActionTenantCreate": "创建租户",
                             "AuditActionTenantOffboard": "租户 offboard 停用",
@@ -772,7 +927,15 @@ const docTemplateplatformadmin = `{
                             "创建 OAuth 客户端密钥",
                             "创建 API Key",
                             "吊销 API Key",
-                            "系统首次初始化"
+                            "系统首次初始化",
+                            "创建服务账号凭据",
+                            "撤销服务账号凭据",
+                            "更新服务账号 scope 授权",
+                            "服务账号停用/启用",
+                            "服务账号角色替换",
+                            "删除服务账号",
+                            "创建 API 资源",
+                            "修改 API 资源"
                         ],
                         "x-enum-varnames": [
                             "AuditActionLogin",
@@ -786,7 +949,15 @@ const docTemplateplatformadmin = `{
                             "AuditActionApplicationClientCreateSecret",
                             "AuditActionApiKeyCreate",
                             "AuditActionApiKeyRevoke",
-                            "AuditActionInstallationInitialize"
+                            "AuditActionInstallationInitialize",
+                            "AuditActionServiceAccountCredentialCreate",
+                            "AuditActionServiceAccountCredentialRevoke",
+                            "AuditActionServiceAccountScopeUpdate",
+                            "AuditActionServiceAccountStatusUpdate",
+                            "AuditActionServiceAccountRoleReplace",
+                            "AuditActionServiceAccountDelete",
+                            "AuditActionAPIResourceCreate",
+                            "AuditActionAPIResourceUpdate"
                         ],
                         "description": "Action 动作标识（空=不限）；取值白名单见 model.AuditAction*。",
                         "name": "action",
@@ -2903,6 +3074,146 @@ const docTemplateplatformadmin = `{
         }
     },
     "definitions": {
+        "dtoapiresource.APIResourceCreateReq": {
+            "type": "object",
+            "required": [
+                "appID",
+                "audience",
+                "name"
+            ],
+            "properties": {
+                "appID": {
+                    "description": "绑定应用ID(必填;app-less 资源只能由内置种子写入)",
+                    "type": "string"
+                },
+                "audience": {
+                    "description": "OAuth audience/resource 值(大小写敏感,全局唯一,创建后不可改)",
+                    "type": "string"
+                },
+                "name": {
+                    "description": "资源展示名",
+                    "type": "string"
+                },
+                "operator": {
+                    "description": "Operator 由 controller 从鉴权结果填入（json:\"-\"，客户端不可伪造）。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/objidentity.Operator"
+                        }
+                    ]
+                },
+                "status": {
+                    "description": "状态(空=enable)",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.APIResourceStatus"
+                        }
+                    ]
+                }
+            }
+        },
+        "dtoapiresource.APIResourceCreateResp": {
+            "type": "object",
+            "properties": {
+                "apiResourceID": {
+                    "description": "API 资源ID",
+                    "type": "string"
+                }
+            }
+        },
+        "dtoapiresource.APIResourceListItem": {
+            "type": "object",
+            "properties": {
+                "apiResourceID": {
+                    "description": "API 资源ID",
+                    "type": "string"
+                },
+                "appID": {
+                    "description": "绑定应用ID(空=app-less 内置资源)",
+                    "type": "string"
+                },
+                "appName": {
+                    "description": "绑定应用名",
+                    "type": "string"
+                },
+                "audience": {
+                    "description": "OAuth audience/resource 值",
+                    "type": "string"
+                },
+                "builtin": {
+                    "description": "是否内置 app-less 资源",
+                    "type": "boolean"
+                },
+                "createdAt": {
+                    "description": "创建时间(unix秒)",
+                    "type": "integer"
+                },
+                "name": {
+                    "description": "资源展示名",
+                    "type": "string"
+                },
+                "status": {
+                    "description": "状态",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.APIResourceStatus"
+                        }
+                    ]
+                },
+                "updatedAt": {
+                    "description": "更新时间(unix秒)",
+                    "type": "integer"
+                }
+            }
+        },
+        "dtoapiresource.APIResourceListResp": {
+            "type": "object",
+            "properties": {
+                "list": {
+                    "description": "数据列表",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dtoapiresource.APIResourceListItem"
+                    }
+                },
+                "total": {
+                    "description": "数据总条数",
+                    "type": "integer"
+                }
+            }
+        },
+        "dtoapiresource.APIResourceUpdateReq": {
+            "type": "object",
+            "properties": {
+                "appID": {
+                    "type": "string"
+                },
+                "audience": {
+                    "description": "Audience / AppID 仅用于「不可改」校验：传了且与现值不同 → 拒绝；不传=不变。",
+                    "type": "string"
+                },
+                "name": {
+                    "description": "新名称(空=不变)",
+                    "type": "string"
+                },
+                "operator": {
+                    "description": "Operator 由 controller 从鉴权结果填入（json:\"-\"，客户端不可伪造）。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/objidentity.Operator"
+                        }
+                    ]
+                },
+                "status": {
+                    "description": "新状态(空=不变;enable/disable)",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.APIResourceStatus"
+                        }
+                    ]
+                }
+            }
+        },
         "dtoapplication.ApplicationCreateReq": {
             "type": "object",
             "required": [
@@ -5702,6 +6013,17 @@ const docTemplateplatformadmin = `{
                 }
             }
         },
+        "model.APIResourceStatus": {
+            "type": "string",
+            "enum": [
+                "enable",
+                "disable"
+            ],
+            "x-enum-varnames": [
+                "APIResourceStatusEnable",
+                "APIResourceStatusDisable"
+            ]
+        },
         "model.AppJoinByInvitePolicy": {
             "type": "string",
             "enum": [
@@ -5833,9 +6155,19 @@ const docTemplateplatformadmin = `{
                 "application_client.create_secret",
                 "api_key.create",
                 "api_key.revoke",
-                "installation.initialize"
+                "installation.initialize",
+                "service_account_credential.create",
+                "service_account_credential.revoke",
+                "service_account_scope.update",
+                "service_account.status_update",
+                "service_account.role_replace",
+                "service_account.delete",
+                "api_resource.create",
+                "api_resource.update"
             ],
             "x-enum-comments": {
+                "AuditActionAPIResourceCreate": "创建 API 资源",
+                "AuditActionAPIResourceUpdate": "修改 API 资源",
                 "AuditActionApiKeyCreate": "创建 API Key",
                 "AuditActionApiKeyRevoke": "吊销 API Key",
                 "AuditActionApplicationClientCreate": "创建 OAuth 客户端",
@@ -5844,6 +6176,12 @@ const docTemplateplatformadmin = `{
                 "AuditActionInstallationInitialize": "系统首次初始化",
                 "AuditActionLogin": "登录",
                 "AuditActionLogout": "登出",
+                "AuditActionServiceAccountCredentialCreate": "创建服务账号凭据",
+                "AuditActionServiceAccountCredentialRevoke": "撤销服务账号凭据",
+                "AuditActionServiceAccountDelete": "删除服务账号",
+                "AuditActionServiceAccountRoleReplace": "服务账号角色替换",
+                "AuditActionServiceAccountScopeUpdate": "更新服务账号 scope 授权",
+                "AuditActionServiceAccountStatusUpdate": "服务账号停用/启用",
                 "AuditActionTenantAdminPasswordReset": "重置租户管理员密码",
                 "AuditActionTenantCreate": "创建租户",
                 "AuditActionTenantOffboard": "租户 offboard 停用",
@@ -5861,7 +6199,15 @@ const docTemplateplatformadmin = `{
                 "创建 OAuth 客户端密钥",
                 "创建 API Key",
                 "吊销 API Key",
-                "系统首次初始化"
+                "系统首次初始化",
+                "创建服务账号凭据",
+                "撤销服务账号凭据",
+                "更新服务账号 scope 授权",
+                "服务账号停用/启用",
+                "服务账号角色替换",
+                "删除服务账号",
+                "创建 API 资源",
+                "修改 API 资源"
             ],
             "x-enum-varnames": [
                 "AuditActionLogin",
@@ -5875,7 +6221,15 @@ const docTemplateplatformadmin = `{
                 "AuditActionApplicationClientCreateSecret",
                 "AuditActionApiKeyCreate",
                 "AuditActionApiKeyRevoke",
-                "AuditActionInstallationInitialize"
+                "AuditActionInstallationInitialize",
+                "AuditActionServiceAccountCredentialCreate",
+                "AuditActionServiceAccountCredentialRevoke",
+                "AuditActionServiceAccountScopeUpdate",
+                "AuditActionServiceAccountStatusUpdate",
+                "AuditActionServiceAccountRoleReplace",
+                "AuditActionServiceAccountDelete",
+                "AuditActionAPIResourceCreate",
+                "AuditActionAPIResourceUpdate"
             ]
         },
         "model.AuditResult": {
@@ -5906,14 +6260,22 @@ const docTemplateplatformadmin = `{
                 "application",
                 "application_client",
                 "api_key",
-                "installation"
+                "installation",
+                "service_account_credential",
+                "service_account_scope",
+                "service_account",
+                "api_resource"
             ],
             "x-enum-comments": {
                 "AuditTargetTypeAPIKey": "API Key",
+                "AuditTargetTypeAPIResource": "API 资源",
                 "AuditTargetTypeApplication": "应用",
                 "AuditTargetTypeApplicationClient": "应用客户端",
                 "AuditTargetTypeInstallation": "系统初始化（无租户/账号前的事件）",
                 "AuditTargetTypePerson": "自然人",
+                "AuditTargetTypeServiceAccount": "服务账号",
+                "AuditTargetTypeServiceAccountCredential": "服务账号凭据",
+                "AuditTargetTypeServiceAccountScope": "服务账号 scope 授权",
                 "AuditTargetTypeTenant": "租户",
                 "AuditTargetTypeUser": "租户成员"
             },
@@ -5924,7 +6286,11 @@ const docTemplateplatformadmin = `{
                 "应用",
                 "应用客户端",
                 "API Key",
-                "系统初始化（无租户/账号前的事件）"
+                "系统初始化（无租户/账号前的事件）",
+                "服务账号凭据",
+                "服务账号 scope 授权",
+                "服务账号",
+                "API 资源"
             ],
             "x-enum-varnames": [
                 "AuditTargetTypePerson",
@@ -5933,7 +6299,11 @@ const docTemplateplatformadmin = `{
                 "AuditTargetTypeApplication",
                 "AuditTargetTypeApplicationClient",
                 "AuditTargetTypeAPIKey",
-                "AuditTargetTypeInstallation"
+                "AuditTargetTypeInstallation",
+                "AuditTargetTypeServiceAccountCredential",
+                "AuditTargetTypeServiceAccountScope",
+                "AuditTargetTypeServiceAccount",
+                "AuditTargetTypeAPIResource"
             ]
         },
         "model.ClientAuthTimeClaimPolicy": {

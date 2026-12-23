@@ -264,7 +264,8 @@ func WithIssuer(issuer string) PersistentStoreOption {
 
 // WithAppAccessEnforcement 开关「令牌签发兜底门禁」：开启后，人令牌（授权码流/刷新流）
 // 在租户状态校验之后追加应用准入校验（见 appAccessTokenGate）。
-// 只作用于人令牌——client_credentials / API Key 分支没有自然人主体，不进此门禁（I4）。
+// 只作用于人令牌——服务账号 client_credentials 令牌无自然人主体，其 app-bound 准入
+// 在 ServiceAccountTokenHandler 按 resource.app_id 调 application.CheckUsable。
 func WithAppAccessEnforcement(enforce bool) PersistentStoreOption {
 	return func(o *persistentStoreOption) { o.enforceAppAccess = enforce }
 }
@@ -276,17 +277,19 @@ func WithDB(db func(ctx context.Context) *gorm.DB) PersistentStoreOption {
 
 type PersistentStore struct {
 	// enforceAppAccess 见 persistentStoreOption.enforceAppAccess。
-	enforceAppAccess           bool
-	applicationClientDao       func(opts ...dao.DaoOption) *dao.ApplicationClientDao
-	applicationClientSecretDao func(opts ...dao.DaoOption) *dao.ApplicationClientSecretDao
-	personDao                  func(opts ...dao.DaoOption) *dao.PersonDao
-	tenantDao                  func(opts ...dao.DaoOption) *dao.TenantDao
-	userDao                    func(opts ...dao.DaoOption) *dao.UserDao
-	refreshTokenDao            func(opts ...dao.DaoOption) *dao.RefreshTokenDao
-	apiKeyDao                  func(opts ...dao.DaoOption) *dao.ApiKeyDao
-	userRoleDao                func(opts ...dao.DaoOption) *dao.UserRoleDao
-	roleDao                    func(opts ...dao.DaoOption) *dao.RoleDao
-	issuer                     string
+	enforceAppAccess            bool
+	applicationClientDao        func(opts ...dao.DaoOption) *dao.ApplicationClientDao
+	applicationClientSecretDao  func(opts ...dao.DaoOption) *dao.ApplicationClientSecretDao
+	personDao                   func(opts ...dao.DaoOption) *dao.PersonDao
+	tenantDao                   func(opts ...dao.DaoOption) *dao.TenantDao
+	userDao                     func(opts ...dao.DaoOption) *dao.UserDao
+	refreshTokenDao             func(opts ...dao.DaoOption) *dao.RefreshTokenDao
+	userRoleDao                 func(opts ...dao.DaoOption) *dao.UserRoleDao
+	roleDao                     func(opts ...dao.DaoOption) *dao.RoleDao
+	serviceAccountCredentialDao func(opts ...dao.DaoOption) *dao.ServiceAccountCredentialDao
+	serviceAccountScopeDao      func(opts ...dao.DaoOption) *dao.ServiceAccountScopeDao
+	apiResourceDao              func(opts ...dao.DaoOption) *dao.APIResourceDao
+	issuer                      string
 	// db 返回用于事务的 DB 句柄（轮换原子性等）。默认全局 iam 库，
 	// 测试可注入独立 SQLite 连接。
 	db func(ctx context.Context) *gorm.DB
@@ -314,13 +317,19 @@ func NewPersistentStore(opts ...PersistentStoreOption) *PersistentStore {
 		applicationClientSecretDao: func(o ...dao.DaoOption) *dao.ApplicationClientSecretDao {
 			return dao.NewApplicationClientSecretDao(append(daoOpts, o...)...)
 		},
-		personDao:        func(o ...dao.DaoOption) *dao.PersonDao { return dao.NewPersonDao(append(daoOpts, o...)...) },
-		tenantDao:        func(o ...dao.DaoOption) *dao.TenantDao { return dao.NewTenantDao(append(daoOpts, o...)...) },
-		userDao:          func(o ...dao.DaoOption) *dao.UserDao { return dao.NewUserDao(append(daoOpts, o...)...) },
-		refreshTokenDao:  func(o ...dao.DaoOption) *dao.RefreshTokenDao { return dao.NewRefreshTokenDao(append(daoOpts, o...)...) },
-		apiKeyDao:        func(o ...dao.DaoOption) *dao.ApiKeyDao { return dao.NewApiKeyDao(append(daoOpts, o...)...) },
-		userRoleDao:      func(o ...dao.DaoOption) *dao.UserRoleDao { return dao.NewUserRoleDao(append(daoOpts, o...)...) },
-		roleDao:          func(o ...dao.DaoOption) *dao.RoleDao { return dao.NewRoleDao(append(daoOpts, o...)...) },
+		personDao:       func(o ...dao.DaoOption) *dao.PersonDao { return dao.NewPersonDao(append(daoOpts, o...)...) },
+		tenantDao:       func(o ...dao.DaoOption) *dao.TenantDao { return dao.NewTenantDao(append(daoOpts, o...)...) },
+		userDao:         func(o ...dao.DaoOption) *dao.UserDao { return dao.NewUserDao(append(daoOpts, o...)...) },
+		refreshTokenDao: func(o ...dao.DaoOption) *dao.RefreshTokenDao { return dao.NewRefreshTokenDao(append(daoOpts, o...)...) },
+		userRoleDao:     func(o ...dao.DaoOption) *dao.UserRoleDao { return dao.NewUserRoleDao(append(daoOpts, o...)...) },
+		roleDao:         func(o ...dao.DaoOption) *dao.RoleDao { return dao.NewRoleDao(append(daoOpts, o...)...) },
+		serviceAccountCredentialDao: func(o ...dao.DaoOption) *dao.ServiceAccountCredentialDao {
+			return dao.NewServiceAccountCredentialDao(append(daoOpts, o...)...)
+		},
+		serviceAccountScopeDao: func(o ...dao.DaoOption) *dao.ServiceAccountScopeDao {
+			return dao.NewServiceAccountScopeDao(append(daoOpts, o...)...)
+		},
+		apiResourceDao:   func(o ...dao.DaoOption) *dao.APIResourceDao { return dao.NewAPIResourceDao(append(daoOpts, o...)...) },
 		issuer:           cfg.issuer,
 		enforceAppAccess: cfg.enforceAppAccess,
 		db:               dbOrDefault(cfg.db),
@@ -334,7 +343,7 @@ func NewPersistentStore(opts ...PersistentStoreOption) *PersistentStore {
 // 协议端点（/oidc/*）没有「当前租户」：调用 ctx 要么来自 zitadel 透传的请求上下文，
 // 要么来自后台 worker。因此本文件每一次数据访问都必须自证可见范围：
 //
-//   - 按全局唯一键（client_id、API Key 摘要、refresh token 摘要、行 ID）或自然人级范围
+//   - 按全局唯一键（client_id、服务账号 iam_user.id、refresh token 摘要、行 ID）或自然人级范围
 //     读取 → dbclient.CrossTenantContext(ctx)（跨全部租户）；
 //   - 已解析出目标租户的行级读写 → dbclient.ExplicitTenantContext(ctx, tenantID)。
 //
@@ -349,31 +358,6 @@ func (s *PersistentStore) txDB(ctx context.Context) *gorm.DB {
 		}
 	}
 	return dbclient.IamDB(ctx)
-}
-
-func (s *PersistentStore) LookupApiKeyByRawKey(ctx context.Context, rawKey string) (*model.ApiKeyEntity, error) {
-	// API Key 摘要全局唯一，且本查询发生在「租户确定之前」：显式声明跨全部租户。
-	ctx = dbclient.CrossTenantContext(ctx)
-	hash := credential.HashSecret(rawKey)
-	entity, err := s.apiKeyDao().GetByCond(ctx, &dao.ApiKeyCond{KeyHash: hash})
-	if err != nil || entity == nil || entity.ID == "" {
-		return nil, nil
-	}
-	if entity.RevokedAt != nil && !entity.RevokedAt.IsZero() {
-		return nil, nil
-	}
-	if entity.ExpiredAt != nil && entity.ExpiredAt.Before(time.Now()) {
-		return nil, nil
-	}
-	return entity, nil
-}
-
-func (s *PersistentStore) GetApiKeyClientByRawKey(ctx context.Context, rawKey string) (op.Client, error) {
-	entity, err := s.LookupApiKeyByRawKey(ctx, rawKey)
-	if err != nil || entity == nil {
-		return nil, oidc.ErrInvalidClient()
-	}
-	return NewApiKeyOpClient(entity), nil
 }
 
 // requestIssuer 取一次请求的 issuer（op 请求 ctx 由 IssuerFromRequest 写入）。
@@ -686,8 +670,12 @@ func (s *PersistentStore) ValidateJWTProfileScopes(ctx context.Context, userID s
 }
 
 func (s *PersistentStore) CreateAccessToken(ctx context.Context, request op.TokenRequest) (accessTokenID string, expiration time.Time, err error) {
-	// 本方法只按 client_id 取配置，不做租户内行级读写：显式声明跨全部租户。
-	ctx = dbclient.CrossTenantContext(ctx)
+	// 人令牌分支只按 client_id 取配置、不做租户内行级读写：显式声明跨全部租户。
+	// 服务账号请求带着 handler 已确定的 ExplicitTenantContext 进来，不能覆盖成 AllScope
+	// （设计：确定 tenant 后所有带 tenant_id 的读写只用该租户作用域 ctx）。
+	if _, isServiceAccount := request.(*ServiceAccountTokenRequest); !isServiceAccount {
+		ctx = dbclient.CrossTenantContext(ctx)
+	}
 	accessTokenID, err = randomTokenID("at")
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("generate access token id: %w", err)
@@ -703,7 +691,10 @@ func (s *PersistentStore) CreateAccessToken(ctx context.Context, request op.Toke
 	ttl := 15 * time.Minute
 	var backChannelLogoutURI string
 	var clientID string
-	if ccReq, ok := request.(*clientCredentialsTokenRequest); ok {
+	if saReq, ok := request.(*ServiceAccountTokenRequest); ok {
+		clientID = saReq.ClientID
+		ttl = ServiceAccountAccessTokenTTL
+	} else if ccReq, ok := request.(*clientCredentialsTokenRequest); ok {
 		clientID = ccReq.ClientID()
 		if entity, e := s.applicationClientDao().GetByCond(ctx, &dao.ApplicationClientCond{Code: clientID, Issuer: requestIssuer(ctx)}); e == nil && entity != nil && entity.AccessTokenTTL > 0 {
 			ttl = time.Duration(entity.AccessTokenTTL) * time.Second
@@ -967,7 +958,8 @@ func (s *PersistentStore) CreateAccessAndRefreshTokens(ctx context.Context, requ
 	return accessTokenID, refreshTokenValue, expiration, nil
 }
 
-// tenantCarrier 由授权票据（*AuthRequest）与刷新令牌（*refreshTokenRequest）实现：
+// tenantCarrier 由授权票据（*AuthRequest）、刷新令牌（*refreshTokenRequest）与服务账号请求
+// （*ServiceAccountTokenRequest）实现：
 // 人 token 的租户是授权链路里显式解析出来的上下文，必须落到 access token 元数据上，
 // userinfo（groups）与 introspection（tenant_id）才能在不跨租户兜底的前提下还原该 token 的租户。
 type tenantCarrier interface {
@@ -976,9 +968,6 @@ type tenantCarrier interface {
 
 // tenantIDFromRequest / tokenUsageFromRequest 供 access token 元数据使用。
 func tenantIDFromRequest(request op.TokenRequest) string {
-	if ccReq, ok := request.(*clientCredentialsTokenRequest); ok {
-		return ccReq.ownerTenantID
-	}
 	if carrier, ok := request.(tenantCarrier); ok {
 		return carrier.GetTenantID()
 	}
@@ -986,7 +975,7 @@ func tenantIDFromRequest(request op.TokenRequest) string {
 }
 
 func tokenUsageFromRequest(request op.TokenRequest) objauth.TokenUsage {
-	if ccReq, ok := request.(*clientCredentialsTokenRequest); ok && ccReq.isApiKey {
+	if _, ok := request.(*ServiceAccountTokenRequest); ok {
 		return objauth.TokenUsageMachine
 	}
 	return ""

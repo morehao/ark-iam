@@ -17,3 +17,9 @@ export const OAUTH_CLIENT_DETAIL_ROUTE = '/oauth-client/:id'
 export function oauthClientDetailPath(applicationClientID: string): string {
   return `${OAUTH_CLIENT_LIST_PATH}/${applicationClientID}`
 }
+
+/** 租户控制台一级菜单「服务账号」列表（与后端菜单 path=/service-account 一致） */
+export const SERVICE_ACCOUNT_LIST_PATH = '/service-account'
+
+/** 服务账号页内二级入口「凭据总览」（不占一级菜单，静态路由注册） */
+export const SERVICE_ACCOUNT_CREDENTIALS_PATH = '/service-account/credentials'

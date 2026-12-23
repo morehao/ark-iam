@@ -13,4 +13,7 @@ func applicationRouter(rg *gin.RouterGroup, db gormdao.DBGetter) {
 	rg.GET("/applications/:appID", ctr.Detail)
 	rg.PUT("/applications/:appID", ctr.Update)
 	rg.DELETE("/applications/:appID", ctr.Delete)
+	// API 资源目录（服务账号 P0）：并入 application 域路由注册，appassembly 的
+	// DomainApplication → "application" key 已覆盖，不新增 Domain 常量。
+	apiResourceRouter(rg, db)
 }

@@ -1,6 +1,9 @@
 package contract
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // Identity 是校验通过的令牌身份（框架无关，纯数据）。
 //
@@ -12,7 +15,7 @@ import "context"
 //   - IsMachine：token_usage=machine
 //   - SessionID：sid，用于按会话作废与 back-channel 登出匹配
 //   - Scopes：标准 scope 声明（空格分隔），用于目录 API 等 M2M 权限判定
-//   - ActorID：act.sub，机器凭证的代操作人
+//   - Groups：服务账号在 resource.app_id 下的角色 code 去重集合（仅 app-bound 资源）
 type Identity struct {
 	PersonID  string
 	TenantID  string
@@ -21,7 +24,7 @@ type Identity struct {
 	IsMachine bool
 	SessionID string
 	Scopes    []string
-	ActorID   string
+	Groups    []string
 }
 
 // HasScope 报告该身份是否携带指定 scope。
@@ -35,6 +38,39 @@ func (i *Identity) HasScope(scope string) bool {
 		}
 	}
 	return false
+}
+
+// HasGroup 报告该身份是否携带指定 group（服务账号在 resource.app_id 下的角色 code）。
+func (i *Identity) HasGroup(group string) bool {
+	if i == nil {
+		return false
+	}
+	for _, g := range i.Groups {
+		if g == group {
+			return true
+		}
+	}
+	return false
+}
+
+// RequireScopeAndGroup 同时校验该身份具备指定 scope 与 group（授权判定，不是认证）。
+//
+// 返回 nil 表示两者都具备。缺 scope 时 errors.Is(err, ErrMissingScope) 成立；
+// 缺 group 时 errors.Is(err, ErrMissingGroup) 成立；两者都缺时两个判断都成立
+// （errors.Join）。调用方（RP）应把任何非 nil 错误映射为 403。
+func (i *Identity) RequireScopeAndGroup(scope, group string) error {
+	missingScope := !i.HasScope(scope)
+	missingGroup := !i.HasGroup(group)
+	if !missingScope && !missingGroup {
+		return nil
+	}
+	if missingScope && missingGroup {
+		return errors.Join(ErrMissingScope, ErrMissingGroup)
+	}
+	if missingScope {
+		return ErrMissingScope
+	}
+	return ErrMissingGroup
 }
 
 // identityContextKey 是身份在 context 中的私有键类型。
