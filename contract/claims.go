@@ -17,7 +17,7 @@ import (
 type TokenUsage string
 
 const (
-	// TokenUsageMachine 标识机器凭证签发的 token（API Key / client_credentials）。
+	// TokenUsageMachine 标识服务账号签发的机器 token（client_credentials）。
 	TokenUsageMachine TokenUsage = "machine"
 )
 
@@ -35,8 +35,9 @@ const (
 	ClaimSessionID = "sid"
 	// ClaimScope 是标准 OAuth scope 声明名（空格分隔）。
 	ClaimScope = "scope"
-	// ClaimActor 是代操作（actor）声明名，形如 act: {sub: <user.id>}。
-	ClaimActor = "act"
+	// ClaimGroups 是服务账号角色组 claim 名：服务账号在 resource.app_id 下
+	// 角色 code 的去重集合（仅 app-bound 资源出现）。
+	ClaimGroups = "groups"
 	// ClaimPersonID 是自然人标识 claim 名（扩展声明；access token 默认集的一部分）。
 	ClaimPersonID = "person_id"
 )
@@ -55,6 +56,27 @@ func ParsePersonSubject(subject string) (string, bool) {
 		return "", false
 	}
 	raw := strings.TrimPrefix(subject, PersonSubjectPrefix)
+	if raw == "" {
+		return "", false
+	}
+	return raw, true
+}
+
+// ServiceAccountSubjectPrefix 是 OIDC sub 中服务账号标识的前缀（如 sa:<iam_user.id>）。
+const ServiceAccountSubjectPrefix = "sa:"
+
+// BuildServiceAccountSubject 把服务账号 ID（iam_user.id）组装为 OIDC sub（sa:<id>）。
+func BuildServiceAccountSubject(serviceAccountID string) string {
+	return ServiceAccountSubjectPrefix + serviceAccountID
+}
+
+// ParseServiceAccountSubject 从 OIDC sub 解析服务账号 ID（iam_user.id）；
+// 非 sa: 前缀或空 ID 返回 false。
+func ParseServiceAccountSubject(subject string) (string, bool) {
+	if !strings.HasPrefix(subject, ServiceAccountSubjectPrefix) {
+		return "", false
+	}
+	raw := strings.TrimPrefix(subject, ServiceAccountSubjectPrefix)
 	if raw == "" {
 		return "", false
 	}
@@ -84,9 +106,9 @@ type TokenClaims struct {
 	// Scope 是标准 OAuth scope 声明（空格分隔，RFC 6749 §3.3）。
 	// 目录 API 等 M2M 权限判定据此进行。
 	Scope string `json:"scope,omitempty"`
-	// Actor 是代操作（actor）声明：机器凭证代表某人操作时承载原操作者，
-	// wire 形态为 {"act":{"sub":"<user.id>"}}。
-	Actor map[string]any `json:"act,omitempty"`
+	// Groups 是服务账号在 resource.app_id 下的角色 code 去重集合（字典序排序）。
+	// 仅 app-bound 资源出现；空集合省略；custom role（code 为空）不输出。
+	Groups []string `json:"groups,omitempty"`
 }
 
 // OIDCPrivateClaims 把强类型编码为 op.Storage 需要的扁平 map（签发侧复用）。
@@ -113,15 +135,15 @@ func (c TokenClaims) OIDCPrivateClaims() map[string]any {
 	if c.Scope != "" {
 		m[ClaimScope] = c.Scope
 	}
-	if c.Actor != nil {
-		m[ClaimActor] = c.Actor
+	if len(c.Groups) > 0 {
+		m[ClaimGroups] = c.Groups
 	}
 	return m
 }
 
 // PersonID 从 Subject（形如 person:<id>）解析自然人 ID；
 // 若 token 显式携带 person_id 声明则以它为准。
-// 非 person 前缀（如机器凭证 sub=clientKeyPrefix）返回空字符串。
+// 非 person 前缀（如服务账号 sub=sa:<iam_user.id>）返回空字符串。
 func (c *TokenClaims) PersonID() string {
 	if c == nil {
 		return ""
