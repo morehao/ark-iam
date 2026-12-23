@@ -150,7 +150,7 @@ flowchart LR
 
 **初始化同时建立 Host 路由的前提数据**：`POST /install/initialize` 在同一事务内除了平台租户、根部门、内置应用/菜单/角色与内置管理员，还会播种两类与多 Host 直接相关的行——
 
-- 两个内置 OIDC 客户端：`platform_admin_web`、`tenant_admin_web`，`issuer` = 平台 issuer（即 `oidc.issuer`），`token_endpoint_auth_method=none`、`require_pkce=enable`、`source=builtin`、`status=enable`；回调地址取 `oidc.consoles`；
+- 两个内置 OIDC 客户端：`platform_admin_web`、`tenant_admin_web`，`issuer` = 平台 issuer（即 `oidc.issuer`），`token_endpoint_auth_method=none`、`source=builtin`、`status=enable`；回调地址取 `oidc.consoles`；
 - 平台 console binding：`host = url(oidc.issuer).Host`（**含端口**）、`tenant_id` = 平台租户、`issuer` = 平台 issuer、`client_id`/`audience` = `platform_admin_web`、`kind=platform`、`status=enable`。
 
 初始化**不**播种任何 tenant kind binding：建 D 租户时落一条 `draft` binding，primary 域名 activate 时同事务创建 D console client（`tenant_console`）并回填 binding 的 issuer/client_id/audience，再由 `POST /v1/platform/console-bindings/{bindingID}/enable` 启用。
@@ -317,22 +317,24 @@ curl http://localhost:8100/oidc/healthz
 
 本项目的 schema 与写入约束**没有需要执行的迁移脚本**：`AutoMigrate` 只补建缺失的表/列/索引、启动期不写数据（见 §2.4）。新增的字段校验只体现为**拒写点**——它约束的是"新写入"，**不会自动纠正已落库的存量行**。因此升级前按下面三项核查一次即可，**只有查出违规行才需要修**。
 
-#### 2.8.1 内置 OAuth 客户端必须保持 public + 强制 PKCE
+#### 2.8.1 内置 OAuth 客户端必须保持 public
 
 `platform_admin_web` / `tenant_admin_web` 是浏览器 SPA，必须 `token_endpoint_auth_method='none'`
-且 `require_pkce='enable'`（RFC 6749 §10.1 / RFC 10017 §6.3.3.1，判据见
-[sso-oidc-concepts.md](sso-oidc-concepts.md) §3.6）。控制台不允许修改这两列（报 `100825`）。
+（RFC 6749 §10.1 / RFC 10017 §6.3.3.1，判据见 [sso-oidc-concepts.md](sso-oidc-concepts.md) §3.6）。
+控制台不允许修改该列（报 `100825`）。
+
+PKCE 已改为对所有含 `code` 的授权码请求**无条件强制**（`code_challenge` 必填、`code_challenge_method`
+必须显式 `S256`，兑换时校验 `code_verifier`）：`application_client.require_pkce` 字段与控制台开关已删除，
+存量库残留该列属预期（不再读写）。
 
 ```sql
 -- 应返回 0 行；有结果即存量行违反不变式（已软删的行不算）
-SELECT id, tenant_id, code, name, token_endpoint_auth_method, require_pkce
+SELECT id, tenant_id, code, name, token_endpoint_auth_method
 FROM iam_application_client
 WHERE source = 'builtin' AND deleted_at IS NULL
-  AND (token_endpoint_auth_method <> 'none' OR require_pkce <> 'enable');
+  AND token_endpoint_auth_method <> 'none';
 ```
 
-- 命中 `require_pkce = 'disable'`：**静默的安全降级**——登录不会坏，只是丢掉了公共客户端唯一的补偿控制。
-  成因：`Update` 把该列无条件全量写入时，任何省略 `requirePKCE` 的调用都会把它归一为 `disable`。
 - 命中 `token_endpoint_auth_method <> 'none'`：该控制台的登录与静默续期**已经是坏的**（前端只传 `client_id`、
   不持密钥，而 token 端点要求认证 → `invalid_client`）。
 
@@ -342,9 +344,9 @@ WHERE source = 'builtin' AND deleted_at IS NULL
 ```sql
 -- 一次性修复：交给执行方在升级前运行（本项目不把这类 SQL 塞进启动流程，见 system-design.md §4.5）
 UPDATE iam_application_client
-SET token_endpoint_auth_method = 'none', require_pkce = 'enable', updated_at = now()
+SET token_endpoint_auth_method = 'none', updated_at = now()
 WHERE source = 'builtin' AND deleted_at IS NULL
-  AND (token_endpoint_auth_method <> 'none' OR require_pkce <> 'enable');
+  AND token_endpoint_auth_method <> 'none';
 ```
 
 #### 2.8.2 认证方式不得为空串
@@ -360,8 +362,7 @@ FROM iam_application_client
 WHERE token_endpoint_auth_method = '' AND deleted_at IS NULL;
 ```
 
-修复要按客户端的**真实形态**取值：浏览器 / 移动端 → `none`（并同时 `require_pkce = 'enable'`，
-`none` 客户端不强制 PKCE 等于放弃唯一的补偿控制）；服务端 → `client_secret_basic` 或 `client_secret_post`。
+修复要按客户端的**真实形态**取值：浏览器 / 移动端 → `none`；服务端 → `client_secret_basic` 或 `client_secret_post`。
 **不要一律刷成 `none`**——`none` 意味着该客户端在令牌端点免认证，对服务端接入是降级。
 
 #### 2.8.3 公共客户端名下残留的密钥（可选清理）

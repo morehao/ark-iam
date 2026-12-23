@@ -39,7 +39,6 @@ flowchart LR
 | `postLogoutRedirectURIs` | `https://headlamp.example.com/encoded-clusters/bWFpbg/login` | 见 §7「登出」；`bWFpbg` 是 cluster 名 `main` 的 base64url |
 | `grantTypes` / `responseTypes` | `authorization_code` + `refresh_token` / `code` | 要自动续期就得带 refresh_token |
 | `tokenEndpointAuthMethod` | `client_secret_basic` | Headlamp 是服务端换码（BFF），密钥只留在后端 |
-| `requirePKCE` | `enable` | 字符串枚举！不能写 `true` |
 | `defaultScopes` | `openid` `profile` `email` `offline_access` | 没有 `offline_access` 不会下发 refresh_token |
 
 创建机密客户端后，按[通用指南 §3.3](application-integration-guide.md#33-创建客户端密钥仅机密客户端public-客户端跳过本节)创建一次密钥，明文只显示一次。
@@ -135,7 +134,7 @@ sequenceDiagram
 | 登录了但 `groups` 为空 | 应用没给该租户订阅（没物化角色）、或没给成员分配角色、或只是「准入」了。见通用指南 §3.5 / Q11 |
 | 群组绑定不生效 | 设了 `oidc-groups-prefix=ark-iam:`，ClusterRoleBinding 的 group 必须写全 `ark-iam:cluster_admin`；用 `oidc-groups-claim=groups` 指到 ID token 的 `groups` |
 | 登出报 `invalid_request` / `post_logout_redirect_uri invalid` | 登出回跳是 Headlamp 按 `callbackURL` 生成的 `/encoded-clusters/<cluster 的 base64url>/login`，须逐字符登记到 `postLogoutRedirectURIs`；cluster 名 `main` → `bWFpbg` |
-| PKCE 被拒 | 客户端 `requirePKCE=enable` 时，Headlamp values 必须 `usePKCE: true`；ark-iam 的示例 JSON 不能写布尔 `true` |
+| PKCE 被拒 | 授权码流恒强制 PKCE(S256)，Headlamp values 必须 `usePKCE: true`（默认开启） |
 | 用 access_token 看不到 `groups` | `groups` 只在 id_token / `/userinfo`；保持 Headlamp 默认 `useAccessToken=false`，否则 API server 拿到的 access_token 没有 groups |
 | 用户能登录，但点了 `登入` 一直留在登录页 | 浏览器可能拦截弹窗（Headlamp 是 popup 登录）；允许本站弹窗，或改用「使用令牌」回退 |
 | 只想用 OIDC、不保留 shared admin token | chart 默认创建 `headlamp-admin`（SA → cluster-admin）和「使用令牌」入口；确认回退路径不需要后，把 `clusterRoleBinding.create=false` 并重新 helm upgrade（谨慎） |

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	"testing"
@@ -294,88 +295,56 @@ func TestSetUserinfoFromScopesEmailVerifiedFalse(t *testing.T) {
 	}
 }
 
-// TestCreateAuthRequestEnforcesRequirePKCE 覆盖 M3：
-// require_pkce=enable 的客户端必须携带 code_challenge，否则授权请求被拒绝。
-func TestCreateAuthRequestEnforcesRequirePKCE(t *testing.T) {
+// TestCreateAuthRequestRequiresPKCE 覆盖 OAuth 2.1 授权码流：
+// 所有含 code 的授权请求必须携带 code_challenge，且 code_challenge_method 必须显式为 S256。
+// 不再有客户端级开关可关闭。
+func TestCreateAuthRequestRequiresPKCE(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
 
-	ps, db := newProtocolConformanceStore(t)
-	if err := db.Create(&model.ApplicationClientEntity{
-		BaseEntity:              gormdao.BaseEntity{StringID: gormdao.StringID{ID: "1"}},
-		Code:                    "pkce-client",
-		RequirePKCE:             model.ClientPKCEPolicyEnable,
-		RedirectURIs:            model.RedirectURIList{"https://client.example.com/callback"},
-		PostLogoutRedirectURIs:  model.PostLogoutRedirectURIList{},
-		GrantTypes:              model.GrantTypeList{model.GrantTypeAuthorizationCode},
-		ResponseTypes:           model.ResponseTypeList{model.ResponseTypeCode},
-		TokenEndpointAuthMethod: model.TokenEndpointAuthMethodBasic,
-		AllowedOrigins:          model.AllowedOriginList{},
-		DefaultScopes:           model.DefaultScopeList{model.ScopeOpenID},
-		Status:                  model.ApplicationClientStatusEnable,
-		Source:                  model.ApplicationClientSourceFirstParty,
-	}).Error; err != nil {
-		t.Fatalf("seed pkce client: %v", err)
-	}
-	// 对照组：require_pkce=disable 的客户端不得被强制 PKCE。'disable' 是非空字符串，
-	// 若把它当真值判断会恒为 true（D3 类回归），必须由本用例锁住。
-	if err := db.Create(&model.ApplicationClientEntity{
-		BaseEntity:              gormdao.BaseEntity{StringID: gormdao.StringID{ID: "2"}},
-		Code:                    "no-pkce-client",
-		RequirePKCE:             model.ClientPKCEPolicyDisable,
-		RedirectURIs:            model.RedirectURIList{"https://client.example.com/callback"},
-		PostLogoutRedirectURIs:  model.PostLogoutRedirectURIList{},
-		GrantTypes:              model.GrantTypeList{model.GrantTypeAuthorizationCode},
-		ResponseTypes:           model.ResponseTypeList{model.ResponseTypeCode},
-		TokenEndpointAuthMethod: model.TokenEndpointAuthMethodBasic,
-		AllowedOrigins:          model.AllowedOriginList{},
-		DefaultScopes:           model.DefaultScopeList{model.ScopeOpenID},
-		Status:                  model.ApplicationClientStatusEnable,
-		Source:                  model.ApplicationClientSourceFirstParty,
-	}).Error; err != nil {
-		t.Fatalf("seed non-pkce client: %v", err)
+	storage := NewOIDCStorage(NewRedisProtocolStateStore(), nil, nil, "test-key")
+	newRequest := func() *oidc.AuthRequest {
+		return &oidc.AuthRequest{
+			ClientID:     "pkce-client",
+			RedirectURI:  "https://client.example.com/callback",
+			Scopes:       []string{oidc.ScopeOpenID},
+			ResponseType: oidc.ResponseTypeCode,
+			ResponseMode: oidc.ResponseModeQuery,
+		}
 	}
 
-	storage := NewOIDCStorage(NewRedisProtocolStateStore(), ps, nil, "test-key")
-
-	// 无 code_challenge → 拒绝
-	_, err := storage.CreateAuthRequest(context.Background(), &oidc.AuthRequest{
-		ClientID:     "pkce-client",
-		RedirectURI:  "https://client.example.com/callback",
-		Scopes:       []string{oidc.ScopeOpenID},
-		ResponseType: oidc.ResponseTypeCode,
-		ResponseMode: oidc.ResponseModeQuery,
-	}, "")
-	if err == nil {
-		t.Fatal("expected CreateAuthRequest to reject missing code_challenge for require_pkce client")
+	// 1) 缺 code_challenge → invalid_request
+	if _, err := storage.CreateAuthRequest(context.Background(), newRequest(), ""); !errors.Is(err, oidc.ErrInvalidRequest()) {
+		t.Fatalf("缺失 code_challenge 应返回 invalid_request, got %v", err)
 	}
 
-	// 携带 S256 code_challenge → 通过
-	req, err := storage.CreateAuthRequest(context.Background(), &oidc.AuthRequest{
-		ClientID:            "pkce-client",
-		RedirectURI:         "https://client.example.com/callback",
-		Scopes:              []string{oidc.ScopeOpenID},
-		ResponseType:        oidc.ResponseTypeCode,
-		ResponseMode:        oidc.ResponseModeQuery,
-		CodeChallenge:       "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
-		CodeChallengeMethod: oidc.CodeChallengeMethodS256,
-	}, "")
+	// 2) 有 challenge 但 method 缺省或 plain → invalid_request（OAuth 2.1 要求 method 必填且移除 plain）
+	for _, method := range []oidc.CodeChallengeMethod{"", "plain"} {
+		req := newRequest()
+		req.CodeChallenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+		req.CodeChallengeMethod = method
+		if _, err := storage.CreateAuthRequest(context.Background(), req, ""); !errors.Is(err, oidc.ErrInvalidRequest()) {
+			t.Fatalf("code_challenge_method=%q 应返回 invalid_request, got %v", method, err)
+		}
+	}
+
+	// 3) 显式 S256 → 通过（不再读取客户端上的 require_pkce 开关）
+	req := newRequest()
+	req.CodeChallenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+	req.CodeChallengeMethod = oidc.CodeChallengeMethodS256
+	got, err := storage.CreateAuthRequest(context.Background(), req, "")
 	if err != nil {
-		t.Fatalf("expected CreateAuthRequest with PKCE to pass, got %v", err)
+		t.Fatalf("S256 PKCE 应通过，got %v", err)
 	}
-	if req == nil {
+	if got == nil {
 		t.Fatal("expected non-nil auth request")
 	}
 
-	// require_pkce=disable → 缺 code_challenge 也必须放行（枚举判定不得退化为真值判断）
-	if _, err := storage.CreateAuthRequest(context.Background(), &oidc.AuthRequest{
-		ClientID:     "no-pkce-client",
-		RedirectURI:  "https://client.example.com/callback",
-		Scopes:       []string{oidc.ScopeOpenID},
-		ResponseType: oidc.ResponseTypeCode,
-		ResponseMode: oidc.ResponseModeQuery,
-	}, ""); err != nil {
-		t.Fatalf("expected CreateAuthRequest to pass for require_pkce=disable client, got %v", err)
+	// 4) hybrid 响应类型（含 code）同样强制
+	hybrid := newRequest()
+	hybrid.ResponseType = oidc.ResponseType("code id_token")
+	if _, err := storage.CreateAuthRequest(context.Background(), hybrid, ""); !errors.Is(err, oidc.ErrInvalidRequest()) {
+		t.Fatalf("含 code 的 hybrid 请求缺失 PKCE 应返回 invalid_request, got %v", err)
 	}
 }
 

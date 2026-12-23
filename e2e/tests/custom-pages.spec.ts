@@ -302,7 +302,6 @@ async function createClientWithPage(opts: {
         grantTypes: ['authorization_code'],
         responseTypes: ['code'],
         tokenEndpointAuthMethod: 'none',
-        requirePKCE: 'enable',
         defaultScopes: ['openid', 'profile'],
         accessTokenTTL: 900,
         refreshTokenTTL: 2592000,

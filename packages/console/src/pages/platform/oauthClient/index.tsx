@@ -29,7 +29,7 @@ import {
   getOAuthClientPageList,
   updateOAuthClient,
 } from '@ark-iam/api'
-import type { ClientAuthTimeClaimPolicy, ClientPKCEPolicy, GrantType, OAuthClientItem, TokenEndpointAuthMethod } from '@ark-iam/types'
+import type { ClientAuthTimeClaimPolicy, GrantType, OAuthClientItem, TokenEndpointAuthMethod } from '@ark-iam/types'
 import { useNavigate } from 'react-router-dom'
 import { oauthClientDetailPath } from '../../../routes'
 
@@ -58,21 +58,19 @@ const SCOPE_OPTIONS = [
 ]
 
 // 新建缺省协议参数，与后端 application_client 的列默认值同口径（授权类型/响应类型/Scopes/TTL）。
-// PKCE 默认关闭以对齐列默认值：公开客户端（none）与 RustFS 这类 S256 接入方需在表单里显式开启。
-// requirePKCE/requireAuthTime 已为字符串枚举 enable/disable（P3），不能再出现 boolean/0-1。
+// 授权码流恒强制 PKCE（S256），不再有客户端级开关；requireAuthTime 仍是字符串枚举 enable/disable。
 const CREATE_DEFAULTS = {
   tokenEndpointAuthMethod: 'client_secret_basic' as TokenEndpointAuthMethod,
   grantTypes: ['authorization_code'] as GrantType[],
   responseTypes: ['code'],
   defaultScopes: ['openid', 'profile', 'email'],
-  requirePKCE: 'disable' as ClientPKCEPolicy,
   requireAuthTime: 'disable' as ClientAuthTimeClaimPolicy,
   accessTokenTTL: 900,
   refreshTokenTTL: 2592000,
 }
 
 /**
- * 协议开关（requirePKCE/requireAuthTime）是字符串枚举 enable/disable：Switch 需要 boolean，
+ * 协议开关（requireAuthTime）是字符串枚举 enable/disable：Switch 需要 boolean，
  * 回显用 getValueProps 把 'enable' 显式转成 checked，提交用 getValueFromEvent 转回字符串枚举。
  */
 const ENABLE_FLAG_FORM_PROPS = {
@@ -197,7 +195,6 @@ export default function OAuthClientList() {
           responseTypes: detail.responseTypes || [],
           defaultScopes: detail.defaultScopes || [],
           allowedOrigins: detail.allowedOrigins || [],
-          requirePKCE: detail.requirePKCE,
           requireAuthTime: detail.requireAuthTime,
           accessTokenTTL: detail.accessTokenTTL,
           refreshTokenTTL: detail.refreshTokenTTL,
@@ -388,8 +385,8 @@ export default function OAuthClientList() {
             label="令牌端点认证方式"
             tooltip={
               builtinClient
-                ? '内置控制台是浏览器公共客户端，必须保持 none + 强制 PKCE：它的代码会下发给每个用户，无法保密客户端密钥（RFC 6749 §10.1 / RFC 10017 §6.3.3.1）；改成机密客户端会当场锁死该控制台'
-                : 'none = 公共客户端（浏览器 / 移动端，不发密钥，必须配强制 PKCE）；client_secret_basic / client_secret_post = 机密客户端（服务端，可签发密钥）'
+                ? '内置控制台是浏览器公共客户端，必须保持 none：它的代码会下发给每个用户，无法保密客户端密钥（RFC 6749 §10.1 / RFC 10017 §6.3.3.1）；改成机密客户端会当场锁死该控制台'
+                : 'none = 公共客户端（浏览器 / 移动端，不发密钥）；client_secret_basic / client_secret_post = 机密客户端（服务端，可签发密钥）。授权码流一律强制 PKCE（S256）'
             }
             rules={[{ required: true, message: '请选择认证方式' }]}
           >
@@ -477,18 +474,6 @@ export default function OAuthClientList() {
           />
 
           <Space size={24} align="start">
-            <Form.Item
-              name="requirePKCE"
-              label="强制 PKCE"
-              {...ENABLE_FLAG_FORM_PROPS}
-              tooltip={
-                builtinClient
-                  ? '内置控制台必须保持开启：公共客户端没有密钥，PKCE 是唯一的授权码绑定手段，关掉等于放弃防降级'
-                  : '开启后授权请求必须携带 code_challenge；公开客户端（none）与使用 S256 PKCE 的接入方（如 RustFS 控制台）需要开启'
-              }
-            >
-              <Switch disabled={builtinClient} />
-            </Form.Item>
             <Form.Item
               name="requireAuthTime"
               label="需要 auth_time"

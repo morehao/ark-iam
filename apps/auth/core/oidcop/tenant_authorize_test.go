@@ -59,12 +59,14 @@ func TestMiddlewareToStoragePropagatesTenant(t *testing.T) {
 
 	withValue := context.WithValue(context.Background(), TenantHintKey, "7")
 	res, err := storage.CreateAuthRequest(withValue, &oidc.AuthRequest{
-		ClientID:     "client-1",
-		RedirectURI:  "https://client.example.com/callback",
-		State:        "state-1",
-		Scopes:       []string{oidc.ScopeOpenID},
-		ResponseType: oidc.ResponseTypeCode,
-		ResponseMode: oidc.ResponseModeQuery,
+		ClientID:            "client-1",
+		RedirectURI:         "https://client.example.com/callback",
+		State:               "state-1",
+		Scopes:              []string{oidc.ScopeOpenID},
+		ResponseType:        oidc.ResponseTypeCode,
+		ResponseMode:        oidc.ResponseModeQuery,
+		CodeChallenge:       testPKCEChallenge,
+		CodeChallengeMethod: oidc.CodeChallengeMethodS256,
 	}, "")
 	require.NoError(t, err)
 	assert.Equal(t, "7", res.(*AuthRequest).GetTenantID())

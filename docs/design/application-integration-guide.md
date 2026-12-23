@@ -53,7 +53,7 @@ flowchart TD
 
 #### 路径 A：现成支持 OIDC 的应用 —— 页面配置，不写代码
 
-1. **ark-iam 建应用与客户端**（§3）：平台管理台 →「应用接入」→「应用管理」建应用 →「OAuth 客户端」建客户端（`redirectURIs`、`postLogoutRedirectURIs`、`grantTypes`、`defaultScopes`、`requirePKCE`）；机密客户端再创建一次密钥（§3.3，明文只显示一次）。
+1. **ark-iam 建应用与客户端**（§3）：平台管理台 →「应用接入」→「应用管理」建应用 →「OAuth 客户端」建客户端（`redirectURIs`、`postLogoutRedirectURIs`、`grantTypes`、`defaultScopes`）；机密客户端再创建一次密钥（§3.3，明文只显示一次）。
 2. **给租户订阅应用，给成员授权/准入**（§3.5）：平台管理台 →「租户应用」给目标租户订阅；租户管理台 →「角色管理」或用户行操作「应用准入」给成员授权（只做准入不授角色也可以）。订阅后角色模板才会物化到租户；给成员分配角色后，ID token 的 `groups` 才有值。
 3. **在目标应用的 OIDC / SSO 配置页填参数**：
    - **Issuer**：`https://<ark-iam 域名>/oidc`（平台 issuer；多租户域见 §1.2）；
@@ -164,7 +164,6 @@ curl -X POST http://localhost:8082/v1/platform/application-clients \
     "grantTypes": ["authorization_code", "refresh_token"],
     "responseTypes": ["code"],
     "tokenEndpointAuthMethod": "client_secret_basic",
-    "requirePKCE": "enable",
     "defaultScopes": ["openid", "profile"],
     "accessTokenTTL": 900,
     "refreshTokenTTL": 2592000
@@ -188,12 +187,11 @@ curl -X POST http://localhost:8082/v1/platform/application-clients \
 |---|---|---|
 | `grantTypes` | `["authorization_code","refresh_token"]` | 前端应用标准组合 |
 | `responseTypes` | `["code"]` | 授权码模式 |
-| `tokenEndpointAuthMethod` | `client_secret_basic` | 机密客户端（服务端）；**纯前端 SPA / 移动端必须 `none` + `requirePKCE: enable`，且不发密钥**——判据见 [sso-oidc-concepts.md](sso-oidc-concepts.md) §3.6 |
-| `requirePKCE` | `enable` | 生产建议强制 PKCE；公共客户端（`none`）**必须**开启。取值是字符串 `enable` / `disable`，**不是 JSON 布尔** |
+| `tokenEndpointAuthMethod` | `client_secret_basic` | 机密客户端（服务端）；**纯前端 SPA / 移动端必须 `none` 且不发密钥**（授权码流恒强制 PKCE(S256)，无需配置）——判据见 [sso-oidc-concepts.md](sso-oidc-concepts.md) §3.6 |
 | `redirectURIs` | 精确到路径 | 白名单校验，**多一个字符都不匹配** |
 | `backChannelLogoutURI` | 指向自己的接收端点 | 用于 SLO（见 §8） |
 
-> ⚠️ 同类的开关字段（`requirePKCE` / `requireAuthTime` 等）都是 `enable` / `disable` 枚举：JSON 里传 `true` 会因类型不匹配而绑定失败，不是「打开」的意思。
+> ⚠️ 同类的开关字段（`requireAuthTime` 等）都是 `enable` / `disable` 枚举：JSON 里传 `true` 会因类型不匹配而绑定失败，不是「打开」的意思。
 
 ### 3.3 创建客户端密钥（**仅机密客户端**；public 客户端跳过本节）
 
@@ -352,7 +350,7 @@ sequenceDiagram
 
 有些外部 Web 应用（例如 Headlamp 这类 in-cluster UI）的登录由应用后端完成：浏览器只跟应用打交道，拿到的是应用自己的会话 Cookie；授权码换 token 也在服务端进行。这仍然走**授权码 + PKCE**，只是客户端是 **confidential** 的，而且换码的是后端：
 
-- 客户端 `tokenEndpointAuthMethod=client_secret_basic`、`requirePKCE=enable`；`client_secret` 只配置在服务端，**不下发到浏览器**。
+- 客户端 `tokenEndpointAuthMethod=client_secret_basic`；`client_secret` 只配置在服务端，**不下发到浏览器**（PKCE 恒强制）。
 - 登录回跳已在 `redirectURIs` 里登记的 `https://app.example.com/oidc-callback`；登出回跳也必须在 `postLogoutRedirectURIs` 中**逐字符一致**。
 - 要自动续期就带 `offline_access`，并让 `grantTypes` 含 `refresh_token`（§3.2）。
 - `groups` 在 **id_token** 与 `/userinfo` 里，`access_token` 里没有——需要角色组的应用请校验 id_token（或调用 userinfo）。

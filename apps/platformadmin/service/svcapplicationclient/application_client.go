@@ -58,25 +58,6 @@ func isValidApplicationClientStatus(status model.ApplicationClientStatus) bool {
 	}
 }
 
-// isValidClientPKCEPolicy 校验 PKCE 强制策略：空串表示未提供（按 disable 处理）。
-func isValidClientPKCEPolicy(policy model.ClientPKCEPolicy) bool {
-	switch policy {
-	case "", model.ClientPKCEPolicyEnable, model.ClientPKCEPolicyDisable:
-		return true
-	default:
-		return false
-	}
-}
-
-// normalizeClientPKCEPolicy 把未提供的策略（空串）归一为 disable：列默认值即 disable，
-// 且为空串时原 bool 字段绑定出的 false 正是 disable，行为保持不变。
-func normalizeClientPKCEPolicy(policy model.ClientPKCEPolicy) model.ClientPKCEPolicy {
-	if policy == "" {
-		return model.ClientPKCEPolicyDisable
-	}
-	return policy
-}
-
 // isValidClientAuthTimeClaimPolicy 校验 auth_time 声明策略：空串表示未提供（按 disable 处理）。
 func isValidClientAuthTimeClaimPolicy(policy model.ClientAuthTimeClaimPolicy) bool {
 	switch policy {
@@ -194,11 +175,7 @@ func (svc *oAuthClientSvc) Create(ctx context.Context, req *dtoapplicationclient
 		glog.Errorf(ctx, "[svcapplicationclient.Create] 非法客户端编码, req:%s", gutil.ToJsonString(req))
 		return nil, code.GetError(code.ApplicationClientCodeInvalidError)
 	}
-	// PKCE 与 auth_time 两个策略来自前端：未提供按 disable 处理，非法值直接拒绝。
-	if !isValidClientPKCEPolicy(req.RequirePKCE) {
-		glog.Errorf(ctx, "[svcapplicationclient.Create] 非法 PKCE 策略, req:%s", gutil.ToJsonString(req))
-		return nil, code.GetError(code.ApplicationClientCreateError)
-	}
+	// auth_time 策略来自前端：未提供按 disable 处理，非法值直接拒绝。
 	if !isValidClientAuthTimeClaimPolicy(req.RequireAuthTime) {
 		glog.Errorf(ctx, "[svcapplicationclient.Create] 非法 auth_time 策略, req:%s", gutil.ToJsonString(req))
 		return nil, code.GetError(code.ApplicationClientCreateError)
@@ -248,7 +225,6 @@ func (svc *oAuthClientSvc) Create(ctx context.Context, req *dtoapplicationclient
 		ResponseTypes:           toResponseTypeList(req.ResponseTypes),
 		TokenEndpointAuthMethod: req.TokenEndpointAuthMethod,
 		AllowedOrigins:          model.AllowedOriginList(emptyIfNil(req.AllowedOrigins)),
-		RequirePKCE:             normalizeClientPKCEPolicy(req.RequirePKCE),
 		RequireAuthTime:         normalizeClientAuthTimeClaimPolicy(req.RequireAuthTime),
 		DefaultScopes:           model.DefaultScopeList(emptyIfNil(req.DefaultScopes)),
 		AccessTokenTTL:          req.AccessTokenTTL,
@@ -306,7 +282,7 @@ func (svc *oAuthClientSvc) Delete(ctx context.Context, req *dtoapplicationclient
 }
 
 // 内置客户端的写入约束：字段权威矩阵里 application_client 的 immutable 字段是 source、code
-// （内置标记与 client_id）与 token_endpoint_auth_method / require_pkce（浏览器公共客户端的安全不变式）。
+// （内置标记与 client_id）与 token_endpoint_auth_method（浏览器公共客户端的安全不变式）。
 // source 不在 ApplicationClientUpdateReq 中（控制台无写入入口），其余由下方显式拒绝。
 // app_id（归属应用）是 create_only，控制台无改归属入口。
 // code（= client_id）**可改，但内置客户端拒改**：它同时是网关 aud 白名单与前端构建期
@@ -315,10 +291,6 @@ func (svc *oAuthClientSvc) Delete(ctx context.Context, req *dtoapplicationclient
 func (svc *oAuthClientSvc) Update(ctx context.Context, req *dtoapplicationclient.ApplicationClientUpdateReq) error {
 	if !isValidApplicationClientStatus(req.Status) {
 		glog.Errorf(ctx, "[svcapplicationclient.Update] 非法客户端状态, req:%s", gutil.ToJsonString(req))
-		return code.GetError(code.ApplicationClientUpdateError)
-	}
-	if !isValidClientPKCEPolicy(req.RequirePKCE) {
-		glog.Errorf(ctx, "[svcapplicationclient.Update] 非法 PKCE 策略, req:%s", gutil.ToJsonString(req))
 		return code.GetError(code.ApplicationClientUpdateError)
 	}
 	if !isValidClientAuthTimeClaimPolicy(req.RequireAuthTime) {
@@ -338,20 +310,15 @@ func (svc *oAuthClientSvc) Update(ctx context.Context, req *dtoapplicationclient
 		return code.GetError(code.ApplicationClientNotExistError)
 	}
 
-	// 内置客户端是浏览器公共客户端，认证方式与强制 PKCE 是安全不变式：
+	// 内置客户端是浏览器公共客户端，认证方式是安全不变式：
 	//   1. RFC 6749 §10.1 禁止为 user-agent 类客户端签发/要求客户端凭据，RFC 10017 §6.3.3.1
-	//      要求浏览器客户端登记为 public，故内置客户端必须保持 none + require_pkce=enable；
+	//      要求浏览器客户端登记为 public，故内置客户端必须保持 none；
 	//   2. 两个控制台前端只传 client_id、不持密钥，改成 basic/post 后 token 端点要求认证而前端
 	//      无法提供 → 登录与静默续期全部 invalid_client，而修复入口恰在该控制台内部（自锁）。
 	// 留空表示「本次不修改」：空串不是合法枚举，若照直写入会把存量刷成空值 / disable（见下方列处理）。
 	if entity.Source.IsBuiltin() {
 		if req.TokenEndpointAuthMethod != "" && req.TokenEndpointAuthMethod != entity.TokenEndpointAuthMethod {
 			glog.Errorf(ctx, "[svcapplicationclient.Update] 拒绝修改内置客户端令牌端点认证方式, clientID:%s, req:%s",
-				req.ApplicationClientID, gutil.ToJsonString(req))
-			return code.GetError(code.ApplicationClientBuiltInAuthMethodImmutableError)
-		}
-		if req.RequirePKCE != "" && normalizeClientPKCEPolicy(req.RequirePKCE) != entity.RequirePKCE {
-			glog.Errorf(ctx, "[svcapplicationclient.Update] 拒绝修改内置客户端强制 PKCE 策略, clientID:%s, req:%s",
 				req.ApplicationClientID, gutil.ToJsonString(req))
 			return code.GetError(code.ApplicationClientBuiltInAuthMethodImmutableError)
 		}
@@ -413,13 +380,6 @@ func (svc *oAuthClientSvc) Update(ctx context.Context, req *dtoapplicationclient
 	if req.TokenEndpointAuthMethod != "" {
 		updateEntity.TokenEndpointAuthMethod = req.TokenEndpointAuthMethod
 		fields = append(fields, "token_endpoint_auth_method")
-	}
-	// require_pkce 对自建客户端沿用既有契约（空串归一为 disable，原「未提供 = false」行为，已被
-	// status_validation_test.go 钉住）；内置客户端则留空即保持——它的 PKCE 强制是安全不变式，
-	// 不能被一次省略该字段的 PUT 静默降级。
-	if !entity.Source.IsBuiltin() || req.RequirePKCE != "" {
-		updateEntity.RequirePKCE = normalizeClientPKCEPolicy(req.RequirePKCE)
-		fields = append(fields, "require_pkce")
 	}
 	// status 留空表示不修改：不写该列，避免把状态覆盖为空串
 	if req.Status != "" {
@@ -493,7 +453,6 @@ func buildDetailResp(db gormdao.DBGetter, ctx context.Context, entity *model.App
 		ResponseTypes:           responseTypes,
 		TokenEndpointAuthMethod: entity.TokenEndpointAuthMethod,
 		AllowedOrigins:          entity.AllowedOrigins.Strings(),
-		RequirePKCE:             entity.RequirePKCE,
 		RequireAuthTime:         entity.RequireAuthTime,
 		DefaultScopes:           entity.DefaultScopes.Strings(),
 		AccessTokenTTL:          entity.AccessTokenTTL,

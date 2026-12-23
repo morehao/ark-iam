@@ -15,7 +15,6 @@ import (
 	"github.com/morehao/ark-iam/pkg/core/application"
 	"github.com/morehao/ark-iam/pkg/dao"
 	"github.com/morehao/ark-iam/pkg/dbclient"
-	"github.com/morehao/ark-iam/pkg/model"
 	"github.com/morehao/ark-iam/pkg/object/objauth"
 	"github.com/morehao/ark-iam/pkg/sso"
 	"github.com/morehao/golib/glog"
@@ -397,32 +396,39 @@ func (s *OIDCStorage) CreateAuthRequest(ctx context.Context, authReq *oidc.AuthR
 	if v, ok := ctx.Value(TenantHintKey).(string); ok {
 		tenantID = v
 	}
-	// M3：客户端配置 require_pkce=enable 时强制 PKCE（RFC 7636），缺失 code_challenge 直接拒绝。
-	if err := s.enforceRequirePKCE(ctx, authReq); err != nil {
+	// OAuth 2.1（授权码流）：含 code 的授权请求必须使用 PKCE（RFC 7636），且只接受 S256。
+	if err := enforcePKCE(authReq); err != nil {
 		return nil, err
 	}
 	return s.protocolStore.CreateAuthRequest(ctx, authReq, userID, tenantID)
 }
 
-// enforceRequirePKCE 对 require_pkce=enable 的客户端强制 PKCE。
-// 客户端不存在或持久化存储不可用时不做额外判定（由协议流程后续统一报错）。
-func (s *OIDCStorage) enforceRequirePKCE(ctx context.Context, authReq *oidc.AuthRequest) error {
-	if s.persistentStore == nil {
-		return nil
-	}
-	client, err := s.persistentStore.GetClientByClientID(ctx, authReq.ClientID)
-	if err != nil {
-		return nil
-	}
-	oc, ok := client.(*OIDCClient)
-	// 枚举列必须与常量比较：'disable' 是非空字符串，真值判断恒为 true 会误强制 PKCE。
-	if !ok || oc.clientEntity.RequirePKCE != model.ClientPKCEPolicyEnable {
+// enforcePKCE 对含 code 的授权码请求无条件强制 PKCE（与客户端认证方式无关）。
+//
+// OAuth 2.1 的窄例外（机密客户端且授权服务器能确认其正确校验 nonce）本系统无法验证，
+// 统一不采用例外。code_challenge_method 必须显式为 S256（plain 已从协议移除）。
+// 纯隐式响应类型（id_token / id_token token）不含 code，不在本函数约束范围。
+func enforcePKCE(authReq *oidc.AuthRequest) error {
+	if !isAuthorizationCodeFlow(authReq.ResponseType) {
 		return nil
 	}
 	if authReq.CodeChallenge == "" {
 		return oidc.ErrInvalidRequest().WithDescription("PKCE required: code_challenge missing")
 	}
+	if authReq.CodeChallengeMethod != oidc.CodeChallengeMethodS256 {
+		return oidc.ErrInvalidRequest().WithDescription("PKCE code_challenge_method must be S256")
+	}
 	return nil
+}
+
+// isAuthorizationCodeFlow 判断 response_type 是否包含 code（空格分隔的响应类型组合）。
+func isAuthorizationCodeFlow(responseType oidc.ResponseType) bool {
+	for _, rt := range strings.Fields(string(responseType)) {
+		if rt == string(oidc.ResponseTypeCode) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *OIDCStorage) AuthRequestByID(ctx context.Context, id string) (op.AuthRequest, error) {

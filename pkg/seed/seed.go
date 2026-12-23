@@ -795,7 +795,6 @@ func seedOIDCClients(ctx context.Context, db *gorm.DB, rep *Report, tenant *mode
 			GrantTypes:              seedOIDCClientGrantTypes,
 			ResponseTypes:           model.ResponseTypeList{model.ResponseTypeCode},
 			TokenEndpointAuthMethod: model.TokenEndpointAuthMethodNone,
-			RequirePKCE:             model.ClientPKCEPolicyEnable,
 			DefaultScopes:           model.DefaultScopeList{model.ScopeOpenID, model.ScopeProfile, model.ScopeEmail},
 			Source:                  model.ApplicationClientSourceBuiltin,
 			Status:                  model.ApplicationClientStatusEnable,

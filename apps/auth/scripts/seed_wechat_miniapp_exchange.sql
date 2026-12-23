@@ -70,10 +70,10 @@ SELECT gen_random_uuid()::text, '<TENANT_ID>', u.id, 'om_server client_secret', 
 --    它不再用于换 token（机器 token 走 /oidc/oauth/token 的 ServiceAccountTokenHandler）。
 INSERT INTO iam_application_client (id, tenant_id, app_id, code, issuer, name, redirect_uris, post_logout_redirect_uris,
     back_channel_logout_uri, grant_types, response_types, token_endpoint_auth_method, allowed_origins, default_scopes,
-    require_pkce, require_auth_time, access_token_ttl, status, source, created_by, updated_by, deleted_by)
+    require_auth_time, access_token_ttl, status, source, created_by, updated_by, deleted_by)
 VALUES (gen_random_uuid()::text, '<TENANT_ID>', '', '<CLIENT_ID>', '<OP_ISSUER>', 'om server',
     '[]', '[]', '', '[]', '[]', 'client_secret_basic', '[]', '["openid"]',
-    'disable', 'disable', 7200, 'enable', 'first_party', '', '', '')
+    'disable', 7200, 'enable', 'first_party', '', '', '')
 ON CONFLICT DO NOTHING;
 
 -- 5) wechat_miniapp connector（protocol=external）：provider 复用为 issuer 标识，

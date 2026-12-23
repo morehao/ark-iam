@@ -8,12 +8,12 @@ import (
 
 	"github.com/morehao/ark-iam/apps/platformadmin/dto/dtodomain"
 	"github.com/morehao/ark-iam/pkg/code"
-	tenantcore "github.com/morehao/ark-iam/pkg/core/tenant"
 	"github.com/morehao/ark-iam/pkg/core/domainauto"
+	tenantcore "github.com/morehao/ark-iam/pkg/core/tenant"
 	"github.com/morehao/ark-iam/pkg/core/tenantdomain"
 	"github.com/morehao/ark-iam/pkg/dao"
-	"github.com/morehao/ark-iam/pkg/hostroutecache"
 	"github.com/morehao/ark-iam/pkg/dbclient"
+	"github.com/morehao/ark-iam/pkg/hostroutecache"
 	"github.com/morehao/ark-iam/pkg/model"
 	"github.com/morehao/golib/dbaccess/gormdao"
 	"github.com/morehao/golib/glog"
@@ -499,7 +499,6 @@ func (svc *domainSvc) SwitchPrimaryDomain(ctx context.Context, req *dtodomain.Do
 	return actionResp(entity.ID)
 }
 
-
 //   - 创建 D console client（code=tenant_console，app=tenant_admin 内置应用，issuer=D issuer，
 //     tenant_id=D 租户；写作用域显式 ExplicitTenantContext(targetTenantID)——这是对
 //     “client.tenant_id==app.owner_tenant_id” 的显式例外，见 docs/design/system-design.md §5.9）；
@@ -549,7 +548,6 @@ func (svc *domainSvc) activateDedicatedConsole(ctx context.Context, tx *tenantdo
 			GrantTypes:              model.GrantTypeList{model.GrantTypeAuthorizationCode},
 			ResponseTypes:           model.ResponseTypeList{model.ResponseTypeCode},
 			TokenEndpointAuthMethod: model.TokenEndpointAuthMethodNone,
-			RequirePKCE:             model.ClientPKCEPolicyEnable,
 			DefaultScopes:           model.DefaultScopeList{model.ScopeOpenID, model.ScopeProfile, model.ScopeEmail},
 			Source:                  model.ApplicationClientSourceBuiltin,
 			Status:                  model.ApplicationClientStatusEnable,

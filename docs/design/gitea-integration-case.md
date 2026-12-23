@@ -10,6 +10,9 @@
 > 与 [rustfs-integration-case.md](rustfs-integration-case.md) 对照：同为**存量第三方应用**，但权限模型的原子单位不同——
 > RustFS 认「策略名」且**全有或全无**（fail-closed），Gitea 认「组成员名」且**只认命中/不命中**（未命中即普通用户，fail-safe）；
 > 两者都只实现单向登出，无反向通道 SLO。
+>
+> ⚠️ **2026-12-23 起**：IAM 授权码流无条件强制 PKCE（`require_pkce` 开关已删除），本案例依赖的
+> Gitea/goth 客户端不支持 PKCE（见 C5），**按本文配置将无法完成授权**；需换用支持 PKCE 的客户端/版本。
 
 ---
 
@@ -54,7 +57,7 @@ Gitea 是第三类——**存量第三方应用**，特征与 RustFS 同源但�
 | C2 | **映射语义是 fail-safe**：未命中 `admin_group` 即非管理员、未命中 `restricted_group` 即普通用户；**不会因"认不出的组"拒绝登录** | 与 RustFS 的 fail-closed 相反，见 §2 末对照 |
 | C3 | **SSO 身份名 = `preferred_username`**（IAM 侧 = `admin`）；但 `[oauth2_client] ENABLE_AUTO_REGISTRATION` 全局项**不足以让 per-login-source 自动建号**——首登会落 `/user/link_account` 关联/注册页，需完成一次注册 | compose `GITEA__oauth2_client__*`；见 §6.4、§6.5 |
 | C4 | **只做 RP 发起登出**：登出发 `end_session?client_id=…&post_logout_redirect_uri=<AppURL>/`，**无反向通道登出接收端** | Gitea `buildOIDCEndSessionURL`；无 `backchannel-logout` 端点 |
-| C5 | **goth 客户端不支持 PKCE** | 故 IAM 侧客户端 `requirePKCE=disable`（否则 Gitea 发起授权时不带 challenge，被拒） |
+| C5 | **goth 客户端不支持 PKCE** | IAM 已对所有授权码请求无条件强制 PKCE（`code_challenge` 必填 + 显式 S256，`require_pkce` 开关已删除）→ **本案例当前与强制 PKCE 不兼容**：Gitea/goth 发起授权时不带 challenge 会被拒。必须换支持 PKCE 的客户端/升级版本，或保留例外方案（不建议） |
 | C6 | **网络可达性依赖部署形态**：Gitea 容器需能访问 IAM gateway 的 discovery（`init.sh` 容器内执行 `--auto-discover-url`） | 详见 §6.1。能否成立由 Docker 运行时决定：**OrbStack**（非 Docker Desktop）的 `--network host` **真正共享宿主 loopback**，容器内 `localhost:8100` 直达宿主 gateway；Docker Desktop 下不成立（见 §6.1） |
 
 > **C1 + C2 对照**：RustFS 的下游"认策略名、逐条解析、缺一条即整次登录失败"（fail-closed）——
@@ -256,7 +259,7 @@ curl -X PUT http://localhost:8100/v1/platform/applications/{appID} \
 | `grantTypes` | `["authorization_code"]` | |
 | `responseTypes` | `["code"]` | |
 | `tokenEndpointAuthMethod` | `client_secret_basic` | 机密客户端（Gitea 服务端持密钥） |
-| `requirePKCE` | `disable` | goth 不支持 PKCE（C5），**必须关**，否则授权时不带 challenge 被拒 |
+| PKCE | （无开关，恒强制 S256） | ⚠ goth 不支持 PKCE（C5），按本案例配置授权请求会被拒；需先换用支持 PKCE 的客户端/版本 |
 | `defaultScopes` | `["openid","profile","email"]` | **必须含 `profile`**：无 `profile` 时 IAM 不产出 `groups` 声明（`appendRoleGroupClaims` 直接返回），Gitea 侧匹配不到任何组 |
 
 创建密钥后明文只显示一次，落到 Gitea 部署方的 `.env`（`GITEA_OIDC_CLIENT_SECRET`，已 gitignore）；部署文件用 ${VAR:?} fail-fast。

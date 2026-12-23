@@ -13,7 +13,7 @@ import (
 )
 
 // 本文件覆盖「客户端类型不变式」的两条收口：
-//  1. 内置（浏览器公共）客户端的 token_endpoint_auth_method / require_pkce 控制台拒改；
+//  1. 内置（浏览器公共）客户端的 token_endpoint_auth_method 控制台拒改；
 //  2. 公共客户端（none）不得签发客户端密钥。
 //
 // 规范依据：RFC 6749 §10.1（不得为 user-agent 类客户端签发/要求客户端凭据）、
@@ -27,7 +27,6 @@ func TestUpdateBuiltInClientRejectsAuthMethodChange(t *testing.T) {
 	builtin := newTestClientEntity("平台管理后台", model.SeedBuiltinClientPlatformAdminWeb, model.ApplicationClientSourceBuiltin)
 	builtin.AppID = "app1"
 	builtin.TokenEndpointAuthMethod = model.TokenEndpointAuthMethodNone
-	builtin.RequirePKCE = model.ClientPKCEPolicyEnable
 	if err := db.Create(builtin).Error; err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -37,7 +36,6 @@ func TestUpdateBuiltInClientRejectsAuthMethodChange(t *testing.T) {
 		ApplicationClientID:     builtin.ID,
 		Name:                    "平台管理后台",
 		TokenEndpointAuthMethod: model.TokenEndpointAuthMethodBasic,
-		RequirePKCE:             model.ClientPKCEPolicyEnable,
 
 		Operator: operatorOf(ctx)})
 	if err == nil || gerror.GetCode(err) != int(code.ApplicationClientBuiltInAuthMethodImmutableError) {
@@ -53,39 +51,6 @@ func TestUpdateBuiltInClientRejectsAuthMethodChange(t *testing.T) {
 	}
 }
 
-// TestUpdateBuiltInClientRejectsPKCEDowngrade 内置客户端的强制 PKCE 不得被关掉：
-// 公共客户端没有密钥，PKCE 是唯一的授权码绑定手段，关掉等于放弃防降级。
-func TestUpdateBuiltInClientRejectsPKCEDowngrade(t *testing.T) {
-	db := testutil.SetupSQLite(t, &model.ApplicationEntity{}, &model.ApplicationClientEntity{})
-	builtin := newTestClientEntity("平台管理后台", model.SeedBuiltinClientPlatformAdminWeb, model.ApplicationClientSourceBuiltin)
-	builtin.AppID = "app1"
-	builtin.TokenEndpointAuthMethod = model.TokenEndpointAuthMethodNone
-	builtin.RequirePKCE = model.ClientPKCEPolicyEnable
-	if err := db.Create(builtin).Error; err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-
-	ctx := newOAuthDeleteCtx("1", "0")
-	err := NewApplicationClientSvc(nil).Update(requestCtx(ctx), &dtoapplicationclient.ApplicationClientUpdateReq{
-		ApplicationClientID:     builtin.ID,
-		Name:                    "平台管理后台",
-		TokenEndpointAuthMethod: model.TokenEndpointAuthMethodNone,
-		RequirePKCE:             model.ClientPKCEPolicyDisable,
-
-		Operator: operatorOf(ctx)})
-	if err == nil || gerror.GetCode(err) != int(code.ApplicationClientBuiltInAuthMethodImmutableError) {
-		t.Fatalf("内置客户端关掉强制 PKCE 应返回 ApplicationClientBuiltInAuthMethodImmutableError, got %v", err)
-	}
-
-	got, err := dao.NewApplicationClientDao().GetByID(dbclient.CrossTenantContext(ctx), builtin.ID)
-	if err != nil {
-		t.Fatalf("GetByID: %v", err)
-	}
-	if got.RequirePKCE != model.ClientPKCEPolicyEnable {
-		t.Fatalf("强制 PKCE 不得被降级: %q", got.RequirePKCE)
-	}
-}
-
 // TestUpdateThirdPartyClientCanSwitchAuthMethod 自建客户端不在内置不变式范围内：
 // 从公共客户端迁到机密客户端（如改为 BFF）必须允许。
 func TestUpdateThirdPartyClientCanSwitchAuthMethod(t *testing.T) {
@@ -93,7 +58,6 @@ func TestUpdateThirdPartyClientCanSwitchAuthMethod(t *testing.T) {
 	thirdParty := newTestClientEntity("第三方 SPA", "third_party_web", model.ApplicationClientSourceThirdParty)
 	thirdParty.AppID = "app1"
 	thirdParty.TokenEndpointAuthMethod = model.TokenEndpointAuthMethodNone
-	thirdParty.RequirePKCE = model.ClientPKCEPolicyEnable
 	if err := db.Create(thirdParty).Error; err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -103,7 +67,6 @@ func TestUpdateThirdPartyClientCanSwitchAuthMethod(t *testing.T) {
 		ApplicationClientID:     thirdParty.ID,
 		Name:                    "第三方 BFF",
 		TokenEndpointAuthMethod: model.TokenEndpointAuthMethodBasic,
-		RequirePKCE:             model.ClientPKCEPolicyDisable,
 
 		Operator: operatorOf(ctx)}); err != nil {
 		t.Fatalf("自建客户端应可切换认证方式: %v", err)
@@ -113,8 +76,8 @@ func TestUpdateThirdPartyClientCanSwitchAuthMethod(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetByID: %v", err)
 	}
-	if got.TokenEndpointAuthMethod != model.TokenEndpointAuthMethodBasic || got.RequirePKCE != model.ClientPKCEPolicyDisable {
-		t.Fatalf("切换未生效: method=%q pkce=%q", got.TokenEndpointAuthMethod, got.RequirePKCE)
+	if got.TokenEndpointAuthMethod != model.TokenEndpointAuthMethodBasic {
+		t.Fatalf("切换未生效: method=%q", got.TokenEndpointAuthMethod)
 	}
 }
 
@@ -196,7 +159,6 @@ func TestCreateSecretRejectedForPublicClient(t *testing.T) {
 	public := newTestClientEntity("第三方 SPA", "public_spa", model.ApplicationClientSourceThirdParty)
 	public.AppID = "app1"
 	public.TokenEndpointAuthMethod = model.TokenEndpointAuthMethodNone
-	public.RequirePKCE = model.ClientPKCEPolicyEnable
 	if err := db.Create(public).Error; err != nil {
 		t.Fatalf("seed: %v", err)
 	}

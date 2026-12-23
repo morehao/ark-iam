@@ -203,7 +203,6 @@ curl -X PUT http://localhost:8100/v1/platform/applications/{appID} \
 | `grantTypes` | `["authorization_code"]` | |
 | `responseTypes` | `["code"]` | |
 | `tokenEndpointAuthMethod` | `client_secret_basic` | 与 5.1 的决策一致 |
-| `requirePKCE` | `disable` | 下游自行发 `code_challenge`；此处不强制 |
 | `defaultScopes` | `["openid", "profile", "email"]` | **必须含 `profile`**：无 `profile` 时 `appendRoleGroupClaims` 直接返回、根本不产出 `groups`（`apps/auth/core/oidcop/persistent_store.go` 的同名函数开头即此判断）。漏配的表现是"登录成功但下游报策略未解析" |
 
 创建密钥后，明文只显示一次，落到下游的密钥载体（本案例为 `.env`，已 gitignore），

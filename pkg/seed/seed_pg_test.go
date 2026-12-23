@@ -4,7 +4,6 @@ package seed_test
 
 import (
 	"context"
-	"fmt"
 	"net/url"
 	"os"
 	"strings"
@@ -166,7 +165,6 @@ func TestBootstrapAgainstPostgres(t *testing.T) {
 		{model.TableNameUser, "owner_type"},
 		{model.TableNameApplication, "allow_person_create_tenant"},
 		{model.TableNameApplication, "allow_join_by_invite"},
-		{model.TableNameApplicationClient, "require_pkce"},
 		{model.TableNameApplicationClient, "require_auth_time"},
 		{model.TableNameMenu, "hidden"},
 		{model.TableNameMenu, "external_link"},
@@ -218,6 +216,7 @@ func TestBootstrapAgainstPostgres(t *testing.T) {
 		{model.TableNameUserIdentity, "last_used_at"},
 		{model.TableNameDomain, "is_verified"},
 		{model.TableNameDomain, "verified_at"},
+		{model.TableNameApplicationClient, "require_pkce"},
 	} {
 		if row, ok := columnOf(col.table, col.column); ok {
 			t.Errorf("已下线列 %s.%s 仍存在（type=%s）", col.table, col.column, row.DataType)
@@ -239,7 +238,7 @@ func TestBootstrapAgainstPostgres(t *testing.T) {
 	// AC-6 值域断言（校验存量值，不只是列类型）：只断言 DDL 挡不住「不删库直接升级」——
 	// AutoMigrate 不改既有列，手工 ALTER ... USING bool::varchar 会把存量值留成文本
 	// 'true'/'false'，它们都不是合法枚举值：判 active/suspended、enable/disable 会全部落到
-	// 默认分支，其中 require_pkce='true' 还会 fail-open 让 PKCE 静默失守。故逐列校验存量值。
+	// 默认分支。故逐列校验存量值。
 	allowedValues := func(vs ...string) []string { return vs }
 	for _, col := range []struct {
 		table   string
@@ -252,7 +251,6 @@ func TestBootstrapAgainstPostgres(t *testing.T) {
 		{model.TableNameUser, "owner_type", allowedValues(string(model.OwnerTypeOwner), string(model.OwnerTypeNormal))},
 		{model.TableNameApplication, "allow_person_create_tenant", allowedValues(string(model.AppPersonCreateTenantPolicyEnable), string(model.AppPersonCreateTenantPolicyDisable))},
 		{model.TableNameApplication, "allow_join_by_invite", allowedValues(string(model.AppJoinByInvitePolicyEnable), string(model.AppJoinByInvitePolicyDisable))},
-		{model.TableNameApplicationClient, "require_pkce", allowedValues(string(model.ClientPKCEPolicyEnable), string(model.ClientPKCEPolicyDisable))},
 		{model.TableNameApplicationClient, "require_auth_time", allowedValues(string(model.ClientAuthTimeClaimPolicyEnable), string(model.ClientAuthTimeClaimPolicyDisable))},
 		{model.TableNameMenu, "hidden", allowedValues(string(model.MenuHiddenFlagEnable), string(model.MenuHiddenFlagDisable))},
 		{model.TableNameMenu, "external_link", allowedValues(string(model.MenuExternalLinkFlagEnable), string(model.MenuExternalLinkFlagDisable))},
@@ -270,18 +268,6 @@ func TestBootstrapAgainstPostgres(t *testing.T) {
 		if illegal != 0 {
 			t.Errorf("列 %s.%s 有 %d 行非法枚举值（合法值 %v；boolean→varchar 脏值会留成 'true'/'false'）",
 				col.table, col.column, illegal, col.allowed)
-		}
-	}
-
-	// 值域内的错值抓不住安全不变式：内置客户端的 require_pkce 即使写成合法的 'disable' 也通过了上面的断言，
-	// 但 PKCE 未强制意味着授权码可被截获重放，故显式钉住种子必须写 enable。
-	for _, code := range []string{model.SeedBuiltinClientPlatformAdminWeb, model.SeedBuiltinClientTenantAdminWeb} {
-		var policy string
-		if err := db.Raw(fmt.Sprintf(`SELECT require_pkce FROM %s WHERE code = ?`, model.TableNameApplicationClient), code).Scan(&policy).Error; err != nil {
-			t.Fatalf("query require_pkce of %s: %v", code, err)
-		}
-		if policy != string(model.ClientPKCEPolicyEnable) {
-			t.Errorf("内置客户端 %s 的 require_pkce = %q，want %q", code, policy, model.ClientPKCEPolicyEnable)
 		}
 	}
 

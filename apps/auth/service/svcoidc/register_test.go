@@ -71,12 +71,14 @@ func newSeedDB(t *testing.T, apps []appSeedApp) *gorm.DB {
 func newAuthReq(t *testing.T, provider *OIDCProvider, clientID string) op.AuthRequest {
 	t.Helper()
 	req, err := provider.Storage.CreateAuthRequest(t.Context(), &oidc.AuthRequest{
-		ClientID:     clientID,
-		RedirectURI:  "https://client.example.com/callback",
-		State:        "s-1",
-		Scopes:       []string{oidc.ScopeOpenID},
-		ResponseType: oidc.ResponseTypeCode,
-		ResponseMode: oidc.ResponseModeQuery,
+		ClientID:            clientID,
+		RedirectURI:         "https://client.example.com/callback",
+		State:               "s-1",
+		Scopes:              []string{oidc.ScopeOpenID},
+		ResponseType:        oidc.ResponseTypeCode,
+		ResponseMode:        oidc.ResponseModeQuery,
+		CodeChallenge:       testPKCEChallenge,
+		CodeChallengeMethod: oidc.CodeChallengeMethodS256,
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateAuthRequest: %v", err)
