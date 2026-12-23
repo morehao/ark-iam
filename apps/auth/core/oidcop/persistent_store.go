@@ -812,9 +812,14 @@ func (s *PersistentStore) CreateAccessAndRefreshTokens(ctx context.Context, requ
 	// 显式声明「指定租户」作用域（事务必须在声明之后创建，插件按事务自身的 ctx 注入）。
 	tenantCtx := dbclient.ExplicitTenantContext(ctx, userEntity.TenantID)
 
+	// clientID 要同时覆盖两条签发路径：授权码流是 *AuthRequest，刷新流是
+	// *refreshTokenRequest——两者都实现 GetClientID，但后者不满足 op.AuthRequest。
+	// 只对 op.AuthRequest 断言会让轮换出的 refresh token 丢掉 client 归属
+	// （application_client_id 为空），下一次刷新在 OP 的 client 归属校验处
+	// invalid_grant（RFC 6749 §6 要求 refresh token 绑定签发它的 client）。
 	clientID := ""
-	if authReq, ok := request.(op.AuthRequest); ok {
-		clientID = authReq.GetClientID()
+	if clientReq, ok := request.(interface{ GetClientID() string }); ok {
+		clientID = clientReq.GetClientID()
 	}
 
 	var applicationClientID string
@@ -881,6 +886,7 @@ func (s *PersistentStore) CreateAccessAndRefreshTokens(ctx context.Context, requ
 	refreshEntity := &model.RefreshTokenEntity{
 		PersonID:            personID,
 		TenantID:            userEntity.TenantID,
+		Issuer:              requestIssuer(ctx),
 		UserID:              userEntity.ID,
 		ApplicationClientID: applicationClientID,
 		SessionID:           sessionID,
