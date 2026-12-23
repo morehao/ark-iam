@@ -33,3 +33,12 @@ var (
 	// ErrKeySourceUnavailable 表示密钥集不可用（首次拉取失败且无缓存）。
 	ErrKeySourceUnavailable = errors.New("key source unavailable")
 )
+
+// 授权判定失败的显式错误分类（不是认证失败；调用方 RP 应映射为 403）。
+// Identity.RequireScopeAndGroup 缺 scope / 缺 group 时分别返回（两者都缺时 errors.Join 两者）。
+var (
+	// ErrMissingScope 表示身份缺少所需的 scope。
+	ErrMissingScope = errors.New("missing required scope")
+	// ErrMissingGroup 表示身份缺少所需的 group。
+	ErrMissingGroup = errors.New("missing required group")
+)
