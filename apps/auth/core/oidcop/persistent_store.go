@@ -723,8 +723,10 @@ func (s *PersistentStore) CreateAccessToken(ctx context.Context, request op.Toke
 	}
 	expiration = time.Now().Add(ttl)
 	storeAccessTokenMeta(ctx, accessTokenID, accessTokenMeta{
-		Subject:    request.GetSubject(),
-		ClientID:   getClientIDFromRequest(request),
+		Subject: request.GetSubject(),
+		// 用上面按 request 类型取到的 clientID：client_credentials 的 client_id 在
+		// ClientID()，不在 GetClientID()（getClientIDFromRequest 取不到它）。
+		ClientID:   clientID,
 		Scopes:     request.GetScopes(),
 		IssuedAt:   time.Now(),
 		ExpiresAt:  expiration,
@@ -762,7 +764,10 @@ func (s *PersistentStore) CreateAccessAndRefreshTokens(ctx context.Context, requ
 	// *refreshTokenRequest，不应假设它实现 op.AuthRequest；宽限窗口只依赖 token 本身。
 	if consumedRefreshToken != "" {
 		if result, ok := s.refreshWithGrace(consumedRefreshToken); ok {
-			replacement, err := s.refreshTokenDao().GetByCond(ctx, &dao.RefreshTokenCond{Token: credential.HashSecret(result.newRefreshToken)})
+			replacement, err := s.refreshTokenDao().GetByCond(ctx, &dao.RefreshTokenCond{
+				Token:  credential.HashSecret(result.newRefreshToken),
+				Issuer: requestIssuer(ctx),
+			})
 			if err != nil {
 				return "", "", time.Time{}, err
 			}
@@ -991,7 +996,13 @@ func (s *PersistentStore) TokenRequestByRefreshToken(ctx context.Context, refres
 	// refresh token 摘要全局唯一（刷新时租户由该行还原）：显式声明跨全部租户。
 	ctx = dbclient.CrossTenantContext(ctx)
 	refreshTokenHash := credential.HashSecret(refreshToken)
-	storedToken, err := s.refreshTokenDao().GetByCond(ctx, &dao.RefreshTokenCond{Token: refreshTokenHash})
+	// refresh token 按 (issuer, token) 定位：issuer 是它的隔离维度之一，
+	// 不同 issuer 下同名的 client 不能拿对方的 refresh token 来续期。
+	// requestIssuer 为空（单 issuer / 未解析）时 Issuer 条件不生效，按原有全局语义回落。
+	storedToken, err := s.refreshTokenDao().GetByCond(ctx, &dao.RefreshTokenCond{
+		Token:  refreshTokenHash,
+		Issuer: requestIssuer(ctx),
+	})
 	if err != nil || storedToken == nil || storedToken.ID == "" {
 		return nil, op.ErrInvalidRefreshToken
 	}
@@ -1171,7 +1182,10 @@ func (s *PersistentStore) GetRefreshTokenInfo(ctx context.Context, clientID stri
 	// refresh token 摘要全局唯一（撤销前需先定位）：显式声明跨全部租户。
 	ctx = dbclient.CrossTenantContext(ctx)
 	refreshTokenHash := credential.HashSecret(tokenValue)
-	storedToken, err := s.refreshTokenDao().GetByCond(ctx, &dao.RefreshTokenCond{Token: refreshTokenHash})
+	storedToken, err := s.refreshTokenDao().GetByCond(ctx, &dao.RefreshTokenCond{
+		Token:  refreshTokenHash,
+		Issuer: requestIssuer(ctx),
+	})
 	if err != nil || storedToken == nil || storedToken.ID == "" {
 		return "", "", op.ErrInvalidRefreshToken
 	}

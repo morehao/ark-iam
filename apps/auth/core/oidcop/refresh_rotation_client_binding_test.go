@@ -2,6 +2,7 @@ package oidcop
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ func TestRefreshTokenRotationKeepsClientBinding(t *testing.T) {
 		clientID   = "acl-headlamp-web"
 	)
 	ctx := op.ContextWithIssuer(context.Background(), issuer)
+	otherIssuerCtx := op.ContextWithIssuer(context.Background(), "https://other.example.com/oidc")
 
 	users := []model.UserEntity{
 		{BaseEntity: gormdao.BaseEntity{StringID: gormdao.StringID{ID: "21"}}, TenantID: "7", PersonID: "88"},
@@ -62,6 +64,13 @@ func TestRefreshTokenRotationKeepsClientBinding(t *testing.T) {
 	}
 	if got := refreshReq.GetClientID(); got != clientCode {
 		t.Fatalf("initial refresh request clientID = %q, want %q", got, clientCode)
+	}
+	// refresh token 按 (issuer, token) 定位：别的 issuer 不能拿这把 token 续期。
+	if _, err := storage.TokenRequestByRefreshToken(otherIssuerCtx, firstRefresh); !errors.Is(err, op.ErrInvalidRefreshToken) {
+		t.Fatalf("cross-issuer TokenRequestByRefreshToken = %v, want ErrInvalidRefreshToken", err)
+	}
+	if _, _, err := storage.GetRefreshTokenInfo(otherIssuerCtx, clientCode, firstRefresh); !errors.Is(err, op.ErrInvalidRefreshToken) {
+		t.Fatalf("cross-issuer GetRefreshTokenInfo = %v, want ErrInvalidRefreshToken", err)
 	}
 	// 与 zitadel op 的 ValidateRefreshTokenRequest 同口径：client.GetID() 必须等于
 	// request.GetClientID()，否则刷新会被拒为 invalid_grant。
@@ -114,6 +123,9 @@ func TestRefreshTokenRotationKeepsClientBinding(t *testing.T) {
 	}
 	if got := refreshReq2.GetClientID(); got != clientCode {
 		t.Fatalf("rotated refresh request clientID = %q, want %q", got, clientCode)
+	}
+	if _, err := storage.TokenRequestByRefreshToken(otherIssuerCtx, rotated); !errors.Is(err, op.ErrInvalidRefreshToken) {
+		t.Fatalf("cross-issuer TokenRequestByRefreshToken(rotated) = %v, want ErrInvalidRefreshToken", err)
 	}
 	clientEntity2, err := storage.GetClientByClientID(ctx, refreshReq2.GetClientID())
 	if err != nil {

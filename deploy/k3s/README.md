@@ -96,6 +96,25 @@ kubectl -n middleware get statefulset,pod,svc,pvc
 业务仍在 `ark-iam`；因换 Service 名，业务配置里的 DSN / Redis 地址改成 `middleware` 的 FQDN。
 `ark-iam` namespace 内旧的数据层资源在 `middleware` 数据核对通过后删除；旧备份仍保留。
 
+## 2026-12-23 一次性数据修复：refresh_token.issuer 回填
+
+旧版在 refresh 轮换时丢了 `issuer`，修复前库里 `iam_refresh_token.issuer` 全为空；代码改为严格按
+`(issuer, token)` 定位后，升级前先执行一次（`middleware/ark-iam-postgres-0` 内 psql）：
+
+```sql
+BEGIN;
+-- 登录签发的行：issuer 取所属 client 的 issuer（application_client.issuer，创建后不可变）
+UPDATE iam_refresh_token rt SET issuer = ac.issuer
+  FROM iam_application_client ac
+ WHERE rt.issuer = '' AND rt.application_client_id = ac.id;
+-- 剩余空 issuer 行（旧轮换 bug 丢了 application_client_id，本已无法刷新）直接吊销
+UPDATE iam_refresh_token SET revoked_at = now()
+ WHERE issuer = '' AND revoked_at IS NULL;
+COMMIT;
+```
+
+回填后库中不应再有未吊销的 `issuer = ''` 行，再部署带严格 issuer 定位的 gateway 版本。
+
 ## 约束与已知留痕
 
 - **单节点 / 单副本**：没有高可用。local-path 的 PVC 与节点绑定，**删 PVC 会丢数据**。按 2026-12-18 约定不做定时备份，只保留迁移时的手工备份。

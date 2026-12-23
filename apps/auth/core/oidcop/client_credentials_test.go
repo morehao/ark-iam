@@ -12,10 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/morehao/ark-iam/pkg/dao"
 	"github.com/morehao/ark-iam/pkg/model"
 	"github.com/morehao/ark-iam/pkg/object/objauth"
 	"github.com/morehao/golib/dbaccess/gormdao"
+	"github.com/redis/go-redis/v9"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 	"gorm.io/driver/sqlite"
@@ -215,6 +217,14 @@ func TestClientCredentialsRejectsPublicClient(t *testing.T) {
 func TestCreateAccessTokenForClientCredentials(t *testing.T) {
 	ctx := context.Background()
 
+	// access token meta 写 Redis；用 miniredis 验证 client_credentials 的 clientID 没被丢掉。
+	mr := miniredis.RunT(t)
+	cli := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = cli.Close() })
+	oldRedisCli := dbclient.RedisCli
+	dbclient.RedisCli = cli
+	t.Cleanup(func() { dbclient.RedisCli = oldRedisCli })
+
 	clientID := "cc-client-ttl"
 	accessTokenTTL := int64(7200)
 	db := newClientCredentialsTestDB(t, clientID, accessTokenTTL)
@@ -243,6 +253,14 @@ func TestCreateAccessTokenForClientCredentials(t *testing.T) {
 	ttlSeconds := int64(expiration.Sub(now).Seconds())
 	if ttlSeconds != accessTokenTTL {
 		t.Fatalf("expected access token ttl to match client's %d, got %d", accessTokenTTL, ttlSeconds)
+	}
+
+	meta := loadAccessTokenMeta(ctx, accessTokenID)
+	if meta == nil {
+		t.Fatal("expected access token meta to be stored in Redis")
+	}
+	if meta.ClientID != clientID {
+		t.Fatalf("expected access token meta clientID %q, got %q", clientID, meta.ClientID)
 	}
 }
 
