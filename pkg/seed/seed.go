@@ -197,6 +197,11 @@ func bootstrapAll(ctx context.Context, db *gorm.DB, rep *Report, def Definition)
 		return err
 	}
 
+	// 12. 内置 app-less API 资源（rpapi / iam_exchange）：新库由 Bootstrap 直接写入两行。
+	if err := seedBuiltinAPIResources(ctx, db, rep); err != nil {
+		return err
+	}
+
 	return nil
 }
 

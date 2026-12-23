@@ -38,7 +38,7 @@ func TestBootstrapReportsChanges(t *testing.T) {
 		model.SeedEntityTenant:            1,
 		model.SeedEntityDepartment:        1,
 		model.SeedEntityApplication:       2,
-		model.SeedEntityMenu:              17,
+		model.SeedEntityMenu:              16,
 		model.SeedEntityApplicationClient: 2,
 		model.SeedEntityRole:              1,
 		model.SeedEntityPerson:            1,
@@ -46,6 +46,7 @@ func TestBootstrapReportsChanges(t *testing.T) {
 		model.TableNameTenantApplication:  1,
 		model.TableNameDepartmentUser:     1,
 		model.TableNameUserRole:           1,
+		model.TableNameAPIResource:        2,
 	}
 	for entity, want := range wantCreated {
 		if created[entity] != want {

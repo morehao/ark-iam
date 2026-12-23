@@ -33,7 +33,6 @@ var builtinMenuDefs = []seedMenu{
 	{appCode: appCodeTenantAdmin, name: "部门管理", code: "department", path: "/department", icon: "department", sort: 1, component: "pages/department", menuType: model.MenuTypeMenu, visibility: model.MenuVisibilityAdmin},
 	{appCode: appCodeTenantAdmin, name: "用户管理", code: "tenant-user", path: "/user", icon: "user", sort: 2, component: "pages/user", menuType: model.MenuTypeMenu, visibility: model.MenuVisibilityAdmin},
 	{appCode: appCodeTenantAdmin, name: "角色管理", code: "tenant-role", path: "/role", icon: "role", sort: 3, component: "pages/role", menuType: model.MenuTypeMenu, visibility: model.MenuVisibilityAdmin},
-	{appCode: appCodeTenantAdmin, name: "API密钥", code: "tenant-api-key", path: "/api-key", icon: "apikey", sort: 4, component: "pages/apiKey", menuType: model.MenuTypeMenu, visibility: model.MenuVisibilityAdmin},
 	// 菜单管理：租户/平台管理员在此维护「归属自己的应用」的菜单（写能力已下放到归属租户）。
 	{appCode: appCodeTenantAdmin, name: "菜单管理", code: "tenant-menu", path: "/menu", icon: "menu", sort: 5, component: "pages/menu", menuType: model.MenuTypeMenu, visibility: model.MenuVisibilityAdmin},
 	// 域名与证书：只读展示本租户域名/边缘证书状态（v3 T9，不做自助建域）。

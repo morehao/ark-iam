@@ -24,7 +24,7 @@ func TestBootstrap_GoldenDataManifest(t *testing.T) {
 		t.Fatalf("status = %q, want %q", status, seed.StatusCreated)
 	}
 
-	// ---- 行数：12 张表，合计 44 行 ----
+	// ---- 行数：13 张表，合计 50 行 ----
 	wantCounts := []struct {
 		table string
 		want  int64
@@ -33,14 +33,15 @@ func TestBootstrap_GoldenDataManifest(t *testing.T) {
 		{model.TableNameDepartment, 1},
 		{model.TableNameApplication, 2},
 		{model.TableNameRole, 2},
-		{model.TableNameMenu, 17},
-		{model.TableNameRoleMenu, 18},
+		{model.TableNameMenu, 16},
+		{model.TableNameRoleMenu, 17},
 		{model.TableNameTenantApplication, 2},
 		{model.TableNamePerson, 1},
 		{model.TableNameUser, 1},
 		{model.TableNameDepartmentUser, 1},
 		{model.TableNameUserRole, 2},
 		{model.TableNameApplicationClient, 2},
+		{model.TableNameAPIResource, 2},
 	}
 	var total int64
 	for _, c := range wantCounts {
@@ -51,7 +52,7 @@ func TestBootstrap_GoldenDataManifest(t *testing.T) {
 		total += got
 	}
 	if total != 50 {
-		t.Errorf("12 张表合计 = %d 行, want 50", total)
+		t.Errorf("13 张表合计 = %d 行, want 50", total)
 	}
 
 	// ---- 租户与根部门 ----
@@ -150,7 +151,6 @@ func TestBootstrap_GoldenDataManifest(t *testing.T) {
 		{"department", "tenant_admin", "", model.MenuTypeMenu, model.MenuVisibilityAdmin},
 		{"tenant-user", "tenant_admin", "", model.MenuTypeMenu, model.MenuVisibilityAdmin},
 		{"tenant-role", "tenant_admin", "", model.MenuTypeMenu, model.MenuVisibilityAdmin},
-		{"tenant-api-key", "tenant_admin", "", model.MenuTypeMenu, model.MenuVisibilityAdmin},
 		{"tenant-domain", "tenant_admin", "", model.MenuTypeMenu, model.MenuVisibilityAdmin},
 	}
 	menusBySeedKey := map[string]model.MenuEntity{}
@@ -223,7 +223,45 @@ func TestBootstrap_GoldenDataManifest(t *testing.T) {
 	}
 	assertRoleMenuSeedKeys(t, db, tenant.ID, platformRole.ID, menusBySeedKey, wantPlatformRoleMenus)
 	assertRoleMenuSeedKeys(t, db, tenant.ID, tenantRole.ID, menusBySeedKey,
-		[]string{"department", "tenant-user", "tenant-role", "tenant-api-key", "tenant-menu", "tenant-domain"})
+		[]string{"department", "tenant-user", "tenant-role", "tenant-menu", "tenant-domain"})
+
+	// ---- 内置 app-less API 资源：rpapi / iam_exchange 两行（app_id=''、status='enable'）----
+	wantResources := []struct {
+		audience string
+		name     string
+	}{
+		{model.SeedBuiltinAPIResourceAudienceRPAPI, model.SeedBuiltinAPIResourceNameRPAPI},
+		{model.SeedBuiltinAPIResourceAudienceIAMExchange, model.SeedBuiltinAPIResourceNameIAMExchange},
+	}
+	var resourceList []model.APIResourceEntity
+	if err := db.Find(&resourceList).Error; err != nil {
+		t.Fatalf("query api resources: %v", err)
+	}
+	if len(resourceList) != len(wantResources) {
+		t.Fatalf("iam_api_resource 行数 = %d, want %d", len(resourceList), len(wantResources))
+	}
+	for _, want := range wantResources {
+		var got *model.APIResourceEntity
+		for i := range resourceList {
+			if resourceList[i].Audience == want.audience {
+				got = &resourceList[i]
+				break
+			}
+		}
+		if got == nil {
+			t.Errorf("内置 API 资源 %s 缺失", want.audience)
+			continue
+		}
+		if got.AppID != "" {
+			t.Errorf("内置 API 资源 %s app_id = %q, want 空串（app-less）", want.audience, got.AppID)
+		}
+		if got.Name != want.name {
+			t.Errorf("内置 API 资源 %s name = %q, want %q", want.audience, got.Name, want.name)
+		}
+		if got.Status != model.APIResourceStatusEnable {
+			t.Errorf("内置 API 资源 %s status = %q, want enable", want.audience, got.Status)
+		}
+	}
 
 	// ---- 内置 OIDC 客户端 ----
 	wantClients := []struct {

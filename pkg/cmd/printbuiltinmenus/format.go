@@ -69,7 +69,7 @@ func Render(w io.Writer, menus []seed.BuiltinMenu) error {
 	b.WriteString("\n## 授权\n\n")
 	b.WriteString("- 平台 admin 角色：`dashboard`、`menu`、`tenant`、`application`、`tenant-application`、\n")
 	b.WriteString("  `oauth-client`、`domain`、`department`、`tenant-user`、`tenant-role`。\n")
-	b.WriteString("- 租户 admin 角色：`department`、`tenant-user`、`tenant-role`、`tenant-api-key`。\n")
+	b.WriteString("- 租户 admin 角色：`department`、`tenant-user`、`tenant-role`、`tenant-menu`、`tenant-domain`。\n")
 	b.WriteString("- 目录菜单不参与授权（`role_menu` 不含 `directory`）。\n")
 
 	_, err := io.WriteString(w, b.String())

@@ -274,6 +274,7 @@ func TestBootstrap_SecondCallIsNoop(t *testing.T) {
 		model.TableNameRole, model.TableNameMenu, model.TableNameRoleMenu,
 		model.TableNameTenantApplication, model.TableNamePerson, model.TableNameUser,
 		model.TableNameDepartmentUser, model.TableNameUserRole, model.TableNameApplicationClient,
+		model.TableNameAPIResource,
 	}
 	before := make(map[string]int64, len(tables))
 	for _, tbl := range tables {
