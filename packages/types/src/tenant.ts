@@ -1,7 +1,7 @@
 // tenantadmin 领域类型（与 apps/tenantadmin/internal/dto/dtotenant 对齐）
 
 import type { UserDepartmentItem } from './department'
-import type { AppStatus, MenuItem, SysAdminType } from './platform'
+import type { ApiResourceStatus, AppStatus, MenuItem, SysAdminType } from './platform'
 
 /**
  * 租户成员可用性（后端具名类型 model.UserStatus）：active-正常 / suspended-已挂起。
@@ -224,6 +224,8 @@ export interface TenantRoleMenuResp {
 export interface TenantMachineUserItem {
   machineUserID: string
   tenantID: string
+  /** 服务账号的 OAuth client_id（= sa_<machineUserID>），不随凭据轮换变化 */
+  clientID?: string
   name: string
   description: string
   primaryDepartmentID: string // 主部门ID（服务账号必有主部门）
@@ -263,38 +265,117 @@ export interface TenantMachineUserUpdateReq {
   secondaryDepartmentIDs?: string[] | null
 }
 
-// ---------- 租户 API 密钥 ----------
-// API 密钥一律归属服务账号（machine，供服务端集成）；「个人密钥（代表真人本人）」已下线。
-// OwnerType 保留 member 仅为兼容历史 member 归属数据，UI 不再出现个人密钥。
-export type TenantApiKeyOwnerType = 'member' | 'machine'
+// ---------- 服务账号凭据（OAuth client_credentials 的认证材料） ----------
+/** 凭据类型（后端具名类型 model.ServiceAccountCredentialType）。 */
+export type ServiceAccountCredentialType = 'client_secret' | 'public_key'
+/** public_key 凭据的签名算法（后端具名类型 model.ServiceAccountKeyAlgorithm）。 */
+export type ServiceAccountKeyAlgorithm = 'RS256' | 'ES256'
 
-export interface TenantApiKeyItem {
-  keyID: string
+/**
+ * public_key 凭据的公开 JWK 载具（后端 model.ServiceAccountPublicKeyJWK 的白名单字段）。
+ * 只允许公开字段；携带 d/p/q/dp/dq/qi/oth/k 等私钥成员会被服务端拒绝。
+ */
+export interface ServiceAccountPublicKeyJWK {
+  kty: string
+  crv?: string
+  n?: string
+  e?: string
+  x?: string
+  y?: string
+  alg?: string
+  use?: string
+  key_ops?: string[]
+  [key: string]: unknown
+}
+
+/**
+ * 服务账号凭据列表项（GET /v1/tenant/machine-users/{machineUserID}/credentials）。
+ * 时间均为秒级 int64；lastUsedAt / revokedAt 可空。
+ * 可用性由派生状态表达：deletedAt 无接口暴露，判定 = revokedAt 非空 → 已吊销 > expiresAt 已过 → 已过期。
+ */
+export interface TenantServiceAccountCredentialItem {
+  credentialID: string
+  serviceAccountID: string
   name: string
-  keyPrefix: string
-  ownerUserID: string // 归属服务账号ID
-  ownerType: TenantApiKeyOwnerType
-  ownerName: string // 归属服务账号名称
-  createdBy: string
-  creatorName: string // 创建人名称
-  expiredAt: number | null
+  type: ServiceAccountCredentialType
+  /** client_secret 的展示前缀（仅 client_secret 有值，不参与认证） */
+  secretPrefix: string
+  /** public_key 的公钥指纹（sha256(canonical JSON) 前 16 位 hex，仅 public_key 有值） */
+  publicKeyFingerprint: string
+  /** public_key 的签名算法；client_secret 为空串 */
+  keyAlgorithm: ServiceAccountKeyAlgorithm | ''
+  lastUsedAt: number | null
+  expiresAt: number
   revokedAt: number | null
   createdAt: number
   updatedAt: number
 }
 
-export interface TenantApiKeyCreateReq {
+/** 创建服务账号凭据：expiresAt 缺省/0 = now+90d，最大 now+365d。 */
+export interface TenantServiceAccountCredentialCreateReq {
   name: string
-  machineUserID: string // 归属服务账号ID（必填）
-  expiredAt?: number // 过期时间(unix秒；缺省/0=永不过期)
+  type: ServiceAccountCredentialType
+  /** 秒级 int64；缺省 = 90 天后 */
+  expiresAt?: number
+  /** 仅 type=public_key：公开 JWK（JSON 对象） */
+  publicKeyJWK?: ServiceAccountPublicKeyJWK
+  /** 仅 type=public_key：必填，RS256 / ES256 */
+  keyAlgorithm?: ServiceAccountKeyAlgorithm
 }
 
-export interface TenantApiKeyCreateResp {
-  id: string
+/**
+ * 创建凭据响应。`secret` 仅 client_secret 且仅此一次返回；public_key 不回私钥材料。
+ * `clientID` = sa_<machineUserID>（换取令牌时的 OAuth client_id）。
+ */
+export interface TenantServiceAccountCredentialCreateResp {
+  credentialID: string
+  clientID: string
   name: string
-  key: string
-  keyPrefix: string
-  expiredAt: number
+  type: ServiceAccountCredentialType
+  secret?: string
+  secretPrefix?: string
+  keyAlgorithm?: ServiceAccountKeyAlgorithm | ''
+  expiresAt: number
+}
+
+/** 服务账号 API 权限（scope）授权项：一个可授权资源 + 已授 scope 集合（GET scopes 直接返回数组）。 */
+export interface TenantServiceAccountScopeItem {
+  resourceID: string
+  /** 资源名称 */
+  name: string
+  audience: string
+  appID: string
+  appName: string
+  /** 该资源上已授予的 scope（未授权 = []） */
+  scopes: string[]
+}
+
+/** PUT scopes 的单个资源授权（全量替换语义）。 */
+export interface TenantServiceAccountScopeGrant {
+  resourceID: string
+  scopes: string[]
+}
+
+/** PUT scopes 请求体：全量替换该服务账号的 scope 授权。 */
+export interface TenantServiceAccountScopesUpdateReq {
+  grants: TenantServiceAccountScopeGrant[]
+}
+
+/** 租户端可授权 API 资源目录项（GET /v1/tenant/api-resources）。 */
+export interface TenantApiResourceItem {
+  resourceID: string
+  name: string
+  audience: string
+  appID: string
+  appName: string
+  status: ApiResourceStatus
+  /** 是否内置（app-less 内置资源，如 rpapi / iam_exchange） */
+  builtin: boolean
+}
+
+export interface TenantApiResourceListResp {
+  list: TenantApiResourceItem[]
+  total: number
 }
 
 /** 租户端域名/证书只读展示项（v3 T9；不出证书私钥/令牌等敏感字段） */

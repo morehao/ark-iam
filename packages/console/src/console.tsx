@@ -5,7 +5,7 @@ import { MainLayout, SsoLoginPage, tokens, menuIcon, AppShell } from '@ark-iam/u
 import type { MainMenuItems } from '@ark-iam/ui'
 import type { MenuItem } from '@ark-iam/types'
 import { getMyMenuTree, getTenantMenuTree } from '@ark-iam/api'
-import { OAUTH_CLIENT_DETAIL_ROUTE } from './routes'
+import { OAUTH_CLIENT_DETAIL_ROUTE, SERVICE_ACCOUNT_CREDENTIALS_PATH } from './routes'
 
 import Dashboard from './pages/platform/dashboard'
 import ApplicationList from './pages/platform/application'
@@ -16,11 +16,13 @@ import OAuthClientDetail from './pages/platform/oauthClient/Detail'
 import DomainList from './pages/platform/domain'
 import SettingPage from './pages/platform/setting'
 import ConnectorList from './pages/platform/connector'
+import ApiResourceList from './pages/platform/apiResource'
 
 import DepartmentList from './pages/tenant/department'
 import TenantUserList from './pages/tenant/user'
 import TenantRoleList from './pages/tenant/role'
-import TenantApiKeyList from './pages/tenant/apiKey'
+import TenantServiceAccountList from './pages/tenant/serviceAccount'
+import TenantServiceAccountCredentialsPage from './pages/tenant/serviceAccount/credentials'
 import TenantDomainList from './pages/tenant/domain'
 import TenantMenuList from './pages/tenant/menu'
 
@@ -63,6 +65,7 @@ const PLATFORM_COMPONENT_MAP: Record<string, { Component: React.ComponentType; d
   '/domain': { Component: DomainList, domain: 'domain' },
   '/settings': { Component: SettingPage, domain: 'setting' },
   '/connector': { Component: ConnectorList, domain: 'connector' },
+  '/api-resources': { Component: ApiResourceList },
   // 详情页（不进侧边栏菜单，由静态路由单独注册；path 取自 routes.ts 单一真相源）
   [OAUTH_CLIENT_DETAIL_ROUTE]: { Component: OAuthClientDetail, domain: 'oauth-client' },
 }
@@ -72,7 +75,9 @@ const TENANT_COMPONENT_MAP: Record<string, { Component: React.ComponentType; dom
   '/department': { Component: DepartmentList, domain: 'department' },
   '/user': { Component: TenantUserList, domain: 'user' },
   '/role': { Component: TenantRoleList, domain: 'role' },
-  '/api-key': { Component: TenantApiKeyList, domain: 'api-key' },
+  // 服务账号：一级菜单（原「用户管理」里的服务账号 Tab 迁出）；凭据总览为页内二级入口（静态路由）。
+  '/service-account': { Component: TenantServiceAccountList, domain: 'machine-user' },
+  [SERVICE_ACCOUNT_CREDENTIALS_PATH]: { Component: TenantServiceAccountCredentialsPage, domain: 'machine-user' },
   // 菜单维护（租户能力，v2 下从平台侧下放）：path 与后端种子 tenant-menu 的 path=/menu 一致。
   '/menu': { Component: TenantMenuList, domain: 'menu' },
   // 域名/证书只读展示（v3 T9）：path 与后端 tenant-admin 菜单 path=/domain 一致。
@@ -317,6 +322,11 @@ export function IamRoutes({ config, routes }: { config?: IamConsoleConfig; route
 
   // platform 形态额外静态注册 OAuth 客户端详情路由（不进侧边栏）；tenant 形态无详情路由。
   const detailRoute = resolved.variant === 'platform' ? OAUTH_CLIENT_DETAIL_ROUTE : null
+  // tenant 形态额外静态注册「凭据总览」二级入口（不进侧边栏菜单；仅当其组件白名单未被裁剪时注册）。
+  const tenantCredentialRoute =
+    resolved.variant === 'tenant' && componentMap[SERVICE_ACCOUNT_CREDENTIALS_PATH]
+      ? SERVICE_ACCOUNT_CREDENTIALS_PATH
+      : null
 
   return (
     <Routes>
@@ -336,6 +346,12 @@ export function IamRoutes({ config, routes }: { config?: IamConsoleConfig; route
         )}
         {dynamicRoutes}
         {detailRoute ? <Route path={detailRoute} element={<OAuthClientDetail />} /> : null}
+        {tenantCredentialRoute ? (
+          <Route
+            path={tenantCredentialRoute}
+            element={<TenantServiceAccountCredentialsPage />}
+          />
+        ) : null}
       </Route>
     </Routes>
   )

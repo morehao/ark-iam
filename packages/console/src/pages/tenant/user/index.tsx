@@ -15,15 +15,11 @@ import {
   TreeSelect,
   message,
 } from 'antd'
-import { AppstoreOutlined, DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, RollbackOutlined, SafetyCertificateOutlined, SearchOutlined } from '@ant-design/icons'
+import { AppstoreOutlined, EditOutlined, PlusOutlined, ReloadOutlined, RollbackOutlined, SafetyCertificateOutlined, SearchOutlined } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
-import { actionColumn, CODE_COL_WIDTH, COUNT_COL_WIDTH, fmtTime, InitialPasswordModal, NAME_COL_WIDTH, NameLink, nameColumn, PageContainer, StatCard, StatRow, STATUS_COL_WIDTH, StatusSwitch, SuspendedTag, tableScrollX, textColumn, TEXT_COL_WIDTH, timeColumn, tokens } from '@ark-iam/ui'
+import { actionColumn, CODE_COL_WIDTH, COUNT_COL_WIDTH, fmtTime, InitialPasswordModal, NAME_COL_WIDTH, NameLink, PageContainer, StatCard, StatRow, STATUS_COL_WIDTH, StatusSwitch, SuspendedTag, tableScrollX, textColumn, TEXT_COL_WIDTH, timeColumn, tokens } from '@ark-iam/ui'
 import type {
   DepartmentItem,
-  TenantApiKeyItem,
-  TenantMachineUserDetail,
-  TenantMachineUserItem,
-  TenantMachineUserUpdateReq,
   TenantUserDetail,
   TenantUserItem,
   UserStatus,
@@ -35,21 +31,11 @@ import {
   resetTenantUserPassword,
   updateTenantUser,
 } from '@ark-iam/api'
-import {
-  createMachineUser,
-  deleteMachineUser,
-  getMachineUserDetail,
-  getMachineUserPageList,
-  updateMachineUser,
-  updateMachineUserStatus,
-} from '@ark-iam/api'
-import { getApiKeyPageList } from '@ark-iam/api'
 import { getDepartmentTree } from '@ark-iam/api'
 import AppAccessEditor from '../../../components/AppAccessEditor'
 import RoleAssignEditor from '../../../components/RoleAssignEditor'
 import UserIdentityTab from '../../../components/UserIdentityTab'
 import UserLoginLogTab from '../../../components/UserLoginLogTab'
-import { KeyStateTag } from '../apiKey/KeyState'
 
 // 部门关系类型 -> 展示标签
 const RELATION_TAG: Record<string, { color: string; label: string }> = {
@@ -59,7 +45,7 @@ const RELATION_TAG: Record<string, { color: string; label: string }> = {
 }
 
 /**
- * 用户/服务账号状态已为字符串枚举 active/suspended（后端 model.UserStatus）：Switch 需要 boolean，
+ * 用户状态已为字符串枚举 active/suspended（后端 model.UserStatus）：Switch 需要 boolean，
  * 回显用 getValueProps 把 'suspended' 显式转成 checked，提交用 getValueFromEvent 转回字符串枚举
  * （P3 前是 isSuspended 布尔，不得残留）。
  */
@@ -610,428 +596,6 @@ function UsersPane() {
   )
 }
 
-// ==================== Tab：服务账号（机器主体，user_type=machine） ====================
-// 数据与筛选状态集中在 Provider：summary（指标条）/ toolbar（搜索筛选）在 PageContainer 中
-// 也能读到同一份列表数据，不新增接口请求、不改筛选逻辑。渲染用 render-prop 下传状态，
-// 让 pane 内部仍然引用同一批变量名，减少改动面。
-interface ServiceAccountsState {
-  data: TenantMachineUserItem[]
-  loading: boolean
-  page: number
-  setPage: (v: number) => void
-  pageSize: number
-  setPageSize: (v: number) => void
-  total: number
-  keyword: string
-  setKeyword: (v: string) => void
-  status: UserStatus | undefined
-  setStatus: (v: UserStatus | undefined) => void
-  fetchData: () => Promise<void>
-  /** 顶部「新建服务账号」按钮触发的自增信号，pane 监听后打开创建弹窗 */
-  createSignal: number
-  /** 顶部「新建服务账号」按钮点击：递增信号唤起 pane 内创建弹窗 */
-  triggerCreate: () => void
-}
-
-const ServiceAccountsStateContext = createContext<ServiceAccountsState | null>(null)
-function useServiceAccountsState(): ServiceAccountsState {
-  const ctx = useContext(ServiceAccountsStateContext)
-  if (!ctx) throw new Error('useServiceAccountsState must be used within ServiceAccountsProvider')
-  return ctx
-}
-
-function ServiceAccountsProvider({ children }: { children: ReactNode }) {
-  const [data, setData] = useState<TenantMachineUserItem[]>([])
-  const [loading, setLoading] = useState(false)
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(10)
-  const [total, setTotal] = useState(0)
-  const [keyword, setKeyword] = useState('')
-  const [status, setStatus] = useState<UserStatus | undefined>()
-  const [createSignal, setCreateSignal] = useState(0)
-
-  const fetchData = useCallback(async () => {
-    setLoading(true)
-    try {
-      const resp = await getMachineUserPageList({
-        page,
-        pageSize,
-        name: keyword || undefined,
-        status,
-      })
-      setData(resp?.list || [])
-      setTotal(resp?.total || 0)
-    } catch {
-      /* 拦截器已提示 */
-    } finally {
-      setLoading(false)
-    }
-  }, [page, pageSize, keyword, status])
-
-  useEffect(() => {
-    void fetchData()
-  }, [fetchData])
-
-  const state: ServiceAccountsState = {
-    data,
-    loading,
-    page,
-    setPage,
-    pageSize,
-    setPageSize,
-    total,
-    keyword,
-    setKeyword,
-    status,
-    setStatus,
-    fetchData,
-    createSignal,
-    triggerCreate: () => setCreateSignal((n) => n + 1),
-  }
-  return <ServiceAccountsStateContext.Provider value={state}>{children}</ServiceAccountsStateContext.Provider>
-}
-
-function ServiceAccountsPane() {
-  const { data, loading, page, setPage, pageSize, setPageSize, total, fetchData, createSignal } = useServiceAccountsState()
-
-  // 创建 / 编辑
-  const [modalOpen, setModalOpen] = useState(false)
-  const [editing, setEditing] = useState<TenantMachineUserItem | null>(null)
-  const [form] = Form.useForm()
-  const [submitLoading, setSubmitLoading] = useState(false)
-  // 编辑前的部门快照：仅在部门关系变化时才随 PUT 提交（可空字段语义：不传=不变）
-  const [deptBefore, setDeptBefore] = useState<{ primaryDepartmentID?: string; secondaryDepartmentIDs: string[] }>({ secondaryDepartmentIDs: [] })
-
-  // 详情 Drawer
-  const [detailOpen, setDetailOpen] = useState(false)
-  const [detail, setDetail] = useState<TenantMachineUserDetail | null>(null)
-  const [detailLoading, setDetailLoading] = useState(false)
-  // 打开详情时的行记录：Drawer 内「编辑」复用表格行编辑逻辑
-  const [activeRecord, setActiveRecord] = useState<TenantMachineUserItem | null>(null)
-
-  // 部门树（创建/编辑表单部门下拉，与真实用户表单的部门选择一致）
-  const [deptTree, setDeptTree] = useState<DepartmentItem[]>([])
-
-  // 服务账号 API 密钥（详情内只读速览：只取最近一页，故必须把服务端总数显式展示出来）
-  const [machineKeys, setMachineKeys] = useState<TenantApiKeyItem[]>([])
-  const [machineKeysTotal, setMachineKeysTotal] = useState(0)
-  const [machineKeysLoading, setMachineKeysLoading] = useState(false)
-
-  // 部门树（创建/编辑表单部门下拉共用）
-  useEffect(() => {
-    getDepartmentTree().then((resp) => setDeptTree(resp?.list || [])).catch(() => {})
-  }, [])
-
-  const openCreate = () => {
-    setEditing(null)
-    form.resetFields()
-    setModalOpen(true)
-  }
-
-  // 顶部「新建服务账号」按钮（在 PageContainer extra）通过 createSignal 唤起本 pane 的创建弹窗
-  useEffect(() => {
-    if (createSignal > 0) openCreate()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [createSignal])
-
-  // 编辑：先取详情回填（主/参与部门在编辑弹窗中一并维护）
-  const openEdit = async (record: TenantMachineUserItem) => {
-    const detail = await getMachineUserDetail(record.machineUserID).catch(() => null)
-    if (!detail) return
-    const nextPrimary = pickDepts(detail.departments, 'primary')[0]?.departmentID || detail.primaryDepartmentID || ''
-    const nextSecondary = pickDepts(detail.departments, 'secondary').map((o) => o.departmentID)
-    setDeptBefore({ primaryDepartmentID: nextPrimary || undefined, secondaryDepartmentIDs: nextSecondary })
-    setEditing(record)
-    form.setFieldsValue({
-      name: detail.name,
-      description: detail.description,
-      primaryDepartmentID: nextPrimary || undefined,
-      secondaryDepartmentIDs: nextSecondary,
-    })
-    setModalOpen(true)
-  }
-
-  const submitMachine = async () => {
-    try {
-      const values = await form.validateFields()
-      setSubmitLoading(true)
-      if (editing) {
-        const secondary = values.secondaryDepartmentIDs || []
-        const req: TenantMachineUserUpdateReq = {
-          machineUserID: editing.machineUserID,
-          name: values.name,
-          description: values.description || '',
-        }
-        // 可空字段仅在变化时提交：primaryDepartmentID 传值=替换主部门；secondaryDepartmentIDs 传=全量替换（[]=清空）；不传=不变
-        if (values.primaryDepartmentID !== deptBefore.primaryDepartmentID) req.primaryDepartmentID = values.primaryDepartmentID
-        if (!sameSet(secondary, deptBefore.secondaryDepartmentIDs)) req.secondaryDepartmentIDs = secondary
-        await updateMachineUser(req)
-        message.success('保存成功')
-      } else {
-        await createMachineUser({
-          name: values.name,
-          description: values.description || '',
-          primaryDepartmentID: values.primaryDepartmentID,
-          secondaryDepartmentIDs: values.secondaryDepartmentIDs || [],
-        })
-        message.success('创建成功')
-      }
-      setModalOpen(false)
-      void fetchData()
-      // 在详情 Drawer 内编辑并保存后，同步刷新详情，保证部门/名称/描述展示最新
-      if (detailOpen && editing && detail && detail.machineUserID === editing.machineUserID) {
-        getMachineUserDetail(editing.machineUserID).then(setDetail).catch(() => {})
-      }
-    } catch {
-      /* 校验或请求失败 */
-    } finally {
-      setSubmitLoading(false)
-    }
-  }
-
-  // 供 StatusSwitch 使用：await 接口成功后刷新；失败向上抛（StatusSwitch 捕获后不翻转 checked）。
-  // 成功提示由 StatusSwitch 统一给出，此处不再重复 message.success。
-  const toggleSuspended = async (record: TenantMachineUserItem, next: UserStatus) => {
-    await updateMachineUserStatus(record.machineUserID, next)
-    await fetchData()
-  }
-
-  const handleDelete = async (record: TenantMachineUserItem) => {
-    await deleteMachineUser(record.machineUserID)
-    message.success('删除成功')
-    void fetchData()
-  }
-
-  const openDetail = async (record: TenantMachineUserItem) => {
-    setDetailOpen(true)
-    setActiveRecord(record)
-    setDetailLoading(true)
-    setDetail(null)
-    setMachineKeys([])
-    setMachineKeysTotal(0)
-    setMachineKeysLoading(true)
-    try {
-      const [d, keys] = await Promise.all([
-        getMachineUserDetail(record.machineUserID),
-        getApiKeyPageList({ machineUserID: record.machineUserID, page: 1, pageSize: 50 }).catch(() => ({ list: [], total: 0 })),
-      ])
-      setDetail(d)
-      setMachineKeys(keys?.list || [])
-      setMachineKeysTotal(keys?.total || 0)
-    } catch {
-      /* 拦截器已提示 */
-    } finally {
-      setDetailLoading(false)
-      setMachineKeysLoading(false)
-    }
-  }
-
-  const columns: ColumnsType<TenantMachineUserItem> = [
-    nameColumn<TenantMachineUserItem>({
-      title: '名称',
-      dataIndex: 'name',
-      onClick: (r) => void openDetail(r),
-    }),
-    textColumn<TenantMachineUserItem>({ title: '主部门', dataIndex: 'primaryDepartmentName', width: NAME_COL_WIDTH }),
-    textColumn<TenantMachineUserItem>({ title: '描述', dataIndex: 'description', width: TEXT_COL_WIDTH }),
-    {
-      title: '状态',
-      dataIndex: 'status',
-      key: 'status',
-      width: STATUS_COL_WIDTH,
-      render: (v: UserStatus, r) => (
-        <StatusSwitch
-          checked={v === 'active'}
-          checkedChildren="启用"
-          unCheckedChildren="挂起"
-          confirmTitle={v === 'active' ? '挂起该服务账号？' : '启用该服务账号？'}
-          confirmContent={
-            v === 'active'
-              ? '挂起后该服务账号的 API 密钥将无法调用，相关集成会立即中断。'
-              : '启用后该服务账号的 API 密钥可恢复调用。'
-          }
-          onConfirmChange={(next) => toggleSuspended(r, next ? 'active' : 'suspended')}
-        />
-      ),
-    },
-    timeColumn<TenantMachineUserItem>({ title: '创建时间', dataIndex: 'createdAt' }),
-    timeColumn<TenantMachineUserItem>({ title: '更新时间', dataIndex: 'updatedAt' }),
-    actionColumn<TenantMachineUserItem>({
-      max: 3,
-      variant: 'icon',
-      actions: (r) => [
-        { key: 'edit', label: '编辑', icon: <EditOutlined />, onClick: () => void openEdit(r) },
-        {
-          key: 'delete',
-          label: '删除',
-          danger: true,
-          icon: <DeleteOutlined />,
-          confirm: '确认删除该服务账号？删除前须先删除其全部 API 密钥。',
-          onClick: () => void handleDelete(r),
-        },
-      ],
-    }),
-  ]
-
-  const keyColumns: ColumnsType<TenantApiKeyItem> = [
-    textColumn<TenantApiKeyItem>({ title: '名称', dataIndex: 'name', width: NAME_COL_WIDTH }),
-    textColumn<TenantApiKeyItem>({ title: '前缀', dataIndex: 'keyPrefix', width: CODE_COL_WIDTH, monospace: true }),
-    { title: '状态', key: 'status', width: STATUS_COL_WIDTH, render: (_: unknown, r) => <KeyStateTag {...r} /> },
-    timeColumn<TenantApiKeyItem>({ title: '过期时间', dataIndex: 'expiredAt', placeholder: '永不过期' }),
-    timeColumn<TenantApiKeyItem>({ title: '创建时间', dataIndex: 'createdAt' }),
-    timeColumn<TenantApiKeyItem>({ title: '更新时间', dataIndex: 'updatedAt' }),
-  ]
-
-  return (
-    <>
-      <Table<TenantMachineUserItem>
-        rowKey="machineUserID"
-        columns={columns}
-        dataSource={data}
-        loading={loading}
-        tableLayout="fixed"
-        scroll={tableScrollX(columns)}
-        pagination={{
-          current: page,
-          pageSize,
-          total,
-          showSizeChanger: true,
-          showTotal: (t) => `共 ${t} 条`,
-          onChange: (p, ps) => {
-            setPage(p)
-            setPageSize(ps)
-          },
-        }}
-      />
-
-      {/* 新建 / 编辑服务账号 */}
-      <Modal
-        title={editing ? '编辑服务账号' : '新建服务账号'}
-        open={modalOpen}
-        onOk={() => void submitMachine()}
-        onCancel={() => setModalOpen(false)}
-        confirmLoading={submitLoading}
-        destroyOnClose
-        width={560}
-      >
-        <Form form={form} layout="vertical">
-          <Form.Item name="name" label="名称" rules={[{ required: true, message: '请输入名称' }]}>
-            <Input placeholder="如：CI 构建服务" />
-          </Form.Item>
-          <Form.Item name="primaryDepartmentID" label="主部门" rules={[{ required: true, message: '请选择主部门' }]}>
-            <TreeSelect
-              treeData={toTreeSelect(deptTree)}
-              treeDefaultExpandAll
-              placeholder="选择主部门（行政归属，唯一；服务账号必须从属部门）"
-            />
-          </Form.Item>
-          <Form.Item name="secondaryDepartmentIDs" label="参与部门">
-            <TreeSelect
-              treeData={toTreeSelect(deptTree)}
-              treeDefaultExpandAll
-              multiple
-              allowClear
-              placeholder="选择参与部门（可多个，可留空）"
-            />
-          </Form.Item>
-          <Form.Item name="description" label="描述">
-            <Input.TextArea rows={3} placeholder="选填" />
-          </Form.Item>
-          <div style={{ color: tokens.textPlaceholder, fontSize: 12 }}>服务账号不可登录；必须从属主部门（可多条参与部门）；仅可被授予普通角色。</div>
-        </Form>
-      </Modal>
-
-      {/* 详情 Drawer：基础信息 + 所属部门 + 已授权角色 + API 密钥只读列表 */}
-      <Drawer title="服务账号详情" width={680} open={detailOpen} onClose={() => { setDetailOpen(false); setActiveRecord(null) }} destroyOnClose={false}>
-        {detailLoading ? (
-          <div style={{ padding: 60, textAlign: 'center', color: tokens.textPlaceholder }}>加载中...</div>
-        ) : detail ? (
-          <Tabs
-            items={[
-              { key: 'info', label: '基础信息', children: <MachineDetailInfo detail={detail} /> },
-              {
-                key: 'dept',
-                label: '所属部门',
-                children: (
-                  <Space direction="vertical" size={12} style={{ width: '100%' }}>
-                    <DeptRow label="主部门" relation="primary" depts={pickDepts(detail.departments, 'primary')} />
-                    <DeptRow label="参与部门" relation="secondary" depts={pickDepts(detail.departments, 'secondary')} />
-                    <div style={{ color: tokens.textPlaceholder, fontSize: 12 }}>
-                      主部门唯一且服务账号必须从属部门；参与部门可多条（可清空）。部门调整请使用「编辑」（主/参与部门全量维护）。
-                    </div>
-                    <Button type="primary" onClick={() => activeRecord && void openEdit(activeRecord)}>
-                      编辑
-                    </Button>
-                  </Space>
-                ),
-              },
-              {
-                key: 'role',
-                label: '已授权角色',
-                children: <RoleAssignEditor kind="machine" subjectID={detail.machineUserID} onSaved={() => void fetchData()} />,
-              },
-              {
-                key: 'keys',
-                label: 'API 密钥',
-                children: (
-                  <Space direction="vertical" size={12} style={{ width: '100%' }}>
-                    <div style={{ color: tokens.textPlaceholder, fontSize: 12 }}>
-                      以下为该服务账号的 API 密钥（只读），共 {machineKeysTotal} 条。密钥管理请前往「API密钥」模块。
-                      {machineKeysTotal > machineKeys.length
-                        ? `详情内仅展示最近 ${machineKeys.length} 条，完整列表请在「API密钥」模块按该服务账号筛选查看。`
-                        : ''}
-                    </div>
-                    <Table<TenantApiKeyItem>
-                      rowKey="keyID"
-                      columns={keyColumns}
-                      dataSource={machineKeys}
-                      loading={machineKeysLoading}
-                      size="small"
-                      pagination={false}
-                      tableLayout="fixed"
-                      scroll={tableScrollX(keyColumns)}
-                    />
-                  </Space>
-                ),
-              },
-            ]}
-          />
-        ) : null}
-      </Drawer>
-    </>
-  )
-}
-
-function MachineDetailInfo({ detail }: { detail: TenantMachineUserDetail }) {
-  return (
-    <Space direction="vertical" size={12} style={{ width: '100%' }}>
-      <Space>
-        <Avatar size={48}>{detail.name?.charAt(0)?.toUpperCase() || 'S'}</Avatar>
-        <Space direction="vertical" size={0}>
-          <span style={{ fontWeight: 600, fontSize: 16 }}>{detail.name || '-'}</span>
-          <span style={{ color: tokens.textPlaceholder }}>服务账号</span>
-        </Space>
-      </Space>
-      <div>
-        <SuspendedTag value={detail.status} />
-        <span style={{ marginLeft: 8 }}>ID：{detail.machineUserID}</span>
-      </div>
-      <div>描述：{detail.description || '-'}</div>
-      <div>创建时间：{fmtTime(detail.createdAt)}</div>
-      <div style={{ color: tokens.textPlaceholder, fontSize: 12 }}>服务账号不可登录；所属部门见「所属部门」页签；仅可被授予普通角色。</div>
-    </Space>
-  )
-}
-
-// ==================== 页面容器：用户 / 服务账号 双 Tab ====================
-// 每个 Tab 一个 Provider；PageContainer 放在 Provider 内部渲染，使 summary（指标条）/ toolbar
-// （Tab + 搜索筛选）/ extra（刷新 + 新建）都能读到该 Tab 的列表数据，与列表同源、不新增接口请求。
-// Tab 切换用受控 activeKey，只渲染当前 Tab 的 Provider。
-const TABS = [
-  { key: 'user', label: '用户' },
-  { key: 'machine', label: '服务账号' },
-] as const
-
 function UsersToolbar() {
   const { departmentID, setDepartmentID, status, setStatus, setKeyword, setPage, deptTree } = useUsersState()
   return (
@@ -1102,112 +666,29 @@ function UsersExtra() {
   )
 }
 
-function ServiceAccountsToolbar() {
-  const { setKeyword, status, setStatus, setPage } = useServiceAccountsState()
-  return (
-    <Space wrap>
-      <Input.Search
-        allowClear
-        placeholder="按名称搜索"
-        prefix={<SearchOutlined />}
-        style={{ width: 260 }}
-        onSearch={(v) => {
-          setKeyword(v)
-          setPage(1)
-        }}
-      />
-      <Select
-        allowClear
-        placeholder="状态"
-        style={{ width: 110 }}
-        value={status}
-        onChange={(v: UserStatus | undefined) => {
-          setStatus(v)
-          setPage(1)
-        }}
-        options={[
-          { label: '启用', value: 'active' },
-          { label: '挂起', value: 'suspended' },
-        ]}
-      />
-    </Space>
-  )
-}
-
-function ServiceAccountsSummary() {
-  const { total, data, page, pageSize, status, keyword } = useServiceAccountsState()
-  const filters = [status ? (status === 'active' ? '启用' : '挂起') : '', keyword ? `关键词：${keyword}` : ''].filter(Boolean)
-  return (
-    <StatRow>
-      <StatCard label="服务账号总数" value={total} hint="当前筛选下返回总数" />
-      <StatCard label="本页数量" value={data.length} hint={`第 ${page} 页 · 每页 ${pageSize} 条`} />
-      <StatCard label="当前筛选" value={filters.length ? '已设置筛选' : '全部'} hint={filters.join(' · ') || '未设置筛选条件'} />
-    </StatRow>
-  )
-}
-
-function ServiceAccountsExtra() {
-  const { triggerCreate, fetchData } = useServiceAccountsState()
-  return (
-    <Space>
-      <Button icon={<ReloadOutlined />} onClick={() => void fetchData()}>
-        刷新
-      </Button>
-      <Button type="primary" icon={<PlusOutlined />} onClick={triggerCreate}>
-        新建服务账号
-      </Button>
-    </Space>
-  )
-}
-
-/** 在 Provider 内部渲染列表主体（读取同一份 context 状态）。 */
 function UsersPaneContainer() {
   return <UsersPane />
 }
 
-function ServiceAccountsPaneContainer() {
-  return <ServiceAccountsPane />
-}
-
+// ==================== 页面容器：用户管理（仅真实用户） ====================
+// 原「服务账号」Tab 已整体迁出为一级菜单「服务账号」（/service-account），用户管理只保留真实用户。
 export default function TenantUserPage() {
-  const [activeTab, setActiveTab] = useState<'user' | 'machine'>('user')
-  const tabsNode = (
-    <Tabs
-      activeKey={activeTab}
-      onChange={(k) => setActiveTab(k as 'user' | 'machine')}
-      items={TABS.map((t) => ({ key: t.key, label: t.label }))}
-    />
-  )
-  return activeTab === 'user' ? (
+  return (
     <UsersProvider>
       <PageContainer
         title="用户管理"
-        description="租户内的主体管理：真实用户（部门归属、角色分配与账号状态）与服务账号（机器主体，须从属主部门）"
+        description="租户内的真实用户：部门归属、角色分配与账号状态"
         summary={<UsersSummary />}
-        toolbar={tabsNode}
         extra={<UsersExtra />}
       >
         <UsersToolbar />
         <UsersPaneContainer />
       </PageContainer>
     </UsersProvider>
-  ) : (
-    <ServiceAccountsProvider>
-      <PageContainer
-        title="用户管理"
-        description="租户内的主体管理：真实用户（部门归属、角色分配与账号状态）与服务账号（机器主体，须从属主部门）"
-        summary={<ServiceAccountsSummary />}
-        toolbar={tabsNode}
-        extra={<ServiceAccountsExtra />}
-      >
-        <ServiceAccountsToolbar />
-        <ServiceAccountsPaneContainer />
-      </PageContainer>
-    </ServiceAccountsProvider>
   )
 }
 
-// pickDepts 按关系类型筛出部门列表（真实用户与机器服务账号通用）。
+// pickDepts 按关系类型筛出部门列表。
 function pickDepts<T extends { relationType: string }>(depts: T[], type: string): T[] {
   return (depts || []).filter((o) => o.relationType === type)
 }

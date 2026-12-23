@@ -7,15 +7,18 @@ import type {
   DeptNodeStatus,
   MenuTreeResp,
   PageListResp,
-  TenantApiKeyCreateReq,
-  TenantApiKeyCreateResp,
-  TenantApiKeyItem,
+  TenantApiResourceListResp,
   TenantDomainItem,
   TenantApplicationUsersListResp,
   TenantMachineUserCreateReq,
   TenantMachineUserDetail,
   TenantMachineUserItem,
   TenantMachineUserUpdateReq,
+  TenantServiceAccountCredentialCreateReq,
+  TenantServiceAccountCredentialCreateResp,
+  TenantServiceAccountCredentialItem,
+  TenantServiceAccountScopeItem,
+  TenantServiceAccountScopesUpdateReq,
   TenantRoleCreateReq,
   TenantRoleItem,
   TenantRoleMenuResp,
@@ -163,27 +166,36 @@ export const deleteDepartmentUser = (departmentID: string, userID: string) =>
 
 export type { DepartmentItem }
 
-/**
- * API 密钥分页列表（租户端，需系统管理能力 super）。
- * machineUserID 可选：传=该服务账号密钥；不传/空=租户全部密钥（「个人密钥/我的密钥」已下线，
- * 不传 machineUserID 不再代表当前用户本人密钥）。
- */
-export const getApiKeyPageList = (params?: {
-  page?: number
-  pageSize?: number
-  name?: string
-  machineUserID?: string
-}) => request.get<any, PageListResp<TenantApiKeyItem>>('/tenant/api-keys', { params })
+// ---------- 服务账号凭据（凭据只归属服务账号） ----------
 
-/** 创建 API 密钥（machineUserID 必填=归属服务账号；expiredAt=unix秒，缺省/0=永不过期；需系统管理能力 super） */
-export const createApiKey = (data: TenantApiKeyCreateReq) =>
-  request.post<any, TenantApiKeyCreateResp>('/tenant/api-keys', data)
+/** 某服务账号的凭据列表（不分页，按 createdAt 倒序；不返回 secret/hash）。 */
+export const getMachineUserCredentials = (machineUserID: string) =>
+  request.get<any, { list: TenantServiceAccountCredentialItem[]; total: number }>(
+    `/tenant/machine-users/${machineUserID}/credentials`,
+  )
 
-/** 吊销 API 密钥（需系统管理能力 super） */
-export const revokeApiKey = (apiKeyID: string) => request.post<any, string>(`/tenant/api-keys/${apiKeyID}/revoke`)
+/** 创建服务账号凭据：client_secret 的 secret 仅本次响应返回；public_key 传公开 JWK + keyAlgorithm。 */
+export const createMachineUserCredential = (machineUserID: string, data: TenantServiceAccountCredentialCreateReq) =>
+  request.post<any, TenantServiceAccountCredentialCreateResp>(
+    `/tenant/machine-users/${machineUserID}/credentials`,
+    data,
+  )
 
-/** 删除 API 密钥（需系统管理能力 super） */
-export const deleteApiKey = (apiKeyID: string) => request.delete<any, string>(`/tenant/api-keys/${apiKeyID}`)
+/** 撤销服务账号凭据（幂等：已撤销再次调用仍成功；不删行，保留审计）。 */
+export const revokeMachineUserCredential = (machineUserID: string, credentialID: string) =>
+  request.post<any, null>(`/tenant/machine-users/${machineUserID}/credentials/${credentialID}/revoke`)
+
+/** 服务账号的 API 权限（scope）授权：直接返回数组（含全部可授权资源，未授权 scopes=[]）。 */
+export const getMachineUserScopes = (machineUserID: string) =>
+  request.get<any, TenantServiceAccountScopeItem[]>(`/tenant/machine-users/${machineUserID}/scopes`)
+
+/** 全量替换服务账号的 scope 授权（PUT：空 scopes 等价于不授该资源）。 */
+export const updateMachineUserScopes = (machineUserID: string, data: TenantServiceAccountScopesUpdateReq) =>
+  request.put<any, null>(`/tenant/machine-users/${machineUserID}/scopes`, data)
+
+/** 租户端可授权 API 资源目录（启用、本租户可用；app-less 仅内置租户域资源）。 */
+export const getTenantApiResources = () =>
+  request.get<any, TenantApiResourceListResp>('/tenant/api-resources')
 
 /** 服务账号分页列表（租户内机器主体，user_type=machine；name=名称模糊，status=状态过滤（空串=不过滤）；条目含主部门 primaryDepartmentID/primaryDepartmentName） */
 export const getMachineUserPageList = (params?: {
@@ -215,7 +227,7 @@ export const updateMachineUser = (data: TenantMachineUserUpdateReq) => {
 export const updateMachineUserStatus = (machineUserID: string, status: UserStatus) =>
   request.patch<any, string>(`/tenant/machine-users/${machineUserID}`, { status })
 
-/** 删除服务账号（须先删除其全部 API 密钥） */
+/** 删除服务账号（仍有未撤销且未过期的凭据时被拒：请先撤销全部有效凭据） */
 export const deleteMachineUser = (machineUserID: string) =>
   request.delete<any, string>(`/tenant/machine-users/${machineUserID}`)
 
