@@ -1,5 +1,21 @@
 # Changelog
 
+## [v0.5.4] - 2026-12-23
+
+### Features
+
+- **deploy**: add k3s kustomize manifests (#156)
+
+### Fixes
+
+- **oidc**: refresh 轮换保留 client 归属与 issuer (#157)
+
+### Docs
+
+- **integration**: split onboarding into two paths and add diagrams (#155)
+
+**Full Changelog**: https://github.com/morehao/ark-iam/compare/v0.5.3...v0.5.4
+
 ## [v0.5.3] - 2026-12-17
 
 ### Features
