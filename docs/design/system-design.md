@@ -45,9 +45,9 @@
 | **租户自定义域名（多 issuer）** | 专属（D）租户可绑定自有域名，issuer 为 `https://<primary 域名>/oidc`；同一租户的 primary 与 alias 域名共享一套登录与同一个 issuer，平台/中央仍使用配置的静态 issuer |
 | **多应用管理** | 平台统一管理应用、OAuth 客户端、令牌策略 |
 | **统一身份模型** | 自然人（跨租户）与租户成员（租户内）两级身份 |
-| **统一权限模型** | 角色（Role）— 菜单（Menu）；资源级 scope 授权不由 IAM 承载（业务权限点归业务应用，见 §8） |
+| **统一权限模型** | 角色（Role）— 菜单（Menu）；另设 API 资源目录（`iam_api_resource`）与每服务账号的 scope 授权（`iam_service_account_scope`）供机器 token 判定（业务权限点仍归业务应用，见 §8） |
 | **统一登出（SLO）** | 一处登出、处处登出，含标准 Back-Channel Logout |
-| **机器凭证** | 支持 API Key / client_credentials 的服务间认证 |
+| **机器凭证** | 服务账号 `client_credentials`（`client_secret` / `private_key_jwt`）+ `resource` / `scope` / `groups` 的服务间认证 |
 | **可审计** | 登录日志、操作审计日志统一落库 |
 | **可扩展** | 支持接入外部身份源（Connector）与第三方应用 |
 
@@ -94,7 +94,7 @@
 > `dao/`、`model/`、`object/` **不在应用内**：跨应用共享的实体 / 访问器 / 对象统一在 `pkg/dao`、`pkg/model`、`pkg/object`（模块路径已表达域名，不再套业务域容器）。
 
 - **领域层容器**：绑定框架/协议的领域逻辑放应用内 `internal/core/<域>`（当前仅 auth 的 `internal/core/oidcop`——OP 侧 `op.Storage` 适配 / 协议态 / 持久化 / 客户端适配）；可复用的领域不变式下沉 `pkg/core/<域>`（当前 `person`/`user`/`tenant`/`application`/`menu`/`connector`，以及承载域名 7 态状态机与 D 租户 onboard/offboard 事务编排的 `tenantdomain`），与 `internal/core/<域>` 对称。`core` 只承载领域逻辑，禁止放工具与辅助代码。
-- **基础能力**：凭证（口令强度 / 临时口令 / API Key·client secret·refresh token 的生成与摘要）统一在 `pkg/credential`（全系统只允许一份摘要实现）；请求级身份的读写契约在 `pkg/identity`（中间件写、业务/策略层读）；**请求级 issuer 的读写契约在 `pkg/oidcctx`**（入口中间件写、OP/鉴权/`/config.json` 读，缺失即 fail-closed）；OIDC 鉴权中间件在 `pkg/middleware/oidc_auth.go`；RP 侧 OIDC 能力（公钥来源装配 + back-channel logout 接收端）在 `pkg/oidckit`；按 Host 解析 issuer 的运行时在 `pkg/appassembly/hostresolve.go`；内置数据的**一次性**初始化引导在 `pkg/seed.Bootstrap`（触发入口 `apps/auth` 的 `svcinstall`，见 §4.5）；操作审计在 `pkg/audit`；
+- **基础能力**：凭证（口令强度 / 临时口令 / 服务账号凭据（client_secret）·client secret·refresh token 的生成与摘要）统一在 `pkg/credential`（全系统只允许一份摘要实现）；请求级身份的读写契约在 `pkg/identity`（中间件写、业务/策略层读）；**请求级 issuer 的读写契约在 `pkg/oidcctx`**（入口中间件写、OP/鉴权/`/config.json` 读，缺失即 fail-closed）；OIDC 鉴权中间件在 `pkg/middleware/oidc_auth.go`；RP 侧 OIDC 能力（公钥来源装配 + back-channel logout 接收端）在 `pkg/oidckit`；按 Host 解析 issuer 的运行时在 `pkg/appassembly/hostresolve.go`；内置数据的**一次性**初始化引导在 `pkg/seed.Bootstrap`（触发入口 `apps/auth` 的 `svcinstall`，见 §4.5）；操作审计在 `pkg/audit`；
 - 服务层依赖接口 + 构造函数注入，控制器统一 `gincontext.Success/Fail` 返回 `{code, requestID, msg, data}` 信封；
 - 数据库访问基于 GORM，事务用 `dbclient.IamDB(ctx).Transaction(...)` 封装。
 
@@ -120,8 +120,8 @@
 | 应用 | 服务标识 | 独立端口 | 职责 | 主要领域 |
 |---|---|---|---|---|
 | **auth** | `auth` | 8081 | 认证网关：登录 / 注册 / 令牌 / OIDC Provider / SSO / SLO / Connector / **系统初始化引导（`/install/*`，R3 专用前缀）**；自助注册与建租户收口在 `/oidc/registerPerson` + `/oidc/createTenant`。**独立进程恒为单 issuer**：issuer 取 `oidc.issuer`，不做 Host 解析 | person、user（成员）、tenant_invite、refresh_token、session、connector、user_identity |
-| **platformadmin** | `platform` | 8082 | 平台管理：租户（建租户时自动创建内置管理员、可重置其口令；D 租户另有 offboard）/ 菜单 / 应用 / OAuth 客户端 / **域名（7 态动作端点）** / **console binding（enable/disable）** / 租户应用 / 审计；**不提供 users / roles / api-keys 接口**（用户与角色管理全在租户端） | tenant、domain、console_binding、menu、application、application_client、tenant_application、audit_log |
-| **tenantadmin** | `tenant` | 8083 | 租户自服务：部门架构 / 用户与角色 / 服务账号 / 加入邀请 / API 密钥 / 租户菜单 / **应用准入（成员 × 应用）**。**独立进程恒为单 issuer** | department、department_user、user、tenant_invite、role、api_key、user_application |
+| **platformadmin** | `platform` | 8082 | 平台管理：租户（建租户时自动创建内置管理员、可重置其口令；D 租户另有 offboard）/ 菜单 / 应用 / OAuth 客户端 / **域名（7 态动作端点）** / **console binding（enable/disable）** / 租户应用 / 审计；**不提供 users / roles 接口**（用户与角色管理全在租户端）；**新增 `/v1/platform/api-resources`（API 资源目录）** | tenant、domain、console_binding、menu、application、application_client、tenant_application、audit_log |
+| **tenantadmin** | `tenant` | 8083 | 租户自服务：部门架构 / 用户与角色 / 服务账号（含凭据 / scope）/ 加入邀请 / 租户菜单 / **应用准入（成员 × 应用）**。**独立进程恒为单 issuer** | department、department_user、user、tenant_invite、role、service_account_credential、service_account_scope、user_application |
 | **gateway** | 聚合 | 8100 | 单体聚合部署，挂载 auth + platformadmin + tenantadmin + 目录域（`DomainDirectory`）；`oidc.issuer` 取本进程地址（如 `http://localhost:8100/oidc`）。**只有它挂 Host 解析中间件（v3 常开、开关 `oidc.enableHostBinding` 已删），按请求 Host 选用 D 租户 issuer（多 issuer）；按 `pinnedTenant`/`dedicatedD` 决定作公共 gateway 或 D 专用实例** | 无独立业务 |
 
 > 只读目录 API（`/v1/rp/directory/*`，服务标识段 `rp`）由 `pkg/appassembly` 的 `DomainDirectory` 域实现：`gateway` 全量挂载（`Domains=nil`）时经 `app.MountDirectory` 挂到 `/v1/rp`；没有独立的目录进程。
@@ -196,7 +196,7 @@ app.MountConfig(engine, "/")    // 挂 /config.json 运行时配置端点（仅�
 - **JSON 列必须显式化**：列一律 `type:json` 且 `serializer:json` + **具名载具类型**（如 `RoleTemplateItemList`、`ConnectorConfig`、`RedirectURIList`），禁止 `datatypes.JSON`、`json.RawMessage`、`[]byte`、`map[string]any`、`any` 承载；写路径只允许 `Create(entity)` 与 `pkg/dao.UpdateFields`（`Select(fields).Updates(entity)`），**禁止** `UpdateMap`、`Update("col", v)`、`UpdateColumn` 写 JSON 列（它们绕过 serializer，会静默写入脏值）；nil 切片入库前归一为空切片；
 - 关联表（多对多）独立建表：`user_role`、`role_menu`、`department_user`；
 - **唯一性一律用部分唯一索引表达**（`WHERE deleted_at IS NULL`，软删后可重建同名记录）：GORM AutoMigrate 不支持部分索引，事实源是 `pkg/model/automigrate.go` 的幂等 DDL。多 issuer 相关的唯一性都带作用域——域名 host（排除 `released`）、每租户至多一个 active primary、`iam_application_client (issuer, code)`、`iam_console_binding (host, kind)`、`iam_session (issuer, session_id)`、`iam_tenant.issuer`（仅 dedicated 且非空）；
-- 令牌/密钥类敏感字段只存**哈希**（`refresh_token.token`、`application_client_secret.value_hash`、`api_key.key_hash`）；
+- 令牌/密钥类敏感字段只存**哈希**（`refresh_token.token`、`application_client_secret.value_hash`、`service_account_credential.secret_hash`）；
 - 空值可空标识字段存 `NULL`（`person.username/primary_email/primary_phone` 均为可空指针，配唯一索引），避免唯一索引撞空串；可空时间一律用 `*time.Time`（无值即 `NULL`），禁止 `sql.NullTime` 等 `database/sql` 可空包装类型；
 - **Schema 按新项目处理**：`AutoMigrate` 只新增缺失的表/列/索引，**不删不改**既有结构；列/表下线即彻底删代码，旧库残留列属预期，处置方式是删库重建（见 §4.5、[run-and-deploy.md](run-and-deploy.md)）。
 
@@ -204,7 +204,7 @@ app.MountConfig(engine, "/")    // 挂 /config.json 运行时配置端点（仅�
 
 > **本图为精简版实体关系图：每张表只列主键（`PK`）与逻辑外键（`FK`），不罗列普通字段**（完整字段清单见 §4.3 表说明），避免整库全字段堆叠后过于密集。连线两端标注 `1 : N` 关系基数。
 
-> 图中实体名即**物理表名**（统一 `iam_` 前缀，`iam_user` 亦然——历史上曾是 `user`/`tenant_user`，2026-11 已统一为 `iam_user`；`user` 是 PostgreSQL 保留字，注解与业务里沿用逻辑名 `user`，由 golib gormdao 按方言给 `iam_user` 及相关列加引号）。正文叙述为可读性沿用去掉 `iam_` 前缀的逻辑名（如 `domain` 即 `iam_domain`、`console_binding` 即 `iam_console_binding`、`session` 即 `iam_session`、`user` 即 `iam_user`），二者指向同一张表。所有表主键统一为 `varchar(36)` UUID v7（`gormdao.BaseEntity.StringID`）；`created_at/updated_at/deleted_at` 为所有表共有（`gormdao.BaseEntity`），`created_by/updated_by/deleted_by` 只在显式声明这几列的表上出现——这些通用列在图中省略，详见 §4.3。`iam_user.user_id` 与 `iam_department_user.user_id`、`iam_user_role.user_id`、`iam_user_application.user_id`、`iam_api_key.owner_user_id` 指向的都是 `iam_user`（**准入的主体是租户账号，不是自然人**：同一自然人在两个租户里的准入互不相干）。
+> 图中实体名即**物理表名**（统一 `iam_` 前缀，`iam_user` 亦然——历史上曾是 `user`/`tenant_user`，2026-11 已统一为 `iam_user`；`user` 是 PostgreSQL 保留字，注解与业务里沿用逻辑名 `user`，由 golib gormdao 按方言给 `iam_user` 及相关列加引号）。正文叙述为可读性沿用去掉 `iam_` 前缀的逻辑名（如 `domain` 即 `iam_domain`、`console_binding` 即 `iam_console_binding`、`session` 即 `iam_session`、`user` 即 `iam_user`），二者指向同一张表。所有表主键统一为 `varchar(36)` UUID v7（`gormdao.BaseEntity.StringID`）；`created_at/updated_at/deleted_at` 为所有表共有（`gormdao.BaseEntity`），`created_by/updated_by/deleted_by` 只在显式声明这几列的表上出现——这些通用列在图中省略，详见 §4.3。`iam_user.user_id` 与 `iam_department_user.user_id`、`iam_user_role.user_id`、`iam_user_application.user_id`、`iam_service_account_credential.service_account_id`、`iam_service_account_scope.service_account_id` 指向的都是 `iam_user`（**准入的主体是租户账号，不是自然人**：同一自然人在两个租户里的准入互不相干）。
 >
 > 多 issuer 相关的四张表在三处细节上不同于普通租户表：`iam_domain` 的 `domain` 是唯一键（部分唯一，排除 `released`），`alias` 行经 `target_domain_id` 指向同租户的 `primary` 行；`iam_console_binding` 的 `tenant_id` 是**真实租户 id**（平台行写平台种子租户 `t_platform` 的 id，不用字面量 `platform`），`(host, kind)` 唯一；`iam_session` 以 `(issuer, session_id)` 唯一、`iam_refresh_token` 以 `(issuer, token)` 定位；`iam_application_client` 以 `(issuer, code)` 唯一。`iam_domain` 与 `iam_console_binding` 都保留 `tenant_id` 列但读取走**跨租户作用域**、写入走该行自身租户的显式作用域（见 §7.1）。另有 `iam_domain_ownership`（C3 历史归属账本，无 `tenant_id`、登记为 skip 表、`(scope, value)` 全局唯一）与 `iam_domain_issuer_retirement`（切主域后旧 issuer 的只读验签窗口，含 `tenant_id`）两张多 issuer 配套表，见 §4.3。
 
@@ -236,8 +236,10 @@ erDiagram
     iam_tenant ||--o{ iam_console_binding : "1:N"
     iam_tenant ||--o{ iam_domain_issuer_retirement : "1:N 退下的旧 issuer"
     iam_person ||--o{ iam_person_email_verification : "1:N 可信邮箱"
-    iam_tenant ||--o{ iam_api_key : "1:N"
-    iam_user ||--o{ iam_api_key : "1:N 归属主体"
+    iam_user ||--o{ iam_service_account_credential : "1:N 服务账号凭据"
+    iam_user ||--o{ iam_service_account_scope : "1:N scope 授权"
+    iam_api_resource ||--o{ iam_service_account_scope : "1:N 按资源授予"
+    iam_application |o--o{ iam_api_resource : "0..1 可选绑定应用"
     iam_person ||--o{ iam_refresh_token : "1:N"
     iam_person ||--o{ iam_session : "1:N"
     iam_person ||--o{ iam_user_login_log : "1:N"
@@ -337,10 +339,20 @@ erDiagram
         string id PK
         string person_id FK
     }
-    iam_api_key {
+    iam_service_account_credential {
         string id PK
         string tenant_id FK
-        string owner_user_id FK
+        string service_account_id FK
+    }
+    iam_api_resource {
+        string id PK
+        string app_id FK
+    }
+    iam_service_account_scope {
+        string id PK
+        string tenant_id FK
+        string service_account_id FK
+        string resource_id FK
     }
     iam_refresh_token {
         string id PK
@@ -375,7 +387,7 @@ erDiagram
 | 表 | 说明 |
 |---|---|
 | `iam_person` | **自然人**：全局唯一身份。username / primary_email / primary_phone 可空且全局唯一（NULL 不撞唯一索引）；密码 bcrypt 哈希；`password_status`（`PasswordStatus`：normal/must_change）标识"临时密码 / 被重置后必须先改密"（登录链路据此拦截）；`status`（`PersonStatus`：active/suspended）全局挂起 |
-| `iam_user` | **租户账号**（领域实体 `UserEntity`，物理表名 `iam_user`；`user` 是 PG 保留字，注解/叙述沿用逻辑名 `user`，由 gormdao 按方言给表名与列加引号）：member=真实用户（person × tenant 成员记录，可登录/入部门）；machine=服务账号（`person_id` 恒空，不可登录/无自然人/不可任部门负责人，但**从属部门**：主部门 primary 必填 + 参与部门 secondary 可多条，仅作角色主体与 API Key 归属）；`source` 区分 builtin（随租户创建由系统生成：平台建租户的管理员 / 自助开通租户的 owner / 首次引导写入的内置管理员）与 manual；`owner_type`（`OwnerType`：owner/normal）仅真实用户可持有；租户内资料仅 name/description/avatar |
+| `iam_user` | **租户账号**（领域实体 `UserEntity`，物理表名 `iam_user`；`user` 是 PG 保留字，注解/叙述沿用逻辑名 `user`，由 gormdao 按方言给表名与列加引号）：member=真实用户（person × tenant 成员记录，可登录/入部门）；machine=服务账号（`person_id` 恒空，不可登录/无自然人/不可任部门负责人，但**从属部门**：主部门 primary 必填 + 参与部门 secondary 可多条，仅作角色主体与凭据归属）；`source` 区分 builtin（随租户创建由系统生成：平台建租户的管理员 / 自助开通租户的 owner / 首次引导写入的内置管理员）与 manual；`owner_type`（`OwnerType`：owner/normal）仅真实用户可持有；租户内资料仅 name/description/avatar |
 | `iam_user_identity` | 外部身份关联：person 在外部 IdP（Connector）的身份映射，`external_subject` 为外部主体标识 |
 | `iam_user_login_log` | 登录日志：记录每次登录的时间/IP/UA/类型 |
 | `iam_person_email_verification` | **可信邮箱验证记录**（v3 §5.8 B1 / 邮箱域发现 S10 的前置）：`(person_id, normalized_email)` 唯一（同邮箱对同一 person 至多一条当前记录，换绑 = revoke 旧行 + 新增），`state`（`PersonEmailVerificationState`：`verified` 当前生效 / `pending` 已发起未完成不可信 / `revoked` 已撤销）；验证 token 只存 `sha256` 摘要（`token_hash`，明文仅在发信一次出现、绝不落库/日志），`expires_at`/`consumed_at` 支持过期与一次性消费。`OP` 的 `primary_email` 不作为控制权证明，故需本表独立验证态。本表**无 `tenant_id` 列**（身份域全局，按 `person_id` 归属），登记在 `pkg/dbclient` 的 `tenantScopeSkipTables` |
@@ -384,7 +396,7 @@ erDiagram
 
 | 表 | 说明 |
 |---|---|
-| `iam_tenant` | 租户：`type` 分 customer/platform（分类标识，不参与隔离判定）；`code` 由服务端自动生成（`t_<12 位随机 hex>`，首次引导写入的平台租户固定为 `t_platform`），创建后不可改、未删除行内唯一；`status` 三值（`TenantStatus`：`provisioning` 建租中不可签发 / `active` 可服务 / `suspended` 已挂起）——`IsActive()` **只认 `active`**，登录租户列表、令牌签发、API Key 鉴权均按它 fail-closed，且是字段权威矩阵里的 `immutable`（平台租户被挂起会整栈失联，控制台拒写）；`isolation_mode`（`TenantIsolationMode`：`dedicated` 专属 = 自定义域 + 独立 issuer / `shared` 共享 = 中央 issuer）只在建租时写入，通用控制台 PUT 不可改；`issuer` 是 D 租户的**派生缓存**（事实源是 `iam_domain` 的 active primary 行），平台/共享租户为空；`domain_epoch` 是域名/issuer 变更版本号 |
+| `iam_tenant` | 租户：`type` 分 customer/platform（分类标识，不参与隔离判定）；`code` 由服务端自动生成（`t_<12 位随机 hex>`，首次引导写入的平台租户固定为 `t_platform`），创建后不可改、未删除行内唯一；`status` 三值（`TenantStatus`：`provisioning` 建租中不可签发 / `active` 可服务 / `suspended` 已挂起）——`IsActive()` **只认 `active`**，登录租户列表、令牌签发（含服务账号 token）均按它 fail-closed，且是字段权威矩阵里的 `immutable`（平台租户被挂起会整栈失联，控制台拒写）；`isolation_mode`（`TenantIsolationMode`：`dedicated` 专属 = 自定义域 + 独立 issuer / `shared` 共享 = 中央 issuer）只在建租时写入，通用控制台 PUT 不可改；`issuer` 是 D 租户的**派生缓存**（事实源是 `iam_domain` 的 active primary 行），平台/共享租户为空；`domain_epoch` 是域名/issuer 变更版本号 |
 | `iam_tenant_invite` | 加入邀请：通道 B 的凭据，`code` 邀请码 + `status`（pending/accepted/revoked）+ 可空 `expires_at` |
 | `iam_tenant_application` | **订阅层**：租户-应用开通关系，`status` 开通状态（无 `config` / `granted_scope` 通用 JSON 列）。订阅是**准入的上界**：订阅不满足时该应用下的准入必然无效，但准入行**不做级联删除**（重新订阅即恢复，见权限域 `iam_user_application` 与 §5.4） |
 | `iam_domain` | **域名（Host → 租户 → issuer 的事实源）**：`domain` 是裸 host 字面量（入库只做去空白 + 小写归一，不剥离 scheme/端口/路径——调用方须传裸 host；国际化域名按其 punycode 形式传入）；`domain_role` 为 `primary` 主域（issuer 来源，每租户至多一个 active）/ `alias` 别名（经 `target_domain_id` 指向同租户 primary，命中即 302，不签 token）/ `discovery` 纯邮箱域发现（只登记邮箱域用于归属发现，不接 HTTP、不 302、不派生 issuer、不发 binding）/ `branded` 品牌域（预留角色，无写入路径）；`domain_usage` 为 `login` 登录宿主 / `email` 邮箱域 / `both`（**角色×用途约束**：`discovery` 必须 `usage=email` 且禁设 target；`usage=email` 只允许 `discovery`；`primary` 必须 `login`/`both`；`discovery` 允许从 `verified` 直接 active、跳过 tls_ready）；`status` 是单一状态机 7 态（`draft` → `verified` → `tls_ready` → `active` → `disabled` → `retired` → `released`，`active` 是唯一可用态，`retired` 作为墓碑仍占 host，`released` 为终态可重新登记）；`verification_method`（manual/dns_txt）与 `verification_token`、`verified_at`、`tls_ready_at`、`retired_at`、`released_at`、`release_approval`（正式 release 的审批单号）、`retire_reason` 记录每次流转的留证。**租户作用域**：本表含 `tenant_id` 但**不**登记 `tenantScopeSkipTables`，读取一律显式声明作用域（`ExplicitTenantContext` / `CrossTenantContext`），写入用该行自身租户的显式作用域——`tenant_id` 表达「域名归谁」，与「谁在操作」无关；唯一约束与索引语义见本节末「关键唯一约束与索引（多 issuer）」 |
@@ -409,7 +421,7 @@ erDiagram
 | `iam_user_role` | **授权层**：用户-角色关联（授权**不产生**可用性：有角色而无准入仍不可用；反之写角色会**自动补**准入，撤销角色**不**回撤准入） |
 | `iam_role_menu` | 角色-菜单关联（可访问菜单） |
 
-> 业务权限点不由 IAM 承载：schema 里没有 `scope` / `resource` / `role_scope` 与 `system`（冗余配置）表，`AutoMigrate` 不创建，代码全仓零引用。
+> 业务权限点不由 IAM 承载：**业务级**的 `role_scope` 与 `system`（冗余配置）表仍不存在。P0 新增的 `iam_api_resource` / `iam_service_account_scope` 只承载**机器 token 的 API 资源目录与 scope 授权**（不是业务策略引擎）；`iam_api_resource` 为全局表（登记在 `tenantScopeSkipTables`）。
 
 #### 应用与客户端域（OIDC）
 
@@ -418,7 +430,9 @@ erDiagram
 | `iam_application` | 业务应用定义：编码/名称/描述/来源（`source`：builtin/first_party/third_party）/状态/排序/两个**入口策略**具名枚举开关列（`allow_person_create_tenant` 通道 A：`AppPersonCreateTenantPolicy`、`allow_join_by_invite` 通道 B：`AppJoinByInvitePolicy`，取值 enable/disable；NULL ≡ disable，判定见 §5.1）/`seed_key`（内置应用的种子身份键）/`role_template`（**应用角色模板**：`RoleTemplateItemList`（`[{code,name}]`，`serializer:json`），本应用对外的契约角色清单，见 §5.4；平台侧维护，`create_only`）/**归属** `owner_type`（`AppOwnerType`：platform/tenant）+ `owner_tenant_id`（归属租户 id，`owner_type=tenant` 时非空；内置应用归属平台租户 `t_platform`）——决定**菜单维护权**：只有归属租户能维护该应用菜单，两列均 immutable（见 §4.5）。控制台只能创建 `third_party`（归属租户由创建入参指定） |
 | `iam_application_client` | **OAuth/OIDC 客户端**：`code` 即 `client_id`（创建时必填，`^[a-z][a-z_]*$`：小写字母开头，仅小写字母与下划线）、`app_id` 归属、**`issuer` 所属 issuer**（平台 client 绑平台 issuer、D client 绑 D issuer；**创建后不可变**，update 不写该列）、redirect_uris / post_logout_redirect_uris、grant_types、token_endpoint_auth_method、`require_pkce`/`require_auth_time`（`ClientPKCEPolicy`/`ClientAuthTimeClaimPolicy`，enable/disable）、令牌 TTL、来源（`source`）。唯一键是 **`(issuer, code)`**（未删除行）——同一个 `client_id` 可以在不同 issuer 下并存，因此 issuer 是 client 的隔离维度；内置的 `platform_admin_web` / `tenant_admin_web` 绑平台 issuer，D 租户控制台的 client 是 `tenant_console`（primary activate 同事务创建，绑该租户 issuer） |
 | `iam_application_client_secret` | 客户端密钥：只存哈希（`value_hash`）+ 前缀（`value_prefix`），支持过期/吊销 |
-| `iam_api_key` | API Key 机器凭证：只存哈希（`key_hash`）+ 前缀（`key_prefix`，明文前 7 位，仅列表展示），支持过期/吊销；`owner_user_id` 归属**服务账号**，鉴权按归属服务账号注入身份；明文仅创建时展示一次，管理在租户端（需系统管理能力） |
+| `iam_service_account_credential` | **服务账号凭据**（新）：`service_account_id` 指向 `iam_user.id`（machine）；`credential_type` = `client_secret` / `public_key`；`secret_hash`（SHA-256 十六进制，仅经 `pkg/credential.HashSecret` 写）+ `secret_prefix`；`public_key_jwk`（具名载具 `ServiceAccountPublicKeyJWK`，公开 JWK 白名单字段）+ `key_algorithm`（RS256/ES256）；`expires_at` 必填（缺省 90 天、最大 365 天）、`last_used_at`、`revoked_at`；可用性判定 `deleted_at IS NULL ∧ revoked_at IS NULL ∧ expires_at > now` |
+| `iam_api_resource` | **API 资源（audience 目录）**（新）：`audience` 全局唯一（含软删行）、大小写敏感、创建后不可改；`app_id` 空串 = app-less 资源（只做 scope 授权），创建后不可改；`status` = enable/disable；`app_id=''` 只能由内置种子写入（`rpapi`、`iam_exchange`） |
+| `iam_service_account_scope` | **服务账号 scope 授权**（新）：`(tenant_id, service_account_id, resource_id, scope)` 唯一；全量替换在同一事务内物理 DELETE + INSERT（无 tombstone）；无 `deleted_at` 列 |
 
 #### 会话与审计域
 
@@ -447,6 +461,11 @@ erDiagram
 | `iam_idx_person_email_verification_unique` | UNIQUE `(person_id, normalized_email)` WHERE `deleted_at IS NULL` | 同一邮箱对同一 person 至多一条当前可信验证记录 |
 | `iam_idx_domain_issuer_retirement_unique` | UNIQUE `(old_issuer)` WHERE `deleted_at IS NULL` | 同一旧 issuer 的只读验签窗口唯一 |
 | `iam_idx_domain_ownership_scope_value_unique` | UNIQUE `(scope, value)` WHERE `deleted_at IS NULL` | 某 host/issuer 的历史归属跨租户全局唯一（「曾发布」只能原租户再用） |
+| `iam_idx_service_account_credential_sa` | 普通（部分）`(tenant_id, service_account_id)` WHERE `deleted_at IS NULL` | token 签发按 SA 列凭据 / 凭据列表页同前缀分页 |
+| `iam_idx_service_account_credential_expiring` | 普通（部分）`(expires_at)` WHERE `deleted_at IS NULL AND revoked_at IS NULL` | 到期指标：按 expires_at 统计 7/30 天内到期的有效凭据 |
+| `iam_uk_api_resource_audience` | UNIQUE 全表 `(audience)`（**不带** `deleted_at IS NULL`） | audience 全局唯一（含软删行，软删不释放） |
+| `iam_idx_api_resource_app` | 普通（部分）`(app_id, status)` WHERE `deleted_at IS NULL` | 应用详情/授权界面列该应用绑定且启用的资源 |
+| `iam_uk_service_account_scope` | UNIQUE 全表 `(tenant_id, service_account_id, resource_id, scope)` | 同一授权不重复；全量替换事务内物理 DELETE + INSERT |
 
 ### 4.4 Redis Key 设计
 
@@ -463,12 +482,13 @@ erDiagram
 | `iam:oidc:auth_code:spent:<issuer>:<code>` | String | 已消费授权码的防重放标记（同上按 issuer 隔离） |
 | `iam:connector:state:` | String | Connector 外部 IdP 授权 state |
 | `iam:login_fail:` / `iam:login_lock:` | String / 计数器 | 登录失败次数与锁定时长（`security.login` 配置） |
+| `oidc:client_assertion:<credentialID>:<jti>` | String | private_key_jwt 断言 jti 防重放占位：`SET NX EX <ceil(exp-now)，至少1秒>`；Redis 不可用只让 public_key 认证 fail-closed（client_secret 不受影响）；不可配置 maxmemory 淘汰 |
 
 > 授权码与已消费标记的 key 直接拼入 issuer（`authCodeKeyIssuer` / `spentCodeKeyIssuer`），这是「同一 `code` 串在不同 issuer 之间不可兑换」的运行时隔离手段之一；另一半是 client 查询按 `(issuer, code)` 定位（见 §4.3）。授权码兑换时按**本次请求的 issuer**（`pkg/oidcctx`）取 key，因此授权码跨 issuer 天然失效。
 
 ### 4.5 种子数据与字段权威（single writer per field）
 
-`pkg/seed` 的**唯一写通道是 `Bootstrap`**：它只在「库尚未初始化」时执行一次，由安装页 `POST /install/initialize`（`apps/auth` 的 `/install/*`，见 §3.1）触发，为内置租户 / 根部门 / 两个内置应用（`platform_admin`、`tenant_admin`）/ 两个内置 OAuth 客户端 / **平台 Host 的 console binding** / 菜单 / 角色 / 租户应用开通 / 内置管理员（person + user + 部门关系 + 角色 + **该租户全部订阅应用的准入行**）**一次性**写入初值，并把本次创建明细写进 `Report`（仅用于本次引导的日志核对、不落库；创建动作统一记为 `created`）。**启动期不写任何数据**：`AutoMigrate`（`model.AutoMigrateAll`）只建表，`pkg/seed` 另两个公开函数 `IsInitialized` / `SchemaReady` 只读。初始化在**单个事务**内完成——页面上的三步只是 UI 分步，后端没有分步端点，否则"第一步成功、第二步失败"会留下一个没有管理员的租户且无恢复路径；多副本并发由 Postgres 事务级 advisory lock 串行化（`lockSeed`）。是否已初始化以**平台租户行**为准（`IsInitialized` 查 `model.SeedPlatformTenantCode` = `t_platform`），不依赖任何进程内缓存，因此重启、换副本都不会"忘记"；这也带来**永久自锁**：初始化成功后该端点再调一律 HTTP 409（`InstallationAlreadyInitializedError`），重启也不会解除。
+`pkg/seed` 的**唯一写通道是 `Bootstrap`**：它只在「库尚未初始化」时执行一次，由安装页 `POST /install/initialize`（`apps/auth` 的 `/install/*`，见 §3.1）触发，为内置租户 / 根部门 / 两个内置应用（`platform_admin`、`tenant_admin`）/ 两个内置 OAuth 客户端 / **平台 Host 的 console binding** / 菜单 / 角色 / 租户应用开通 / 内置管理员（person + user + 部门关系 + 角色 + **该租户全部订阅应用的准入行**）/ **内置 app-less API 资源（`rpapi`、`iam_exchange`，`app_id=''`）** **一次性**写入初值，并把本次创建明细写进 `Report`（仅用于本次引导的日志核对、不落库；创建动作统一记为 `created`）。**启动期不写任何数据**：`AutoMigrate`（`model.AutoMigrateAll`）只建表，`pkg/seed` 另两个公开函数 `IsInitialized` / `SchemaReady` 只读。初始化在**单个事务**内完成——页面上的三步只是 UI 分步，后端没有分步端点，否则"第一步成功、第二步失败"会留下一个没有管理员的租户且无恢复路径；多副本并发由 Postgres 事务级 advisory lock 串行化（`lockSeed`）。是否已初始化以**平台租户行**为准（`IsInitialized` 查 `model.SeedPlatformTenantCode` = `t_platform`），不依赖任何进程内缓存，因此重启、换副本都不会"忘记"；这也带来**永久自锁**：初始化成功后该端点再调一律 HTTP 409（`InstallationAlreadyInitializedError`），重启也不会解除。
 
 > **一次写入的后果口径**：种子只在库未初始化时按定义创建一次，此后**没有任何种子写入**——因此系统里不存在"每启动一次就把内置行收敛/补齐"的机制，字段收敛、原地改名、退役清理、软删墓碑跳过这类东西都没有存在理由。内置数据的后续调整一律由运维在各控制台完成。代价（有意接受）：既有菜单行的跨版本结构变更不会自动生效，新增内置菜单由运维按 `make print-builtin-menus` 的清单在「菜单管理」页补录。
 
@@ -574,7 +594,7 @@ sequenceDiagram
 通道 B 有**两道门禁**，按序判定（见 `apps/auth/service/svcauth/auth.go` 的 `JoinTenant`）：
 
 1. **应用级策略** `application.allow_join_by_invite`：与通道 A 的 `allow_person_create_tenant` 完全对称——按调用方 access token 的 `client_id` 解析出应用，再读该应用的开关（`pkg/core/application.GetByClientID` + `AllowsJoinByInvite`，两条通道共用同一份实现）。
-   - **fail-closed**：解析不出应用（`client_id` 为空、客户端或应用不存在）一律拒绝；字段为 NULL（未配置）同样视为不允许。（机器凭证通道不注入 person 身份，`JoinTenant` 在其之前即按未认证拒绝，因此走不到本门禁。）
+   - **fail-closed**：解析不出应用（`client_id` 为空、客户端或应用不存在）一律拒绝；字段为 NULL（未配置）同样视为不允许。（服务账号机器令牌走不到本门禁：`/v1/auth/*` 除 `external/exchange` 外由 `RejectMachineTokenUnless` 在中途拒绝（403））
    - 该检查**先于邀请解析**：功能关闭时不消费邀请，也不向外暴露"邀请码是否存在"。
    - 拒绝返回 `AuthJoinNotAllowedError`(110013)；解析过程本身出错返回 `AuthJoinPolicyCheckError`(110015)。
    - 开关在 platform-admin-web 的「应用」新建/编辑表单中配置（个人自助创建租户 / 允许邀请加入租户两个开关）。
@@ -669,7 +689,7 @@ sequenceDiagram
     RP->>API: GET /v1/...（Authorization: Bearer access_token）
     API->>API: OIDC 鉴权中间件：验签（RS256）→<br/>校验 iss/aud → 解析 personID/tenantID
     API->>RD: （可选）SSO 会话活性校验<br/>HasActiveSession（登出即失效）
-    alt 机器凭证（x-api-key 或 client_credentials 签发）
+    alt 服务账号机器令牌（token_usage=machine，grant_type=client_credentials）
         API->>API: 跳过 SSO 会话活性校验（token_usage=machine）
     end
     API-->>RP: 业务数据
@@ -700,8 +720,7 @@ sequenceDiagram
 > `pkg/core/application.CheckUsable` 与同一个「客户端 → 应用」解析（`resolveClientAppID`，显式跨租户作用域：
 > 该查询发生在租户作用域之外，按 `(issuer, code)` 跨租户反查客户端行）；`client_id` 为空、客户端不存在、客户端未绑定
 > 应用一律拒绝并记日志（含 `client_id`/`tenant_id`/`user_id`/`app_id`，供运维定位）。
-> **机器通道（`client_credentials` 与 API Key）不进这道门禁**：它们没有 person 身份、也不该被"人是否被准入"
-> 约束，其权限来自服务账号自身的角色与凭证管理（`token_usage=machine`，见 §5.6）。
+> **服务账号机器令牌不走 `oidc.enforceAppAccess` 这道人类登录期门禁**：它没有 person 身份；app-bound 资源的准入在**签发时**由 `application.CheckUsable` 强制校验，app-less 资源只做 scope 授权（见 §5.6）。`oidc.enforceAppAccess` 开关不控制服务账号的 resource→app 校验。
 >
 > **契约值只由应用方定义（这是「前缀隔离不了同码」的根本解）**：下游按「`claim_prefix` + 编码」逐字拼
 > 策略名，前缀只隔离命名空间、隔离不了同码——而且策略在下游是**全局命名实体**（一条策略全租户共用，
@@ -764,23 +783,37 @@ sequenceDiagram
 - **发送端的 `iss` 也是静态值**：logout worker 构造时取进程的静态 issuer，用它签发 logout_token 的 `iss`；队列任务里的 issuer 字段只作记录，不改变签发结果。
 - **D 租户的 offboard 以 `(tenant, issuer)` 收敛**：走 `RevokeMemberSessionsByIssuer(tenant, issuer)`——先入队 back-channel，再按 issuer 撤 refresh，再按 issuer 撤 SSO 会话；不做 person 级全撤、不波及其他 issuer（见 §5.9）。共享租户被通用 PUT 挂起时走 `RevokeMemberSessions`，按成员自然人撤销其全部会话凭证。
 
-### 5.6 API Key（机器凭证）鉴权
+### 5.6 服务账号机器凭证（client_credentials）与统一授权
+
+服务账号（`iam_user.user_type=machine`）同时是 OAuth client（`client_id=sa_<iam_user.id>`）。机器 token 的唯一入口是 `POST /oidc/oauth/token` 的 `grant_type=client_credentials`（独立 `ServiceAccountTokenHandler` 全量接管；`application_client` 不再接受 `client_credentials`）。
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant SVC as 后端服务
-    participant API as 业务 API
+    participant SVC as 调用方服务
+    participant OP as auth（令牌端点）
     participant DB as PostgreSQL
+    participant RD as Redis
 
-    SVC->>API: 请求（Header: x-api-key: <64 位 hex 明文>）
-    API->>DB: 按 key_hash 定位 + 校验未过期/未吊销
-    API->>DB: 解析归属主体（owner_user_id）<br/>校验租户匹配/未挂起
-    API->>API: 注入身份上下文（tenant + owner userID）<br/>owner = 归属服务账号，不是创建人
-    API-->>SVC: 业务数据
+    SVC->>OP: POST /oidc/oauth/token（grant_type=client_credentials；<br/>client_secret_basic/post 或 client_assertion）
+    OP->>DB: 按 client_id=sa_<id> 定位 iam_user（CrossTenantContext，一次性）<br/>校验 user_type=machine / status=active / 租户 active / issuer 精确匹配
+    OP->>OP: 切 ExplicitTenantContext(tenant_id) → 校验凭据（client_secret 摘要 / public_key 断言）
+    OP->>RD: private_key_jwt：jti SET NX EX（占位失败 fail-closed）
+    OP->>DB: resource（恰好 1 个，启用 iam_api_resource）→ scope 授权集合校验
+    alt resource.app_id 非空
+        OP->>DB: application.CheckUsable → 取该 app 角色 code = groups
+    else app-less（rpapi / iam_exchange）
+        Note over OP: 跳过准入与 groups
+    end
+    OP-->>SVC: access_token（exp-iat=900；sub=sa:<id>；aud=resource.audience；scope；groups）<br/>无 refresh_token
 ```
 
-**不受应用准入门禁约束**：API Key（与 `client_credentials` 签发的令牌）走的是 `token_usage=machine` 通道，`oidc.enforceAppAccess` 对它们**不生效**——机器凭证没有 person 身份，其权限边界由服务账号自身的角色与密钥归属决定（`pkg/middleware` 的会话活性校验同样按 `token_usage` 跳过）。因此"撤销某人的应用准入"不会影响任何服务账号的调用。
+- **统一授权**：`resource` → `iam_api_resource.audience`（必填且唯一、启用）；`scope` 必须是该 SA 对该 resource 的 `iam_service_account_scope` 授权子集（空 scope 合法但只证明身份）；app-bound 资源还须 `application.CheckUsable`（应用启用 ∧ 租户订阅 ∧ `user_application` 准入启用）通过，`groups` = 该 app 的角色 code 去重集合（custom role 不出现）；app-less（`rpapi`、`iam_exchange`）只做 scope 授权。
+- **claims**：`sub=sa:<iam_user.id>`、`client_id=sa_<iam_user.id>`、`tenant_id`、`user_id`、`token_usage=machine`、`aud=resource.audience`、`scope`、`groups`（仅 app-bound）；无 `act` / `sid` / `person_id`（见 §5.4 令牌签发与 `contract.TokenClaims`）。
+- **TTL 与吊销窗口**：访问令牌固定 900 秒（`exp-iat=900`）、**无 refresh token**；服务账号/租户状态、凭据、resource、scope、准入、角色在**签发时**每次强制校验 → 停用/撤销对**新令牌**立即生效，已签发令牌无状态有效到 `exp`（最多 900 秒）；不做每请求 introspection。
+- **凭据**：`iam_service_account_credential`（`client_secret` 摘要 / `public_key` 公开 JWK + `key_algorithm`），一 SA 多凭据并存，`expires_at` 必填（缺省 90 天、最大 365 天）、`revoked_at`、`last_used_at`（成功认证节流更新，每凭据 ≤1 次/分钟）；可用性唯一判定 `deleted_at IS NULL ∧ revoked_at IS NULL ∧ expires_at > now`。
+- **`/v1/auth/*` 边界**：`/v1/auth/*` 除 `POST /v1/auth/external/exchange` 外逐条拒绝机器 token（403）；`external/exchange` 要求 `IsMachine && HasScope("external:exchange")` 且 `tenant_id` 等于目标租户（显式 scope 授权，无 API Key 放行分支）。
+- **不再有 API Key**：`x-api-key` 直连、`iam_api_key`、`apiKeyOpClient`、`application_client` 的 `client_credentials` 均已删除；`api_key.*` 审计枚举仅保留历史行只读。
 
 ### 5.7 Connector 外部身份源登录（OIDC/OAuth2 IdP）
 
@@ -981,12 +1014,12 @@ stateDiagram-v2
 |---|---|
 | 凭证 | bcrypt 存储；口令强度校验（**≥8 位、上限 128**，且含大小写+数字，见 `pkg/credential`）；临时口令每用户随机、首次登录强制改密；登录风控（`security.login`：5 次失败/300s 窗口/锁定 900s）与按 IP 限流（`ratePerMinute`/`burst`） |
 | 协议 | 授权码 + PKCE（S256）；state 防 CSRF；nonce 防重放；redirect_uri 精确白名单；token 端点 client 认证（basic/post/none） |
-| 令牌 | 仅 RS256；RP 校验 `iss`/`aud`；Access Token 短 TTL（默认 900s）；Refresh Token 哈希存储 + 轮换 + 按 person 或按 issuer 吊销；ID Token 10min（API Key 机器凭证路径为 1h） |
+| 令牌 | 仅 RS256；RP 校验 `iss`/`aud`；Access Token 短 TTL（默认 900s）；Refresh Token 哈希存储 + 轮换 + 按 person 或按 issuer 吊销；ID Token 10min；服务账号机器 access token 固定 900s、无 refresh token |
 | 密钥 | 签名/加密密钥生产 fail-closed（未配置直接启动失败）；dev 自动生成临时密钥 |
 | 会话 | SSO Cookie `iam_sso_session` 默认不设 Domain（`oidc.cookieDomain` 留空 = host-only，登录 UI 与协议端点同 origin）；不通过父域 cookie 在自定义域之间共享登录态，各 Host 各自登录、各自会话；SameSite 默认 Lax、生产 Secure；Redis 会话 TTL + 活跃续期；登出撤销会话与刷新令牌 |
 | 域名与 Host | 多 issuer 运行时的 Host→issuer 解析、平台路径白名单、未知 Host 404、client 按 issuer 隔离见下方「7.2 多 issuer 与自定义域名的安全边界」 |
 | 审计 | 登录成功/失败、租户切换、操作动作全量写 `iam_audit_log`；登录写 `iam_user_login_log` |
-| 中间件 | OIDC 鉴权：无 token 401、API Key 通道独立（`x-api-key`）、机器凭证豁免 SSO 会话活性校验 |
+| 中间件 | OIDC 鉴权：无 token 401；**单一 Bearer 通道**（服务账号机器 token 同通道，`token_usage=machine` 豁免 SSO 会话活性校验）；`/v1/auth/*` 除 `external/exchange` 外拒机器 token（403） |
 | 租户隔离 | 见下方「7.1 租户数据隔离（fail-closed）」 |
 
 ### 7.1 租户数据隔离（fail-closed）
@@ -997,9 +1030,9 @@ stateDiagram-v2
 
 | 声明方式 | 用途 | 写入点 |
 |---|---|---|
-| `gincontext.SetTenantScope(ctx, gcontext.CurrentScope(tenantID))` | 当前租户（默认） | 认证中间件：`pkg/middleware/oidc_auth.go`（OIDC claims）、`pkg/middleware/apikey_auth.go`（API Key 归属租户）各写一次 |
+| `gincontext.SetTenantScope(ctx, gcontext.CurrentScope(tenantID))` | 当前租户（默认） | 认证中间件：`pkg/middleware/oidc_auth.go`（OIDC claims）写一次；服务账号在 `CrossTenantContext` 查 `iam_user` 后立刻 `ExplicitTenantContext`（见 §5.6） |
 | `dbclient.ExplicitTenantContext(ctx, tenantID)` | 指定它租户（加入租户、平台侧操作他人租户、新建租户的根部门） | 具名 dao/领域方法内，调用方零判断 |
-| `dbclient.CrossTenantContext(ctx)` | 跨全部租户（按 `(issuer, code)` 定位客户端、按邀请码 / API Key 摘要反查、自然人级全局登出、首次初始化引导 `svcinstall`） | 调用点显式书写并注释理由 |
+| `dbclient.CrossTenantContext(ctx)` | 跨全部租户（按 `(issuer, code)` 定位客户端、按邀请码反查、按 `client_id`（`sa_<id>`）查 `iam_user`（token 签发唯一一次）、自然人级全局登出、首次初始化引导 `svcinstall`） | 调用点显式书写并注释理由 |
 
 **fail-closed**：ctx 未声明作用域时，插件拒绝执行 SQL 并返回 `dbclient.ErrTenantScopeMissing`（错误信息含表名与修复指引），**绝不静默放行成跨租户读**。回退开关为 `dbclient.SetMissingTenantScopeMode(dbclient.MissingTenantScopeWarn)`（只告警不拦截）。
 
@@ -1034,7 +1067,7 @@ stateDiagram-v2
 - **部门架构增强**：部门/部门与角色联动、批量导入导出；
 - **更多授权类型**：`urn:ietf:params:oauth:grant-type:token-exchange`、jwt-bearer（当前显式拒绝，避免虚假宣称）；
 - **MFA**：TOTP/短信二次认证（按租户级配置承载）；
-- **准入层后续增强**：① 服务账号（M2M）的准入是否纳入同一门禁（当前机器通道豁免，其权限来自服务账号角色与凭证）；② 准入的**到期时间 / 审批流**（当前只有 enable/disable 两态）；③ 目录接口（`/v1/rp/directory/*`）按准入过滤（当前只做应用作用域）；④ 平台侧跨租户的批量准入运维（当前准入的写入口只在租户端，平台侧只回显影响人数）；
+- **准入层后续增强**：① 服务账号 app-bound 资源已在签发时强制 `CheckUsable`（见 §5.6）；② 准入的**到期时间 / 审批流**（当前只有 enable/disable 两态）；③ 目录接口（`/v1/rp/directory/*`）按准入过滤（当前只做应用作用域）；④ 平台侧跨租户的批量准入运维（当前准入的写入口只在租户端，平台侧只回显影响人数）；
 - **域名与多 issuer**：域控证明与证书签发的自动化（**TXT 轮询已落地**为后台进程 `apps/domainctl` 推进 `draft→verified`、就绪实测推进 `tls_ready` 回执；ACME 证书签发仍在边缘工具链）、**组织级邮箱域发现已落地为「推荐」**（`pkg/core/persondomain` S10：按可信邮箱验证记录在本请求已合法的成员集合内**标记推荐**租户，绝不缩小候选集合；email 用途域名只登记为域名行、不参与 issuer 派生）、品牌级独立 issuer（同一租户多品牌各自登录/会话）、跨 issuer 的统一登出与中央路由发现、共享域（多租户共用一个登录入口）与 shared→dedicated 的迁移路径、每租户独立签名 keyset；
 - **SCIM 供给**：租户→应用的用户供给协议（准入层落地后它是天然的供给落点）；
 - **细粒度授权**：资源级（`resource`/`scope`）的 ABAC 策略引擎；

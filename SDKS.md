@@ -55,8 +55,8 @@ SDK 完全**框架无关**，只依赖 Go 标准库 + `github.com/golang-jwt/jwt
 
 | 能力 | 包路径 | 说明 |
 |---|---|---|
-| 本地验签（唯一鉴权路径） | `sdk/rp`（`NewVerifier`） | JWT → `Identity`（person/machine、租户、scope、代操作人），fail-closed |
-| 机器凭证 M2M | `sdk/rp`（`client_credentials`） | client_credentials 令牌，距 exp 60s 自动续期 |
+| 本地验签（唯一鉴权路径） | `sdk/rp`（`NewVerifier`） | JWT → `Identity`（person/machine、租户、scope、groups），fail-closed；`Identity.HasScope` / `HasGroup` / `RequireScopeAndGroup`（`Verify` 只认证，不是授权） |
+| 服务账号机器凭证 M2M | `sdk/rp`（`client_credentials`） | 服务账号 `client_credentials`：`Resource` 必填（构造 fast-fail）、`Scope` 可选、`client_secret` / `private_key_jwt`，距 exp 60s 自动续期 |
 | introspection | `sdk/rp/introspect` | RFC 7662 |
 | 撤销 | `sdk/rp/revoke` | RFC 7009 |
 | userinfo | `sdk/rp/userinfo` | 展示用途（勿放鉴权/审计关键路径） |

@@ -27,8 +27,8 @@ IAM 管理平台前端，基于 React 18 + Vite + Ant Design 5.x 的 pnpm monore
 │   └── ui/                  # 设计系统：主题、MainLayout、LoginPage、PageContainer 等
 └── apps/                    # 前端应用与后端应用平铺在同一 apps/ 下
     ├── login-web/           # 登录页（:4000）— OP 登录 UI：凭证登录 / 多租户选择（非 OIDC Client）
-    ├── platform-admin-web/  # 平台管理后台（:4001）— 用户/角色/菜单/部门/应用/OAuth客户端/租户/API Key/域名/审计日志
-    └── tenant-admin-web/    # 租户管理后台（:4002）— 部门/部门角色/部门用户/部门角色用户
+    ├── platform-admin-web/  # 平台管理后台（:4001）— 用户/角色/菜单/部门/应用/OAuth客户端/租户/API 资源/域名/审计日志
+    └── tenant-admin-web/    # 租户管理后台（:4002）— 部门/部门角色/部门用户/部门角色用户/服务账号/凭据/scope
 ```
 
 依赖方向：`ui → auth → api → types`，业务 app 消费共享包。
@@ -67,6 +67,7 @@ Vite dev server 将 `/v1` 与 `/oidc` 代理到后端网关 `http://localhost:81
 - 权限域 / 资源：细粒度权限配置
 - 应用管理：应用 CRUD + 详情
 - OAuth 客户端：客户端 CRUD、密钥轮换（创建即显示明文）
+- API 资源：平台管理员维护 API 资源（audience / appID / status）
 - 租户管理：租户 CRUD（类型/状态挂起与恢复）
 - 租户应用：租户订阅关系管理
 - 域名管理：域名 CRUD + 验证状态
@@ -77,9 +78,9 @@ Vite dev server 将 `/v1` 与 `/oidc` 代理到后端网关 `http://localhost:81
 
 ### 租户管理后台（tenant-admin-web）
 - 部门管理：部门树 CRUD + 成员关系（primary/secondary/leader）
-- 用户管理：Tab「用户」= 真实用户 CRUD/部门/角色/第三方身份绑定/登录日志；Tab「服务账号」= 创建(必选主部门+可选参与部门)/编辑/换部门/挂起/删除/角色授权（不可登录、无自然人、不可任部门负责人；详情内嵌其密钥只读列表）
+- 用户管理：真实用户 CRUD/部门/角色/第三方身份绑定/登录日志（原「服务账号」Tab 已迁出为独立一级菜单）
+- 服务账号：一级菜单（`/service-account`）；详情五 Tab（凭据 / API 权限 / 角色 / 部门 / 基础信息）；凭据创建（类型选择、一次性 secret 弹窗、public_key/JWK 字段、有效期 30/90/180/365）、撤销、轮换提示；scope 授权；「凭据总览」为服务账号页内二级入口（不占一级导航）
 - 角色管理：角色 CRUD、菜单授权、成员分配
-- API密钥：服务账号密钥管理（归属服务账号，服务端集成；需系统管理能力；个人密钥能力已下线），支持按服务账号筛选/新建（明文一次）/吊销/删除
 - 租户动态菜单树由 `/v1/tenant/menus/tree` 下发
 
 ### 登录页（login-web）

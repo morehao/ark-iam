@@ -51,9 +51,9 @@
 
 | 语义 | 声明方式 | 典型位置 |
 |---|---|---|
-| 当前租户（默认） | `gincontext.SetTenantScope(ctx, gcontext.CurrentScope(tenantID))` | 认证中间件写一次：`pkg/middleware/oidc_auth.go`（OIDC claims）、`pkg/middleware/apikey_auth.go`（API Key 归属租户） |
+| 当前租户（默认） | `gincontext.SetTenantScope(ctx, gcontext.CurrentScope(tenantID))` | 认证中间件写一次：`pkg/middleware/oidc_auth.go`（OIDC claims） |
 | 指定它租户 | `dbclient.ExplicitTenantContext(ctx, tenantID)` | 加入租户、平台侧运维他人租户、新建租户的根部门/成员/权限 |
-| 跨全部租户 | `dbclient.CrossTenantContext(ctx)` | 按全局唯一键（client_id、API Key 摘要、refresh token 摘要、行 ID）反查、自然人级全局登出 |
+| 跨全部租户 | `dbclient.CrossTenantContext(ctx)` | 按全局唯一键（client_id（含 `sa_<id>` 查 `iam_user`，token 签发唯一一次）、refresh token 摘要、行 ID）反查、自然人级全局登出 |
 | 非请求入口 | `gcontext.WithTenantScope(ctx, gcontext.AllScope()/CurrentScope(tenantID))` | 初始化引导 `svcinstall`、后台 worker、审计写入；`dbclient.CurrentTenantContext(ctx, tenantID)` 是非请求入口声明「当前租户」的便捷写法 |
 
 `dbclient.ExplicitTenantContext(ctx, "")` **不等于**「所有租户」：显式作用域 tenantID 为空时判定为未声明，同样 fail-closed。
@@ -216,7 +216,7 @@ var tenantScopeSkipTables = []string{
 | gin 写入 / 异步 / 跨 handler 搬运 | golib `biz/gcontext/gincontext/scope.go` |
 | 插件与 fail-closed 钩子 | golib `dbaccess/gormplugin/scope.go` |
 | resolver、显式声明原语、测试库挂载 | `pkg/dbclient/tenant_scope.go`、`pkg/dbclient/gorm.go` |
-| 写入点（认证中间件） | `pkg/middleware/oidc_auth.go`、`pkg/middleware/apikey_auth.go` |
+| 写入点（认证中间件） | `pkg/middleware/oidc_auth.go` |
 | 身份搬运（controller → DTO） | `pkg/identity/operator.go`、`pkg/object/objidentity/operator.go` |
 | 接入规则（must） | `AGENTS.md`「上下文传递与租户作用域（must）」 |
 | 安全设计定位 | `docs/design/system-design.md` §7.1 |
