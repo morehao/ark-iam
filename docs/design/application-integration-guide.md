@@ -533,7 +533,7 @@ func OIDCAuth(verifier *rp.Verifier) gin.HandlerFunc {
 2. 在服务账号详情「凭据」Tab 创建凭据（或 `POST /v1/tenant/machine-users/{machineUserID}/credentials`）：
    - `type=client_secret`：服务端生成 32 字节随机 secret，响应**仅此一次**返回 `secret`、`clientID`、`credentialID`、`expiresAt`；库里只存 `secret_hash` + 展示前缀；
    - `type=public_key`：上传公开 JWK 并填 `keyAlgorithm`（`RS256` 配 `kty=RSA`、`ES256` 配 `kty=EC`/`P-256`），走 `private_key_jwt`（`kid = credentialID`）；**私钥不经过 IAM**；
-   - `expiresAt` 必填：缺省 `now+90d`，最大 `now+365d`；过期后新 token 请求被拒。
+   - `expiresAt` 可省略：缺省 `now+90d`，最大 `now+365d`；过期后新 token 请求被拒。
 3. 在「API 权限」Tab 给服务账号授 scope（或 `PUT /v1/tenant/machine-users/{machineUserID}/scopes`，全量替换 `{grants:[{resourceID, scopes:[...]}]}`）；scope 按 `(服务账号, API 资源)` 授予。
 4. 目标 `resource` 必须是已注册且启用的 API 资源 audience（`iam_api_resource.audience`；内置 `rpapi` / `iam_exchange` 为 app-less）。app-bound 资源还要求该服务账号有该应用的准入（`user_application`），否则 `access_denied`；通过后 token 带该应用的角色 `groups`。
 

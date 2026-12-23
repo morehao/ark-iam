@@ -238,6 +238,7 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 | `invalid_target` | 400 | `invalid target` | resource 未知/停用 |
 | `invalid_scope` | 400 | `invalid scope` | 请求 scope 非授予子集 |
 | `access_denied` | 403 | `access denied` | app-bound 资源无应用准入（本地扩展；不是 RFC 6749 §5.2 的注册错误码） |
+| `server_error` | 500 | `server error` | 内部错误（查询/签名等系统错误，不透出细节） |
 
 > **private_key_jwt 断言校验（RFC 7523 最小规则）**：只信存储公钥（`kid=credential.id`），断言头 `alg` 必须精确等于存储 `keyAlgorithm`，出现 `jwk`/`jku`/`x5u`/`x5c` 拒绝；校验签名、`iss == sub == client_id`、`aud` 必须等于本次请求 Host 对应的 token endpoint 绝对 URL（精确字符串）、`exp` 晚于当下且不晚于 now+5 分钟、`iat` 若出现不得晚于 now+60s、`jti` 非空 ≤128 字符；通过后单条原子 `SET oidc:client_assertion:<credentialID>:<jti> 1 NX EX <ceil(exp-now)，至少1秒>` 占位，失败或 Redis 错误 fail-closed `invalid_client`，签名失败不得写 `jti`。
 > **状态与吊销窗口**：服务账号/租户状态、凭据状态、resource、scope、应用准入、角色都在**签发时**判定；停用/撤销对**新令牌**立即生效，已签发令牌无状态有效到 `exp`（最多 900 秒），不做每请求 introspection。**管理面仍是业务信封**（HTTP 200 + `pkg/code`），不要与上述 OAuth 端点错误混用。
@@ -484,7 +485,7 @@ API 资源 = OAuth `resource` / `aud` 的目录（`iam_api_resource`）。`audie
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/v1/platform/api-resources` | API 资源列表（平台管理员；可按 `status` 等筛选，实现定稿为准） |
+| GET | `/v1/platform/api-resources` | API 资源列表（平台管理员；可选过滤 `name`（模糊）/ `status`（enable/disable）） |
 | POST | `/v1/platform/api-resources` | 创建 API 资源：`{name, audience, appID, status?}`；**`appID` 必填且非空**（不能创建 app-less 资源）；`audience` 全局唯一 |
 | PUT | `/v1/platform/api-resources/{apiResourceID}` | 更新 API 资源（`name`/`status` 可改；`audience`、`appID` 不可改） |
 
@@ -517,11 +518,11 @@ API 资源 = OAuth `resource` / `aud` 的目录（`iam_api_resource`）。`audie
 | DELETE | `/v1/tenant/machine-users/{machineUserID}` | 删除服务账号：**存在未撤销且未过期凭据时拒绝**（沿用删除守卫错误码，文案「仍有有效凭据」）；仅当全部凭据都已撤销/过期才允许，并在**同一事务**内软删凭据、角色关系、部门关系与用户 |
 | GET | `/v1/tenant/machine-users/{machineUserID}/roles` | 服务账号已分配角色 |
 | PUT | `/v1/tenant/machine-users/{machineUserID}/roles` | 全量替换服务账号角色（**禁止授予 admin_type=admin 的管理员类型角色**） |
-| POST | `/v1/tenant/machine-users/{machineUserID}/credentials` | 创建服务账号凭据：`{name, type, expiresAt?, publicKeyJWK?, keyAlgorithm?}`。`type=client_secret` 时服务端生成 32 字节随机 secret，响应**仅本次**回 `secret`、`clientID`、`credentialID`、`expiresAt`；`type=public_key` 时入参带公开 JWK 且 `keyAlgorithm` 必填（`RS256`/`ES256`，若 JWK 自带 `alg` 必须一致），拒绝全部私钥成员（`d,p,q,dp,dq,qi,oth,k`）；`expiresAt` 缺省 `now+90d`、超过 `now+365d` 拒绝；成功响应 `Cache-Control: no-store` |
-| GET | `/v1/tenant/machine-users/{machineUserID}/credentials` | 凭据列表：`credentialID`、`name`、`type`、展示前缀或公钥指纹、`lastUsedAt`、`expiresAt`、`revokedAt`、`createdAt`；不返回 secret/hash |
-| POST | `/v1/tenant/machine-users/{machineUserID}/credentials/{credentialID}/revoke` | 撤销凭据：幂等置 `revoked_at=now`；已撤销再次调用仍成功；不删行（保留审计） |
-| GET | `/v1/tenant/machine-users/{machineUserID}/scopes` | 服务账号 scope 授权：返回 `[{resourceID, audience, scopes[]}]` |
-| PUT | `/v1/tenant/machine-users/{machineUserID}/scopes` | 全量替换该服务账号的 scope 授权：`{grants:[{resourceID, scopes:[...]}]}`；校验资源启用与 scope 语法；空 `scopes` 等价于不授该资源；事务内先 `SELECT ... FOR UPDATE` 锁该服务账号的 `iam_user` 行，再物理 `DELETE` 旧授权并 `INSERT` 新集合（无 tombstone） |
+| POST | `/v1/tenant/machine-users/{machineUserID}/credentials` | 创建服务账号凭据（需系统管理能力）：`{name, type, expiresAt?, publicKeyJWK?, keyAlgorithm?}`。`type=client_secret` 时服务端生成 32 字节随机 secret，响应**仅本次**回 `credentialID`、`clientID`、`name`、`type`、`secret`（仅 client_secret）、`secretPrefix`、`keyAlgorithm`、`expiresAt`；`type=public_key` 时入参带公开 JWK 且 `keyAlgorithm` 必填（`RS256`/`ES256`，若 JWK 自带 `alg` 必须一致），拒绝全部私钥成员（`d,p,q,dp,dq,qi,oth,k`）；`expiresAt` 缺省 `now+90d`、超过 `now+365d` 拒绝；成功响应 `Cache-Control: no-store` |
+| GET | `/v1/tenant/machine-users/{machineUserID}/credentials` | 凭据列表（需系统管理能力）：`credentialID`、`serviceAccountID`、`name`、`type`、`secretPrefix`、`publicKeyFingerprint`、`keyAlgorithm`、`lastUsedAt`、`expiresAt`、`revokedAt`、`createdAt`、`updatedAt`；不返回 secret/hash |
+| POST | `/v1/tenant/machine-users/{machineUserID}/credentials/{credentialID}/revoke` | 撤销凭据（需系统管理能力）：幂等置 `revoked_at=now`；已撤销再次调用仍成功；不删行（保留审计） |
+| GET | `/v1/tenant/machine-users/{machineUserID}/scopes` | 服务账号 scope 授权（需系统管理能力）：返回 `[{resourceID, name, audience, appID, appName, scopes[]}]` |
+| PUT | `/v1/tenant/machine-users/{machineUserID}/scopes` | 全量替换该服务账号的 scope 授权（需系统管理能力）：`{grants:[{resourceID, scopes:[...]}]}`；校验资源启用与 scope 语法；空 `scopes` 等价于不授该资源；事务内先 `SELECT ... FOR UPDATE` 锁该服务账号的 `iam_user` 行，再物理 `DELETE` 旧授权并 `INSERT` 新集合（无 tombstone） |
 | GET | `/v1/tenant/api-resources` | 读可授权资源目录（启用资源；app-bound 只展示本租户订阅且可用的应用；app-less 只包含内置租户域资源） |
 | POST | `/v1/tenant/invites` | 生成租户加入邀请（返回邀请码，供通道 B 使用） |
 | GET | `/v1/tenant/invites` | 邀请分页 |
