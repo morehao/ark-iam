@@ -252,7 +252,7 @@ func (v *Verifier) identityFromClaims(claims *contract.TokenClaims) (*Identity, 
 		IsMachine: claims.IsMachine(),
 		SessionID: claims.SessionID,
 		Scopes:    parseScopes(claims),
-		ActorID:   parseActorID(claims),
+		Groups:    claims.Groups,
 	}, nil
 }
 
@@ -270,17 +270,6 @@ func parseScopes(claims *contract.TokenClaims) []string {
 		return nil
 	}
 	return fields
-}
-
-// parseActorID 读取 act.sub（代操作主体）。
-func parseActorID(claims *contract.TokenClaims) string {
-	if claims == nil || claims.Actor == nil {
-		return ""
-	}
-	if sub, ok := claims.Actor["sub"].(string); ok {
-		return sub
-	}
-	return ""
 }
 
 // classifyJWTError 把 jwt/v5 的错误映射为契约 sentinel 错误，

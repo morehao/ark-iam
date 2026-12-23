@@ -157,20 +157,25 @@ func TestVerify_AcceptsMachineToken(t *testing.T) {
 	assert.Equal(t, "", id.PersonID, "机器令牌无自然人 ID")
 }
 
-func TestVerify_ParsesScopeAndActor(t *testing.T) {
+func TestVerify_ParsesScopeAndGroups(t *testing.T) {
 	k := newTestKey(t, "kid-1")
 	v := newTestVerifier(t, newKeysFromKeyset(t, k))
 
 	token := signToken(t, k, func(c jwt.MapClaims) {
 		c["scope"] = "openid directory.read"
-		c["act"] = map[string]any{"sub": "actor-9"}
+		c["groups"] = []string{"operator", "viewer"}
 	})
 	id, err := v.Verify(context.Background(), token)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"openid", "directory.read"}, id.Scopes)
 	assert.True(t, id.HasScope("directory.read"))
 	assert.False(t, id.HasScope("directory.write"))
-	assert.Equal(t, "actor-9", id.ActorID)
+	assert.Equal(t, []string{"operator", "viewer"}, id.Groups)
+	assert.True(t, id.HasGroup("operator"))
+	assert.False(t, id.HasGroup("admin"))
+	require.NoError(t, id.RequireScopeAndGroup("directory.read", "operator"))
+	assert.ErrorIs(t, id.RequireScopeAndGroup("directory.read", "admin"), contract.ErrMissingGroup)
+	assert.ErrorIs(t, id.RequireScopeAndGroup("directory.write", "operator"), contract.ErrMissingScope)
 }
 
 func TestVerify_ExpiredToken(t *testing.T) {

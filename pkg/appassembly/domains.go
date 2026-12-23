@@ -36,7 +36,6 @@ const (
 	DomainConnector   Domain = "connector"
 	DomainDomain      Domain = "domain"
 	DomainAudit       Domain = "audit"
-	DomainAPIKey      Domain = "api-key"
 	DomainMachineUser Domain = "machine-user"
 	DomainInvite      Domain = "invite"
 	DomainTenantApp   Domain = "tenant-app"
@@ -67,7 +66,7 @@ var allDomains = []Domain{
 	DomainCoreAuth, DomainInstall,
 	DomainPerson, DomainUser, DomainDepartment, DomainRole, DomainMenu,
 	DomainTenant, DomainApplication, DomainOAuthClient, DomainConnector,
-	DomainDomain, DomainAudit, DomainAPIKey, DomainMachineUser,
+	DomainDomain, DomainAudit, DomainMachineUser,
 	DomainInvite, DomainTenantApp, DomainSelfService,
 	DomainSetting,
 	DomainDirectory,

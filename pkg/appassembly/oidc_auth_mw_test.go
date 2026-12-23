@@ -4,8 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/sha256"
-	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -34,13 +32,10 @@ func newOIDCAuthTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatalf("open sqlite db: %v", err)
 	}
-	if err := db.AutoMigrate(&model.ApiKeyEntity{}); err != nil {
-		t.Fatalf("migrate api_key: %v", err)
-	}
 	if err := db.AutoMigrate(&model.UserEntity{}); err != nil {
 		t.Fatalf("migrate user: %v", err)
 	}
-	// API Key 鉴权会校验密钥所属租户状态，测试需有 tenant 表。
+	// 部分用例（person 反查等）需要 tenant 表。
 	if err := db.AutoMigrate(&model.TenantEntity{}); err != nil {
 		t.Fatalf("migrate tenant: %v", err)
 	}
@@ -226,80 +221,6 @@ func TestOIDCSSOValidationMachineTokenBypassesRevokedSession(t *testing.T) {
 	w2 := httptest.NewRecorder()
 	r.ServeHTTP(w2, req2)
 	assert.Equal(t, http.StatusUnauthorized, w2.Code)
-}
-
-// TestAPIKeyParallelAuth 验证 x-api-key 通道与管理 OIDC 并行鉴权（任一通过即放行）。
-// 无 OIDC token，仅携带合法 API Key 也应 200；非法 API Key 应 401。
-func TestAPIKeyParallelAuth(t *testing.T) {
-	// 与其余单元测试一致：内存 SQLite 注册为全局 iam 库，不依赖真实数据库。
-	_ = newOIDCAuthTestDB(t)
-	t.Cleanup(func() { dbclient.ClearDBForTest(dbclient.ServiceNameIam) })
-
-	rawKey, keyHash := apiKeyHashForTest(t)
-
-	// API Key 鉴权要求所属租户存在且为 active。
-	tenant := &model.TenantEntity{
-		Code:   "parallel-auth-tenant",
-		Name:   "Parallel Auth Tenant",
-		Type:   model.TenantTypeCustomer,
-		Status: model.TenantStatusActive,
-	}
-	tenant.ID = "1"
-	if err := dao.NewTenantDao().Insert(context.Background(), tenant); err != nil {
-		t.Fatalf("seed api key tenant: %v", err)
-	}
-
-	owner := &model.UserEntity{
-		TenantID: "1",
-		UserType: model.UserTypeMachine,
-		Name:     "parallel-auth-service-account",
-	}
-	if err := dao.NewUserDao().Insert(context.Background(), owner); err != nil {
-		t.Fatalf("seed api key owner: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = dbclient.IamDB(context.Background()).Where("id = ?", owner.ID).Delete(&model.UserEntity{}).Error
-	})
-
-	seed := &model.ApiKeyEntity{
-		TenantID:    "1",
-		OwnerUserID: owner.ID,
-		Name:        "parallel-auth-test",
-		KeyHash:     keyHash,
-		KeyPrefix:   rawKey[:7],
-		CreatedBy:   "1",
-	}
-	if err := dao.NewApiKeyDao().Insert(context.Background(), seed); err != nil {
-		t.Fatalf("seed api key: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = dbclient.IamDB(context.Background()).Where("id = ?", seed.ID).Delete(&model.ApiKeyEntity{}).Error
-	})
-
-	r, _ := setupRouter(t, func(ctx context.Context, personID, sessionID string, isMachineToken bool) bool {
-		return true
-	})
-
-	// 仅 x-api-key（无 OIDC token）应放行
-	req := httptest.NewRequest(http.MethodGet, "/v1/test", nil)
-	req.Header.Set("x-api-key", rawKey)
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	assert.Equal(t, http.StatusOK, w.Code, "x-api-key 应能独立鉴权通过")
-
-	// 非法 API Key 应 401
-	reqBad := httptest.NewRequest(http.MethodGet, "/v1/test", nil)
-	reqBad.Header.Set("x-api-key", "invalid-key-value")
-	wBad := httptest.NewRecorder()
-	r.ServeHTTP(wBad, reqBad)
-	assert.Equal(t, http.StatusUnauthorized, wBad.Code)
-}
-
-func apiKeyHashForTest(t *testing.T) (raw, hash string) {
-	t.Helper()
-	raw = "test-raw-key-1234567890abcdef"
-	sum := sha256.Sum256([]byte(raw))
-	return raw, hex.EncodeToString(sum[:])
 }
 
 // seedDefaultOIDCUser 在全局测试 iam 库写入 person=88 对应租户 1 下的用户，供 person token 反查使用。
