@@ -111,8 +111,11 @@ export interface ApplicationUpdateReq {
 }
 
 // ---------- OAuth 客户端 ----------
-/** 授权类型（后端具名类型 model.GrantType，RFC 6749 标准字面量）。 */
-export type GrantType = 'authorization_code' | 'client_credentials' | 'refresh_token'
+/**
+ * 授权类型（后端具名类型 model.GrantType，RFC 6749 标准字面量）。
+ * 服务账号 P0 起 `application_client` 不再接受 client_credentials（机器认证统一走服务账号凭据）。
+ */
+export type GrantType = 'authorization_code' | 'refresh_token'
 /** 令牌端点认证方式（后端具名类型 model.TokenEndpointAuthMethod，RFC 8414 标准字面量）。 */
 export type TokenEndpointAuthMethod = 'client_secret_basic' | 'client_secret_post' | 'none'
 
@@ -648,4 +651,45 @@ export interface SettingUpdateReq {
 export interface SettingGroupMeta {
   group: string
   description?: string
+}
+
+// ==================== API 资源（服务账号可请求的 resource audience 目录） ====================
+/** API 资源启停状态（后端具名类型 model.ApiResourceStatus）：enable-启用 / disable-停用。 */
+export type ApiResourceStatus = 'enable' | 'disable'
+
+/** 平台端 API 资源列表项（GET /v1/platform/api-resources）。 */
+export interface PlatformApiResourceItem {
+  apiResourceID: string
+  name: string
+  /** OAuth 的 resource / aud 值，大小写敏感；全局唯一（含软删行），创建后不可改。 */
+  audience: string
+  /** 绑定的应用 id；空串 = 不绑定应用（仅内置种子可写，平台 API 不得创建）。 */
+  appID: string
+  appName: string
+  status: ApiResourceStatus
+  /** 是否内置（app-less 内置资源，如 rpapi / iam_exchange）。 */
+  builtin: boolean
+  createdAt: number
+  updatedAt: number
+}
+
+export interface PlatformApiResourceListResp {
+  list: PlatformApiResourceItem[]
+  total: number
+}
+
+/** 新建 API 资源：appID 必填非空（app-less 资源只能由内置种子写入）。 */
+export interface PlatformApiResourceCreateReq {
+  name: string
+  audience: string
+  appID: string
+}
+
+/** 更新 API 资源：audience / appID 创建后不可改（传了也必须与现值一致）。 */
+export interface PlatformApiResourceUpdateReq {
+  apiResourceID: string
+  name: string
+  status: ApiResourceStatus
+  audience?: string
+  appID?: string
 }

@@ -24,6 +24,9 @@ import type {
   OAuthSecretCreateResp,
   OAuthSecretItem,
   PageListResp,
+  PlatformApiResourceCreateReq,
+  PlatformApiResourceListResp,
+  PlatformApiResourceUpdateReq,
   SettingCreateReq,
   SettingGroupMeta,
   SettingItem,
@@ -190,3 +193,18 @@ export const deleteConnector = (connectorID: string) =>
   request.delete<any, void>(`/platform/connectors/${connectorID}`)
 export const getConnectorFactories = (params?: { protocol?: string; provider?: string }) =>
   request.get<any, { list: ConnectorFactoryItem[] }>('/platform/connector-factories', { params })
+
+// ==================== API 资源（服务账号可请求的 resource audience 目录） ====================
+/** API 资源列表（不分页；支持 name / status 过滤）。 */
+export const getPlatformApiResourceList = (params?: { name?: string; status?: string }) =>
+  request.get<any, PlatformApiResourceListResp>('/platform/api-resources', { params })
+
+/** 新建 API 资源：appID 必填非空（app-less 资源只能由内置种子写入）。 */
+export const createPlatformApiResource = (data: PlatformApiResourceCreateReq) =>
+  request.post<any, { apiResourceID: string }>('/platform/api-resources', data)
+
+/** 更新 API 资源（name / status；audience 与 appID 创建后不可改，传了也必须与现值一致）。 */
+export const updatePlatformApiResource = (data: PlatformApiResourceUpdateReq) => {
+  const { apiResourceID, ...body } = data
+  return request.put<any, null>(`/platform/api-resources/${apiResourceID}`, body)
+}

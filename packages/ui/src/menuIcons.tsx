@@ -50,6 +50,7 @@ const PLATFORM_ICONS: Record<string, ReactNode> = {
   setting: <SettingOutlined />, // 平台管理（目录）
   config: <SlidersOutlined />, // 配置中心（运行时参数调节，与「平台管理」目录图标区分）
   audit: <AuditOutlined />, // 审计日志
+  'api-resource': <ApiOutlined />, // API 资源（服务账号可请求的 resource audience 目录）
 
   // —— 旧 key 兼容（P3 前的存量库 / 灰度期）——
   apartment: <BankOutlined />, // 旧「租户中心目录」
@@ -64,9 +65,7 @@ const TENANT_ICONS: Record<string, ReactNode> = {
   department: <ApartmentOutlined />, // 部门管理（组织树）
   user: <UserOutlined />, // 用户管理
   role: <SafetyCertificateOutlined />, // 角色管理（授权凭证）
-  apikey: <KeyOutlined />, // API 密钥（真正的钥匙）
-  // 旧 key 兼容
-  key: <KeyOutlined />, // 旧「API 密钥」
+  'service-account': <KeyOutlined />, // 服务账号（机器主体，凭据/API 权限归属）
 }
 
 /**
@@ -114,7 +113,8 @@ export const MENU_ICON_LABELS: Record<string, string> = {
   department: '部门',
   user: '用户',
   role: '角色',
-  apikey: 'API 密钥',
+  'service-account': '服务账号',
+  'api-resource': 'API 资源',
 }
 
 /** 菜单图标 key 的可选项（供菜单管理表单 Select 使用），按 key 稳定排序，label 带中文名。 */

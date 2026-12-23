@@ -210,8 +210,8 @@ type WidthableColumn<T> = ColumnType<T> & { children?: WidthableColumn<T>[] }
 /**
  * 由列定义计算表格 `scroll.x`：所有列宽之和。
  *
- * 取代各页手写的 `scroll={{ x: 1490 }}`——手写值会随列增删漂移（历史上 apiKey 页
- * 实际列宽合计已到 1580 却仍写 1520），且写大了会让本可放下的表格也强制出现横滚条。
+ * 取代各页手写的 `scroll={{ x: 1490 }}`——手写值会随列增删漂移（历史上曾出现列宽
+ * 合计与手写值不一致的回归），且写大了会让本可放下的表格也强制出现横滚条。
  *
  * 配合 `tableLayout="fixed"`：列宽严格生效（`EllipsisCell` / `TimeCell` 才能正确截断），
  * 总宽小于容器时表格按 `min-width: 100%` 铺满，不会留白也不会出现滚动条。
