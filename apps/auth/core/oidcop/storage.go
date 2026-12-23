@@ -206,17 +206,11 @@ func (s *OIDCStorage) GetPrivateClaimsFromScopes(ctx context.Context, userID, cl
 var _ op.CanGetPrivateClaimsFromRequest = (*OIDCStorage)(nil)
 
 func (s *OIDCStorage) GetPrivateClaimsFromRequest(ctx context.Context, request op.TokenRequest, restrictedScopes []string) (map[string]any, error) {
+	if saReq, ok := request.(*ServiceAccountTokenRequest); ok {
+		return saReq.privateClaims(), nil
+	}
 	if ccReq, ok := request.(*clientCredentialsTokenRequest); ok {
-		claims := objauth.TokenClaims{ClientID: ccReq.ClientID()}
-		if ccReq.isApiKey {
-			claims.TokenUsage = objauth.TokenUsageMachine
-			claims.TenantID = ccReq.ownerTenantID
-			claims.UserID = ccReq.ownerUserID
-			if ccReq.ownerActorID != "" {
-				claims.Actor = map[string]any{"sub": ccReq.ownerActorID}
-			}
-		}
-		return claims.OIDCPrivateClaims(), nil
+		return objauth.TokenClaims{ClientID: ccReq.ClientID()}.OIDCPrivateClaims(), nil
 	}
 	// authorization_code：优先用认证流程确定的租户。
 	// 挂起租户以 access_denied 拒绝签发；租户正常但成员未被准入该客户端所属应用同样拒绝。
@@ -382,7 +376,7 @@ func getClientIDFromRequest(request op.TokenRequest) string {
 
 // resolveAudienceFromRequest 依据 RFC 8707 决定 access token 的 aud：
 // 优先取 token 请求的 resource 参数；无 resource 时默认取 client 标识
-// （OAuth client id / API Key 前缀），不再把自定义 scope 当作 audience。
+// （OAuth client id），不再把自定义 scope 当作 audience。
 func resolveAudienceFromRequest(ctx context.Context, defaultAudience string) string {
 	if v, ok := ctx.Value(ResourceHintKey).(string); ok && v != "" {
 		return v
@@ -479,15 +473,7 @@ func (s *OIDCStorage) ClientCredentials(ctx context.Context, clientID, clientSec
 			return client, nil
 		}
 	}
-	// fallback: API Key 作为 client credential（clientID==clientSecret==rawKey）
-	if clientID != clientSecret {
-		return nil, oidc.ErrInvalidClient()
-	}
-	apiKey, err := s.persistentStore.LookupApiKeyByRawKey(ctx, clientID)
-	if err != nil || apiKey == nil {
-		return nil, oidc.ErrInvalidClient()
-	}
-	return &apiKeyOpClient{entity: apiKey}, nil
+	return nil, oidc.ErrInvalidClient()
 }
 
 func (s *OIDCStorage) ClientCredentialsTokenRequest(ctx context.Context, clientID string, scopes []string) (op.TokenRequest, error) {
@@ -498,35 +484,14 @@ func (s *OIDCStorage) ClientCredentialsTokenRequest(ctx context.Context, clientI
 	}
 	// RFC 8707：aud 取 resource 参数；无 resource 时回退到 client 标识。
 	req.audience = []string{resolveAudienceFromRequest(ctx, clientID)}
-	if apiKey, err := s.persistentStore.LookupApiKeyByRawKey(ctx, clientID); err == nil && apiKey != nil {
-		// H1：API Key 是机器凭据，sub/aud/client_id 一律使用其公开前缀（KeyPrefix），
-		// 绝不把原始密钥写进 token claim；owner 上下文放私有 claim。
-		req.isApiKey = true
-		req.ownerTenantID = apiKey.TenantID
-		// user_id 的口径统一为「机器主体」（归属用户本人或服务账号），
-		// 与 x-api-key 直连通道注入的 KeyUserID 一致；创建密钥的人走 act.sub，
-		// 否则同一把密钥两条通道的"操作者"不同，会直接污染下游审计口径。
-		req.ownerUserID = apiKey.OwnerUserID
-		if apiKey.CreatedBy != "" && apiKey.CreatedBy != apiKey.OwnerUserID {
-			req.ownerActorID = apiKey.CreatedBy
-		}
-		req.subject = apiKey.KeyPrefix
-		req.clientID = apiKey.KeyPrefix
-		req.audience = []string{resolveAudienceFromRequest(ctx, apiKey.KeyPrefix)}
-	}
 	return req, nil
 }
 
 type clientCredentialsTokenRequest struct {
-	subject       string
-	audience      []string
-	scopes        []string
-	clientID      string
-	isApiKey      bool
-	ownerTenantID string
-	ownerUserID   string
-	// ownerActorID 是代操作主体（act.sub）：API Key 创建人。仅当它与机器主体不同时下发。
-	ownerActorID string
+	subject  string
+	audience []string
+	scopes   []string
+	clientID string
 }
 
 func (r *clientCredentialsTokenRequest) GetSubject() string    { return r.subject }

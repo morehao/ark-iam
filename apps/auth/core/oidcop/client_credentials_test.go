@@ -80,10 +80,6 @@ func TestClientCredentialsStorage(t *testing.T) {
 			func(c context.Context) *gorm.DB { return db.WithContext(c) },
 		)}
 	}
-	persistentStore.apiKeyDao = func(opts ...dao.DaoOption) *dao.ApiKeyDao {
-		return dao.NewApiKeyDao(dao.WithDBGetter(func(ctx context.Context) *gorm.DB { return db.WithContext(dbclient.CrossTenantContext(ctx)) }))
-	}
-
 	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("generate rsa key: %v", err)
@@ -125,7 +121,7 @@ func TestClientCredentialsStorage(t *testing.T) {
 	// 它只有 client_id 一个身份 claim，没有 token_usage=machine，也没有 tenant_id——
 	// SDK 验签会按"既非自然人亦非机器"以 contract.ErrMissingClaim 拒绝。这是刻意的：
 	// 目录数据按租户隔离，而纯 client_credentials 没有任何租户归属（租户上下文只能来自
-	// API Key 的归属主体）。若哪天要让普通 client_credentials 也签发 machine 令牌，
+	// 服务账号主体）。若哪天要让普通 client_credentials 也签发 machine 令牌，
 	// 本测试会先失败，提醒同步 rpapi 的租户来源与 sdk/README、接入文档。
 	claims, err := storage.GetPrivateClaimsFromRequest(ctx, req, nil)
 	if err != nil {
@@ -198,10 +194,6 @@ func TestClientCredentialsRejectsPublicClient(t *testing.T) {
 			func(c context.Context) *gorm.DB { return db.WithContext(c) },
 		)}
 	}
-	persistentStore.apiKeyDao = func(opts ...dao.DaoOption) *dao.ApiKeyDao {
-		return dao.NewApiKeyDao(dao.WithDBGetter(func(ctx context.Context) *gorm.DB { return db.WithContext(dbclient.CrossTenantContext(ctx)) }))
-	}
-
 	storage := NewOIDCStorage(nil, persistentStore, nil, "test-key")
 
 	ccStorage, ok := (interface{})(storage).(op.ClientCredentialsStorage)
@@ -336,4 +328,17 @@ func newClientCredentialsTestDB(t *testing.T, clientID string, accessTokenTTL in
 		t.Fatalf("insert application_client: %v", err)
 	}
 	return db
+}
+
+// TestOIDCClientGrantTypesExcludesClientCredentials 服务账号 P0 终态：application_client
+// 不再宣称/接受 client_credentials grant（该 grant 全部由 ServiceAccountTokenHandler 接管）。
+func TestOIDCClientGrantTypesExcludesClientCredentials(t *testing.T) {
+	c := &OIDCClient{clientEntity: &model.ApplicationClientEntity{
+		GrantTypes: model.GrantTypeList{model.GrantTypeClientCredentials, model.GrantTypeAuthorizationCode},
+	}}
+	for _, gt := range c.GrantTypes() {
+		if gt == oidc.GrantTypeClientCredentials {
+			t.Fatal("application_client 不得再映射 client_credentials grant")
+		}
+	}
 }

@@ -33,6 +33,9 @@ func oidcCORS() gin.HandlerFunc {
 func InitOIDC(engine *gin.RouterGroup, ctr *ctroidc.OIDCCtr) {
 	// OIDC 协议端点（discovery/authorize/token/userinfo 等）为透传路由，统一复用该处理器
 	oidcHandler := ctr.ProviderHandler()
+	// 服务账号 client_credentials 的独立处理器：token 端点入口分发器按 grant_type 全量接管，
+	// 其它 grant 原样交回 zitadel provider（设计 §关键逻辑「token 端点的执行边界」）。
+	serviceAccountTokenHandler := middleware.NewServiceAccountTokenHandler(ctr.Provider())
 
 	oidcGroup := engine.Group("/oidc")
 	oidcGroup.Use(oidcCORS())
@@ -62,8 +65,16 @@ func InitOIDC(engine *gin.RouterGroup, ctr *ctroidc.OIDCCtr) {
 	// authorize 为 GET-only（OIDC Core §3.1.2.1）
 	oidcGroup.GET("/authorize", middleware.TenantHint(), middleware.OIDCSilentAuth(ctr.Provider(), sso.SessionCookieName), oidcHandler)
 	oidcGroup.Any("/authorize/callback", oidcHandler)
-	// L3：token 端点读取 RFC 8707 resource 参数，供 storage 决定 access token 的 aud
-	oidcGroup.Any("/oauth/token", middleware.ResourceHint(), oidcHandler)
+	// L3：token 端点读取 RFC 8707 resource 参数，供 storage 决定 access token 的 aud。
+	// 服务账号 P0：grant_type=client_credentials 全部交给 ServiceAccountTokenHandler；
+	// 其它 grant 交回 provider（不得只凭未验证的 client_id 把部分请求放回标准 handler）。
+	oidcGroup.Any("/oauth/token", middleware.ResourceHint(), func(ctx *gin.Context) {
+		if ctx.Request.FormValue("grant_type") == string(oidc.GrantTypeClientCredentials) {
+			serviceAccountTokenHandler.Handle(ctx)
+			return
+		}
+		oidcHandler(ctx)
+	})
 	oidcGroup.Any("/oauth/introspect", oidcHandler)
 	oidcGroup.Any("/userinfo", oidcHandler)
 	oidcGroup.Any("/revoke", oidcHandler)

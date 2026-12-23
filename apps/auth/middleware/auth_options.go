@@ -41,7 +41,7 @@ func OIDCBusinessAuthOptions() []pkgmiddleware.AuthOption {
 			"/v1/auth/connectors/callback",
 		),
 		pkgmiddleware.WithOIDCSSOValidation(func(ctx context.Context, personID, sessionID string, isMachineToken bool) bool {
-			// 机器凭证（client_credentials/API Key）不依赖浏览器 SSO 会话活性，直接放行
+			// 机器凭证（服务账号 client_credentials）不依赖浏览器 SSO 会话活性，直接放行
 			if isMachineToken {
 				return true
 			}
