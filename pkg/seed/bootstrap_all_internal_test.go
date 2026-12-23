@@ -234,6 +234,7 @@ func allSeedTables() []string {
 		model.TableNameUserRole,
 		model.TableNameUserApplication,
 		model.TableNameApplicationClient,
+		model.TableNameAPIResource,
 	}
 }
 

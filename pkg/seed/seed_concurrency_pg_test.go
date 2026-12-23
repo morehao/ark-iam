@@ -50,7 +50,8 @@ func TestBootstrapConcurrentOnlyOneWins(t *testing.T) {
 			model.TableNameApplicationClientSecret, model.TableNameApplicationClient, model.TableNameMenu,
 			model.TableNameRole, model.TableNameUserIdentity, model.TableNameUserLoginLog,
 			model.TableNameDepartmentUser, model.TableNameDepartment, model.TableNameUser, model.TableNamePerson,
-			model.TableNameRefreshToken, model.TableNameSession, model.TableNameAuditLog, model.TableNameApiKey, model.TableNameConnector,
+			model.TableNameRefreshToken, model.TableNameSession, model.TableNameAuditLog, model.TableNameConnector,
+			model.TableNameServiceAccountScope, model.TableNameServiceAccountCredential, model.TableNameAPIResource,
 			model.TableNameDomain, "system", "log", model.TableNameApplication, model.TableNameTenant,
 		} {
 			_ = db.Exec("DROP TABLE IF EXISTS " + tbl).Error
@@ -158,12 +159,13 @@ func TestBootstrapConcurrentOnlyOneWins(t *testing.T) {
 	assertCount(model.TableNameTenant, 1)
 	assertCount(model.TableNameApplication, 2)
 	assertCount(model.TableNameRole, 2)
-	assertCount(model.TableNameMenu, 14)
+	assertCount(model.TableNameMenu, 16)
 	assertCount(model.TableNamePerson, 1)
 	assertCount(model.TableNameUser, 1)
 	assertCount(model.TableNameApplicationClient, 2)
 	assertCount(model.TableNameUserRole, 2)
-	assertCount(model.TableNameRoleMenu, 14)
+	assertCount(model.TableNameRoleMenu, 17)
+	assertCount(model.TableNameAPIResource, 2)
 	assertCount(model.TableNameTenantApplication, 2)
 	assertCount(model.TableNameDepartment, 1)
 	assertCount(model.TableNameDepartmentUser, 1)

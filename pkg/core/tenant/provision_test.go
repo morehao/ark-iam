@@ -148,7 +148,7 @@ func TestProvisionTenantAdmin_ApplicationMissing(t *testing.T) {
 
 func TestProvisionTenantAdmin_MissingMenuSkipsGrant(t *testing.T) {
 	db := newProvisionTestDB(t)
-	// 只种 3 个菜单（少一个 tenant-api-key）
+	// 只种 3 个菜单（少于默认授权集合）
 	app := seedTenantAdminApp(t, db, ProvisionMenuSeedKeys[:3]...)
 
 	role, err := ProvisionTenantAdmin(context.Background(), db, &ProvisionTenantAdminReq{TenantID: "t1"})

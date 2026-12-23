@@ -46,6 +46,7 @@ func TestAutoMigrateNoDataWrite(t *testing.T) {
 		model.TableNameDepartmentUser,
 		model.TableNameUserRole,
 		model.TableNameApplicationClient,
+		model.TableNameAPIResource,
 	} {
 		var n int64
 		if err := db.Table(table).Count(&n).Error; err != nil {
@@ -78,6 +79,7 @@ var seedTables = []string{
 	model.TableNameDepartmentUser,
 	model.TableNameUserRole,
 	model.TableNameApplicationClient,
+	model.TableNameAPIResource,
 }
 
 // TestStartupOnInitializedDatabaseWritesNothing 已初始化库上再走一遍完整启动路径，
