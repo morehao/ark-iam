@@ -98,3 +98,58 @@ func TestEnsureAPIResources_SoftDeletedAudienceDoesNotResurrect(t *testing.T) {
 		t.Fatal("期望软删 audience 报错，不自动复活")
 	}
 }
+
+// TestEnsureAPIResources_FailureRollsBackAndRetryRecovers 模拟「第二步失败」：
+// 第一行已 INSERT、第二行 INSERT 时注入失败 → 整个事务回滚（不能留下半成品行）→
+// 去掉故障后重跑 → 恰好两行、无重复（A15 的失败重试）。
+func TestEnsureAPIResources_FailureRollsBackAndRetryRecovers(t *testing.T) {
+	db := newEnsureTestDB(t)
+	ctx := context.Background()
+
+	// 用 SQLite trigger 在 iam_exchange 插入时 RAISE(ABORT) 模拟事务中途失败。
+	if err := db.Exec(`CREATE TRIGGER inject_ensure_api_resource_fail
+		BEFORE INSERT ON iam_api_resource
+		WHEN NEW.audience = 'iam_exchange'
+		BEGIN
+			SELECT RAISE(ABORT, 'injected failure');
+		END`).Error; err != nil {
+		t.Fatalf("create failure trigger: %v", err)
+	}
+	if _, err := ensureAPIResources(ctx, db); err == nil {
+		t.Fatal("注入失败后 ensureAPIResources 必须返回错误")
+	}
+	// 事务整体回滚：第一行 rpapi 也不得残留（否则重跑会出现已结果重新创建但状态不一致）。
+	var total int64
+	if err := db.Model(&model.APIResourceEntity{}).Count(&total).Error; err != nil {
+		t.Fatalf("count after failed ensure: %v", err)
+	}
+	if total != 0 {
+		t.Fatalf("失败后应整体回滚，实际残留 %d 行", total)
+	}
+	if err := db.Exec("DROP TRIGGER inject_ensure_api_resource_fail").Error; err != nil {
+		t.Fatalf("drop failure trigger: %v", err)
+	}
+
+	res, err := ensureAPIResources(ctx, db)
+	if err != nil {
+		t.Fatalf("retry ensure: %v", err)
+	}
+	if res.Created != 2 || res.Updated != 0 || res.Unchanged != 0 {
+		t.Fatalf("retry result = %+v, want created=2", res)
+	}
+	if err := db.Model(&model.APIResourceEntity{}).Count(&total).Error; err != nil {
+		t.Fatalf("count after retry: %v", err)
+	}
+	if total != 2 {
+		t.Fatalf("重跑后应为 2 行，实际 %d", total)
+	}
+	for _, audience := range []string{model.SeedBuiltinAPIResourceAudienceRPAPI, model.SeedBuiltinAPIResourceAudienceIAMExchange} {
+		var n int64
+		if err := db.Model(&model.APIResourceEntity{}).Where("audience = ? AND app_id = '' AND status = ?", audience, model.APIResourceStatusEnable).Count(&n).Error; err != nil {
+			t.Fatalf("count %s after retry: %v", audience, err)
+		}
+		if n != 1 {
+			t.Errorf("重跑后 %s active 行 = %d, want 1", audience, n)
+		}
+	}
+}
