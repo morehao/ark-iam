@@ -120,15 +120,17 @@ RP 接入前必须在 OP 注册一个 **OAuth Client**，核心注册字段（�
 | `redirect_uris` | 授权码回调地址（**必须白名单精确匹配**） | 如 `http://localhost:4001/auth/callback` |
 | `grant_types` | 允许的授权类型 | `["authorization_code"]` |
 | `response_types` | 允许的响应类型 | `["code"]` |
-| `token_endpoint_auth_method` | 令牌端点客户端认证方式（`none` = 公共客户端、无密钥、**必须**配强制 PKCE；判据见 §3.6） | `client_secret_basic` / `client_secret_post` / `none` |
+| `token_endpoint_auth_method` | 令牌端点客户端认证方式（`none` = 公共客户端、无密钥、恒强制 PKCE；判据见 §3.6） | `client_secret_basic` / `client_secret_post` / `none` |
+| `require_pkce` | 机密客户端是否强制 PKCE（`ClientPKCEPolicy`，`enable`/`disable`）；**公共客户端恒强制、该字段不生效** | 新建默认 `enable`（可显式 `disable` 豁免）；更新留空 = 保持存量；公共客户端写入时统一归一 `enable` |
 | `post_logout_redirect_uris` | 登出后跳转白名单 | - |
 | `back_channel_logout_uri` | 反向通道登出通知地址（SLO，即服务端登出通知） | - |
-| `require_pkce` | 是否强制 PKCE（`ClientPKCEPolicy`，`enable`/`disable`） | 默认 `disable`（协议侧始终支持 S256；判定必须写 `== enable`，`'disable'` 真值为 true） |
 | `default_scopes` | 默认授权 scope | 列默认 `["openid","profile"]`；两个内置客户端由首次初始化引导写入 `["openid","profile","email"]` |
 | `access_token_ttl` / `refresh_token_ttl` | 令牌有效期（秒） | 900 / 2592000 |
 
+> PKCE 策略（RFC 9700 §2.1.1 / RFC 7636）：**公共客户端**（`token_endpoint_auth_method=none`）恒强制 PKCE；**机密客户端**按 `require_pkce`（默认 `enable`，可显式 `disable` 豁免）。只要请求携带 `code_challenge`，`code_challenge_method` 必须显式为 `S256`（缺省/`plain` 拒绝）；token 兑换必须校验 `code_verifier`，且无 `code_challenge` 却带 `code_verifier` 的降级请求一律拒绝。无法判定客户端策略时 fail-closed。
+
 > **`client_id` 在库中的落位与命名**：本系统存在 `application_client.code` 列，它就是这里的 `client_id`，
-> 与 `application_client.issuer` 组成唯一键 **`(issuer, code)`**——同一编码可在不同 issuer 下各有一行（各自的回调白名单、PKCE 策略、aud）。
+> 与 `application_client.issuer` 组成唯一键 **`(issuer, code)`**——同一编码可在不同 issuer 下各有一行（各自的回调白名单、aud）。
 > 中文名统一叫**客户端编码**（与 API 字段名 `code` 同构，控制台列表/详情即用此列名）。
 > **创建时由调用方填写**（`ApplicationClientCreateReq.code` 必填，控制台表单「客户端编码」），
 > **用户自建客户端创建后可改**（`ApplicationClientUpdateReq.code`）；
@@ -227,7 +229,7 @@ flowchart TB
 
 | 接入形态 | 客户端类型 | `token_endpoint_auth_method` | 需要 `client_secret`？ | 靠什么保护 |
 |---|---|---|---|---|
-| 浏览器 SPA（本系统两个控制台） | public | `none` | **不需要**（且不得发） | PKCE（`require_pkce=enable`）+ redirect_uri 精确白名单 + 令牌短 TTL + refresh 轮换 |
+| 浏览器 SPA（本系统两个控制台） | public | `none` | **不需要**（且不得发） | PKCE（S256，恒强制）+ redirect_uri 精确白名单 + 令牌短 TTL + refresh 轮换 |
 | 移动端 / 桌面 App | public | `none` | **不需要**（且不得发） | 同上 + 系统浏览器（RFC 8252） |
 | 后端服务换取机器令牌（M2M） | confidential | `client_secret_basic` | **必须** | **服务账号**凭据（`client_secret` / `public_key`），走 `grant_type=client_credentials`（§5.3）；`application_client` 不再接受该 grant |
 | 后端服务代用户走授权码 | confidential | `client_secret_basic` | **必须** | 密钥 + PKCE（双保险） |
@@ -243,8 +245,8 @@ flowchart TB
    即"给 SPA 发密钥"本身是规范禁止的行为。
 2. **RFC 10017**（OAuth 2.0 for Browser-Based Applications，BCP 212）**§6.3.3.1**：浏览器客户端是 public 客户端，
    源码要下发给每个用户，*unfit to contain provisioned secrets*；授权服务器 **MUST NOT require client
-   authentication of browser-based** 客户端。配套的 **RFC 9700**（OAuth 2.0 安全 BCP）要求授权码流一律配 PKCE，
-   隐式流已不推荐。
+   authentication of browser-based** 客户端。配套的 **RFC 9700**（OAuth 2.0 安全 BCP）要求公共客户端必须使用 PKCE、
+   机密客户端推荐使用（也可在满足条件时用 `nonce` 机制替代）；隐式流已不推荐。
 
 工程层面还有两条事实：
 
@@ -259,8 +261,8 @@ flowchart TB
 
 #### 3.6.3 本系统落地
 
-- **两个内置控制台客户端**（`platform_admin_web` / `tenant_admin_web`）是浏览器 SPA，登记为 **public + PKCE**：
-  `token_endpoint_auth_method=none`、`require_pkce=enable`（首次引导写入，见 `pkg/seed/seed.go`）。
+- **两个内置控制台客户端**（`platform_admin_web` / `tenant_admin_web`）是浏览器 SPA，登记为 **public**：
+  `token_endpoint_auth_method=none`（公共客户端恒强制 PKCE；`require_pkce` 仅约束机密客户端）。
   换令牌与刷新只带 `client_id`（示例见 [api-reference.md](api-reference.md) §3.3）。
 - **自建的机密客户端**（如 RustFS 资源服务器）用 `client_secret_basic`，在控制台「客户端密钥」页创建：
   明文**只返回一次**，库中只存哈希与 8 位前缀（`application_client_secret.value_hash` / `value_prefix`），
@@ -277,8 +279,7 @@ flowchart TB
 
 > ⚠️ **改内置客户端的认证方式是"自锁"操作**：两个控制台前端只传 `clientID`、不传 `clientSecret`。
 > 一旦把内置客户端改成 `client_secret_basic`，token 端点要求客户端认证而前端无法提供 → 登录与静默续期
-> 全部 `invalid_client`，**而修复入口恰在该控制台内部**。`require_pkce` 同理不能关：公共客户端不强制 PKCE，
-> 等于放弃唯一的替代保护。因此这两项对内置客户端**只读**（见 §3.6.5）。
+> 全部 `invalid_client`，**而修复入口恰在该控制台内部**。认证方式对内置客户端**只读**（见 §3.6.5）；公共客户端的 PKCE 由服务端恒强制，不可关闭。
 
 #### 3.6.5 本系统的强制执行点
 
@@ -287,7 +288,7 @@ flowchart TB
 | 内置客户端 `code`（= `client_id`）只读 | service 拒写（报 `100823`）+ 字段权威矩阵 `immutable` | `svcapplicationclient.Update` |
 | 内置客户端 `source` 只读 | 无控制台写入入口 + 矩阵 `immutable` | `pkg/model/seed_authority.go` |
 | 内置客户端 `token_endpoint_auth_method` 必须为 `none` | service 拒写（报 `100825`）+ 矩阵 `immutable`；种子测试断言 `none`；控制台下拉对内置客户端置灰 | `application_client.go` / `seed_authority.go` / `golden_manifest_test.go` / `oauthClient/index.tsx` |
-| 内置客户端 `require_pkce` 必须为 `enable` | 同上（拒写、矩阵、控制台开关置灰） | 同上 |
+| 公共客户端恒强制 PKCE；机密客户端按 `require_pkce` 策略 | 授权请求入口：公共客户端一律强制（忽略 `require_pkce`）；机密 `enable` 强制、`disable` 允许省略；任何携带 challenge 的请求只接受显式 `S256`；无法判定客户端策略即拒绝。兑换端由 `op.AuthorizeCodeChallenge` 校验 `code_verifier` 并拒绝无 challenge 却带 verifier 的降级请求 | `apps/auth/core/oidcop/storage.go` |
 | 公共客户端不得签发密钥 | `CreateSecret` 按机密客户端白名单 fail-closed（报 `100826`）；控制台对 `none` 客户端隐藏「新建密钥」入口并给出说明 | `application_client.go` / `oauthClient/Detail.tsx` |
 | `token_endpoint_auth_method` 留空语义 | 留空 = **保持存量**（该列按「有值才写」处理；若写成空串，客户端会落到 fail-closed 的 `private_key_jwt` 分支而静默不可用） | `application_client.go` |
 
@@ -334,7 +335,7 @@ flowchart LR
 
 1. **请求级 issuer**：入口中间件按请求 Host 解析 `iam_console_binding`（已启用的绑定）/ `iam_domain`（域名状态），把本次请求的 issuer 写入请求上下文（`pkg/oidcctx`）。OP 的 `IssuerFromRequest` 优先读该值，未命中则回退启动期静态 issuer。因此 authorize / token / userinfo / end_session / keys / discovery 在同一个进程里按请求 Host 给出各自的 issuer 与端点地址。
    Host 解析**v3 起常开（`oidc.enableHostBinding` 开关已删除）**：gateway 组合根恒挂载解析中间件，未知 Host 一律 404、不回退中央；独立进程（auth/platformadmin/tenantadmin）不做 Host 解析、恒用配置的静态 issuer。
-2. **client 按 `(issuer, code)` 定位**：`application_client` 的 `issuer` 列 + 唯一键 `(issuer, code)`。同一 `code` 可在不同 issuer 下各有一行（各自的 `redirect_uris` 白名单、PKCE 策略、aud）。协议栈内的客户端查询一律带 issuer，跨 issuer 拿同一 `client_id` 串用不成立。
+2. **client 按 `(issuer, code)` 定位**：`application_client` 的 `issuer` 列 + 唯一键 `(issuer, code)`。同一 `code` 可在不同 issuer 下各有一行（各自的 `redirect_uris` 白名单、aud）。协议栈内的客户端查询一律带 issuer，跨 issuer 拿同一 `client_id` 串用不成立。
 3. **授权码按 issuer 命名空间隔离**：授权码与「已消费」标记的存储键带 issuer——`iam:oidc:auth_code:{issuer}:{code}`、`iam:oidc:auth_code:spent:{issuer}:{code}`。A issuer 签发的 code，在 B issuer 的换令牌请求里既定位不到、也无法重复消费。授权请求本身（`iam:oidc:auth_req:{id}`）仍是全局键，靠创建时记录的状态与 code 命名空间串联。
 4. **会话与令牌记录 issuer**：SSO 会话记录所属 issuer，校验时与请求 issuer 比对（不同 issuer 的会话不可复用）；`refresh_token` 与 `session` 审计表带 `issuer` 列，按 `(issuer, token)` / `(issuer, session_id)` 定位与撤销。
 
@@ -592,7 +593,7 @@ flowchart LR
 | HTTPS | 生产必须全链路 HTTPS，令牌不落明文 | 配置 `cookieSecure: true` |
 | redirect_uri 校验 | 回调地址必须精确命中注册白名单 | authorize 静默认证前校验回调归属 |
 | state / nonce | 防 CSRF / 防令牌重放 | 前端 OIDC SDK 自动生成 |
-| PKCE | S256 挑战码，杜绝授权码拦截 | 协议层 `CodeMethodS256: true`，客户端可强制 |
+| PKCE | S256 挑战码，杜绝授权码拦截 | 公共客户端恒强制；机密客户端按 `require_pkce`（默认 enable、可显式豁免）；携带 challenge 时必须显式 `S256`，兑换校验 `code_verifier` 并防降级 |
 | 签名算法白名单 | 拒绝 HS256 等对称算法混淆 | 校验仅允许 `RS256` |
 | iss / aud 校验 | 防止跨 issuer / 跨客户端串用令牌 | RP 中间件 `WithOIDCIssuer` / `WithOIDCAudiences`；多 issuer 时按 `iss` 取对应 JWKS（见 §3.7） |
 | issuer 命名空间隔离 | 同一 OP 多 issuer 时，client、授权码、会话互不串用 | 唯一键 `(issuer, code)`、授权码键 `iam:oidc:auth_code:{issuer}:{code}`、会话记录并比对 issuer |

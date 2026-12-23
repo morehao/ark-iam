@@ -3655,7 +3655,7 @@ const docTemplateplatformadmin = `{
                     ]
                 },
                 "requirePKCE": {
-                    "description": "是否强制PKCE(enable/disable，留空按 disable)",
+                    "description": "是否强制PKCE(仅机密客户端生效；公共客户端恒强制；创建缺省 enable / 更新留空不修改)",
                     "allOf": [
                         {
                             "$ref": "#/definitions/model.ClientPKCEPolicy"
@@ -3787,7 +3787,7 @@ const docTemplateplatformadmin = `{
                     ]
                 },
                 "requirePKCE": {
-                    "description": "是否强制PKCE(enable/disable)",
+                    "description": "是否强制PKCE(实际生效值；公共客户端恒为 enable)",
                     "allOf": [
                         {
                             "$ref": "#/definitions/model.ClientPKCEPolicy"
@@ -3934,7 +3934,7 @@ const docTemplateplatformadmin = `{
                     ]
                 },
                 "requirePKCE": {
-                    "description": "是否强制PKCE(enable/disable，留空按 disable)",
+                    "description": "是否强制PKCE(仅机密客户端生效；公共客户端恒强制；留空不修改)",
                     "allOf": [
                         {
                             "$ref": "#/definitions/model.ClientPKCEPolicy"

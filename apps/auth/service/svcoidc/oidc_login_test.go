@@ -66,11 +66,14 @@ func (f *fakeSSOSessionStore) HasActiveSession(ctx context.Context, personID str
 	return false, nil
 }
 func (f *fakeSSOSessionStore) SessionIssuer(ctx context.Context, sessionID string) string { return "" }
-func (f *fakeSSOSessionStore) RevokeSessionsByPersonAndIssuer(ctx context.Context, personID, issuer string) error { return nil }
+func (f *fakeSSOSessionStore) RevokeSessionsByPersonAndIssuer(ctx context.Context, personID, issuer string) error {
+	return nil
+}
 
 func TestCompleteLoginBySessionHonorsAuthRequestTenantHint(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
+	seedOIDCClientDB(t, "client-1")
 
 	appconfig.Conf = &pkgconfig.Config{
 		JWT: pkgconfig.JWT{SignKey: "test-sign-key"},
@@ -85,12 +88,14 @@ func TestCompleteLoginBySessionHonorsAuthRequestTenantHint(t *testing.T) {
 		t.Fatalf("SetupOIDCProvider failed: %v", err)
 	}
 	request, err := provider.Storage.CreateAuthRequest(t.Context(), &oidc.AuthRequest{
-		ClientID:     "client-1",
-		RedirectURI:  "https://client.example.com/callback",
-		State:        "state-1",
-		Scopes:       []string{oidc.ScopeOpenID, oidc.ScopeProfile},
-		ResponseType: oidc.ResponseTypeCode,
-		ResponseMode: oidc.ResponseModeQuery,
+		ClientID:            "client-1",
+		RedirectURI:         "https://client.example.com/callback",
+		State:               "state-1",
+		Scopes:              []string{oidc.ScopeOpenID, oidc.ScopeProfile},
+		ResponseType:        oidc.ResponseTypeCode,
+		ResponseMode:        oidc.ResponseModeQuery,
+		CodeChallenge:       testPKCEChallenge,
+		CodeChallengeMethod: oidc.CodeChallengeMethodS256,
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateAuthRequest failed: %v", err)
@@ -138,6 +143,7 @@ func TestCompleteLoginBySessionHonorsAuthRequestTenantHint(t *testing.T) {
 func TestCompleteLoginBySessionFallsBackWhenHintNotInPersonsTenants(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
+	seedOIDCClientDB(t, "client-1")
 
 	appconfig.Conf = &pkgconfig.Config{
 		JWT: pkgconfig.JWT{SignKey: "test-sign-key"},
@@ -152,12 +158,14 @@ func TestCompleteLoginBySessionFallsBackWhenHintNotInPersonsTenants(t *testing.T
 		t.Fatalf("SetupOIDCProvider failed: %v", err)
 	}
 	request, err := provider.Storage.CreateAuthRequest(t.Context(), &oidc.AuthRequest{
-		ClientID:     "client-1",
-		RedirectURI:  "https://client.example.com/callback",
-		State:        "state-1",
-		Scopes:       []string{oidc.ScopeOpenID, oidc.ScopeProfile},
-		ResponseType: oidc.ResponseTypeCode,
-		ResponseMode: oidc.ResponseModeQuery,
+		ClientID:            "client-1",
+		RedirectURI:         "https://client.example.com/callback",
+		State:               "state-1",
+		Scopes:              []string{oidc.ScopeOpenID, oidc.ScopeProfile},
+		ResponseType:        oidc.ResponseTypeCode,
+		ResponseMode:        oidc.ResponseModeQuery,
+		CodeChallenge:       testPKCEChallenge,
+		CodeChallengeMethod: oidc.CodeChallengeMethodS256,
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateAuthRequest failed: %v", err)
@@ -198,6 +206,7 @@ func TestCompleteLoginBySessionFallsBackWhenHintNotInPersonsTenants(t *testing.T
 func TestCompleteLoginBySessionRejectsHintOnTenantLookupError(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
+	seedOIDCClientDB(t, "client-1")
 
 	appconfig.Conf = &pkgconfig.Config{
 		JWT: pkgconfig.JWT{SignKey: "test-sign-key"},
@@ -212,12 +221,14 @@ func TestCompleteLoginBySessionRejectsHintOnTenantLookupError(t *testing.T) {
 		t.Fatalf("SetupOIDCProvider failed: %v", err)
 	}
 	request, err := provider.Storage.CreateAuthRequest(t.Context(), &oidc.AuthRequest{
-		ClientID:     "client-1",
-		RedirectURI:  "https://client.example.com/callback",
-		State:        "state-1",
-		Scopes:       []string{oidc.ScopeOpenID, oidc.ScopeProfile},
-		ResponseType: oidc.ResponseTypeCode,
-		ResponseMode: oidc.ResponseModeQuery,
+		ClientID:            "client-1",
+		RedirectURI:         "https://client.example.com/callback",
+		State:               "state-1",
+		Scopes:              []string{oidc.ScopeOpenID, oidc.ScopeProfile},
+		ResponseType:        oidc.ResponseTypeCode,
+		ResponseMode:        oidc.ResponseModeQuery,
+		CodeChallenge:       testPKCEChallenge,
+		CodeChallengeMethod: oidc.CodeChallengeMethodS256,
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateAuthRequest failed: %v", err)
@@ -258,6 +269,7 @@ func TestCompleteLoginBySessionRejectsHintOnTenantLookupError(t *testing.T) {
 func TestCompleteLoginReturnsContinueURLAndCompletesRequest(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
+	seedOIDCClientDB(t, "client-1")
 
 	appconfig.Conf = &pkgconfig.Config{
 		JWT: pkgconfig.JWT{SignKey: "test-sign-key"},
@@ -272,12 +284,14 @@ func TestCompleteLoginReturnsContinueURLAndCompletesRequest(t *testing.T) {
 		t.Fatalf("SetupOIDCProvider failed: %v", err)
 	}
 	request, err := provider.Storage.CreateAuthRequest(t.Context(), &oidc.AuthRequest{
-		ClientID:     "client-1",
-		RedirectURI:  "https://client.example.com/callback",
-		State:        "state-1",
-		Scopes:       []string{oidc.ScopeOpenID, oidc.ScopeProfile},
-		ResponseType: oidc.ResponseTypeCode,
-		ResponseMode: oidc.ResponseModeQuery,
+		ClientID:            "client-1",
+		RedirectURI:         "https://client.example.com/callback",
+		State:               "state-1",
+		Scopes:              []string{oidc.ScopeOpenID, oidc.ScopeProfile},
+		ResponseType:        oidc.ResponseTypeCode,
+		ResponseMode:        oidc.ResponseModeQuery,
+		CodeChallenge:       testPKCEChallenge,
+		CodeChallengeMethod: oidc.CodeChallengeMethodS256,
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateAuthRequest failed: %v", err)
@@ -355,12 +369,14 @@ func TestCompleteLoginZeroTenantVerifiedPersonBindsDoneFalseAndReturnsCreateTena
 	}
 	newSeedDB(t, []appSeedApp{{clientCode: "client-1", allow: model.AppPersonCreateTenantPolicyEnable}})
 	request, err := provider.Storage.CreateAuthRequest(t.Context(), &oidc.AuthRequest{
-		ClientID:     "client-1",
-		RedirectURI:  "https://client.example.com/callback",
-		State:        "state-1",
-		Scopes:       []string{oidc.ScopeOpenID, oidc.ScopeProfile},
-		ResponseType: oidc.ResponseTypeCode,
-		ResponseMode: oidc.ResponseModeQuery,
+		ClientID:            "client-1",
+		RedirectURI:         "https://client.example.com/callback",
+		State:               "state-1",
+		Scopes:              []string{oidc.ScopeOpenID, oidc.ScopeProfile},
+		ResponseType:        oidc.ResponseTypeCode,
+		ResponseMode:        oidc.ResponseModeQuery,
+		CodeChallenge:       testPKCEChallenge,
+		CodeChallengeMethod: oidc.CodeChallengeMethodS256,
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateAuthRequest failed: %v", err)
@@ -436,12 +452,14 @@ func TestCompleteLoginZeroTenantAppDisallowFalse(t *testing.T) {
 	}
 	newSeedDB(t, []appSeedApp{{clientCode: "client-1", allow: model.AppPersonCreateTenantPolicyDisable}})
 	request, err := provider.Storage.CreateAuthRequest(t.Context(), &oidc.AuthRequest{
-		ClientID:     "client-1",
-		RedirectURI:  "https://client.example.com/callback",
-		State:        "state-1",
-		Scopes:       []string{oidc.ScopeOpenID, oidc.ScopeProfile},
-		ResponseType: oidc.ResponseTypeCode,
-		ResponseMode: oidc.ResponseModeQuery,
+		ClientID:            "client-1",
+		RedirectURI:         "https://client.example.com/callback",
+		State:               "state-1",
+		Scopes:              []string{oidc.ScopeOpenID, oidc.ScopeProfile},
+		ResponseType:        oidc.ResponseTypeCode,
+		ResponseMode:        oidc.ResponseModeQuery,
+		CodeChallenge:       testPKCEChallenge,
+		CodeChallengeMethod: oidc.CodeChallengeMethodS256,
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateAuthRequest failed: %v", err)
@@ -483,6 +501,7 @@ func TestCompleteLoginZeroTenantAppDisallowFalse(t *testing.T) {
 func TestCompleteLoginMultiTenantRequiresSelection(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
+	seedOIDCClientDB(t, "client-1")
 
 	appconfig.Conf = &pkgconfig.Config{
 		JWT: pkgconfig.JWT{SignKey: "test-sign-key"},
@@ -497,12 +516,14 @@ func TestCompleteLoginMultiTenantRequiresSelection(t *testing.T) {
 		t.Fatalf("SetupOIDCProvider failed: %v", err)
 	}
 	request, err := provider.Storage.CreateAuthRequest(t.Context(), &oidc.AuthRequest{
-		ClientID:     "client-1",
-		RedirectURI:  "https://client.example.com/callback",
-		State:        "state-1",
-		Scopes:       []string{oidc.ScopeOpenID, oidc.ScopeProfile},
-		ResponseType: oidc.ResponseTypeCode,
-		ResponseMode: oidc.ResponseModeQuery,
+		ClientID:            "client-1",
+		RedirectURI:         "https://client.example.com/callback",
+		State:               "state-1",
+		Scopes:              []string{oidc.ScopeOpenID, oidc.ScopeProfile},
+		ResponseType:        oidc.ResponseTypeCode,
+		ResponseMode:        oidc.ResponseModeQuery,
+		CodeChallenge:       testPKCEChallenge,
+		CodeChallengeMethod: oidc.CodeChallengeMethodS256,
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateAuthRequest failed: %v", err)
@@ -559,6 +580,7 @@ func TestCompleteLoginMultiTenantRequiresSelection(t *testing.T) {
 func TestCompleteLoginHonorsTenantHint(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
+	seedOIDCClientDB(t, "client-1")
 
 	appconfig.Conf = &pkgconfig.Config{
 		JWT: pkgconfig.JWT{SignKey: "test-sign-key"},
@@ -573,12 +595,14 @@ func TestCompleteLoginHonorsTenantHint(t *testing.T) {
 		t.Fatalf("SetupOIDCProvider failed: %v", err)
 	}
 	request, err := provider.Storage.CreateAuthRequest(t.Context(), &oidc.AuthRequest{
-		ClientID:     "client-1",
-		RedirectURI:  "https://client.example.com/callback",
-		State:        "state-1",
-		Scopes:       []string{oidc.ScopeOpenID, oidc.ScopeProfile},
-		ResponseType: oidc.ResponseTypeCode,
-		ResponseMode: oidc.ResponseModeQuery,
+		ClientID:            "client-1",
+		RedirectURI:         "https://client.example.com/callback",
+		State:               "state-1",
+		Scopes:              []string{oidc.ScopeOpenID, oidc.ScopeProfile},
+		ResponseType:        oidc.ResponseTypeCode,
+		ResponseMode:        oidc.ResponseModeQuery,
+		CodeChallenge:       testPKCEChallenge,
+		CodeChallengeMethod: oidc.CodeChallengeMethodS256,
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateAuthRequest failed: %v", err)
@@ -642,6 +666,7 @@ func TestCompleteLoginHonorsTenantHint(t *testing.T) {
 func TestCompleteLoginIgnoresForgedTenantHint(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
+	seedOIDCClientDB(t, "client-1")
 
 	appconfig.Conf = &pkgconfig.Config{
 		JWT: pkgconfig.JWT{SignKey: "test-sign-key"},
@@ -656,12 +681,14 @@ func TestCompleteLoginIgnoresForgedTenantHint(t *testing.T) {
 		t.Fatalf("SetupOIDCProvider failed: %v", err)
 	}
 	request, err := provider.Storage.CreateAuthRequest(t.Context(), &oidc.AuthRequest{
-		ClientID:     "client-1",
-		RedirectURI:  "https://client.example.com/callback",
-		State:        "state-1",
-		Scopes:       []string{oidc.ScopeOpenID, oidc.ScopeProfile},
-		ResponseType: oidc.ResponseTypeCode,
-		ResponseMode: oidc.ResponseModeQuery,
+		ClientID:            "client-1",
+		RedirectURI:         "https://client.example.com/callback",
+		State:               "state-1",
+		Scopes:              []string{oidc.ScopeOpenID, oidc.ScopeProfile},
+		ResponseType:        oidc.ResponseTypeCode,
+		ResponseMode:        oidc.ResponseModeQuery,
+		CodeChallenge:       testPKCEChallenge,
+		CodeChallengeMethod: oidc.CodeChallengeMethodS256,
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateAuthRequest failed: %v", err)
@@ -719,6 +746,7 @@ func TestCompleteLoginIgnoresForgedTenantHint(t *testing.T) {
 func TestSelectTenantWritesTenantAndReturnsContinueURL(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
+	seedOIDCClientDB(t, "client-1")
 
 	appconfig.Conf = &pkgconfig.Config{
 		JWT: pkgconfig.JWT{SignKey: "test-sign-key"},
@@ -733,12 +761,14 @@ func TestSelectTenantWritesTenantAndReturnsContinueURL(t *testing.T) {
 		t.Fatalf("SetupOIDCProvider failed: %v", err)
 	}
 	request, err := provider.Storage.CreateAuthRequest(t.Context(), &oidc.AuthRequest{
-		ClientID:     "client-1",
-		RedirectURI:  "https://client.example.com/callback",
-		State:        "state-1",
-		Scopes:       []string{oidc.ScopeOpenID, oidc.ScopeProfile},
-		ResponseType: oidc.ResponseTypeCode,
-		ResponseMode: oidc.ResponseModeQuery,
+		ClientID:            "client-1",
+		RedirectURI:         "https://client.example.com/callback",
+		State:               "state-1",
+		Scopes:              []string{oidc.ScopeOpenID, oidc.ScopeProfile},
+		ResponseType:        oidc.ResponseTypeCode,
+		ResponseMode:        oidc.ResponseModeQuery,
+		CodeChallenge:       testPKCEChallenge,
+		CodeChallengeMethod: oidc.CodeChallengeMethodS256,
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateAuthRequest failed: %v", err)
@@ -791,6 +821,7 @@ func TestSelectTenantWritesTenantAndReturnsContinueURL(t *testing.T) {
 func TestSelectTenantRejectsTenantNotBelongingToPerson(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
+	seedOIDCClientDB(t, "client-1")
 
 	appconfig.Conf = &pkgconfig.Config{
 		JWT: pkgconfig.JWT{SignKey: "test-sign-key"},
@@ -805,12 +836,14 @@ func TestSelectTenantRejectsTenantNotBelongingToPerson(t *testing.T) {
 		t.Fatalf("SetupOIDCProvider failed: %v", err)
 	}
 	request, err := provider.Storage.CreateAuthRequest(t.Context(), &oidc.AuthRequest{
-		ClientID:     "client-1",
-		RedirectURI:  "https://client.example.com/callback",
-		State:        "state-1",
-		Scopes:       []string{oidc.ScopeOpenID, oidc.ScopeProfile},
-		ResponseType: oidc.ResponseTypeCode,
-		ResponseMode: oidc.ResponseModeQuery,
+		ClientID:            "client-1",
+		RedirectURI:         "https://client.example.com/callback",
+		State:               "state-1",
+		Scopes:              []string{oidc.ScopeOpenID, oidc.ScopeProfile},
+		ResponseType:        oidc.ResponseTypeCode,
+		ResponseMode:        oidc.ResponseModeQuery,
+		CodeChallenge:       testPKCEChallenge,
+		CodeChallengeMethod: oidc.CodeChallengeMethodS256,
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateAuthRequest failed: %v", err)
@@ -843,6 +876,7 @@ func TestSelectTenantRejectsTenantNotBelongingToPerson(t *testing.T) {
 func TestSelectTenantRejectsAlreadyDoneRequest(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
+	seedOIDCClientDB(t, "client-1")
 
 	appconfig.Conf = &pkgconfig.Config{
 		JWT: pkgconfig.JWT{SignKey: "test-sign-key"},
@@ -857,12 +891,14 @@ func TestSelectTenantRejectsAlreadyDoneRequest(t *testing.T) {
 		t.Fatalf("SetupOIDCProvider failed: %v", err)
 	}
 	request, err := provider.Storage.CreateAuthRequest(t.Context(), &oidc.AuthRequest{
-		ClientID:     "client-1",
-		RedirectURI:  "https://client.example.com/callback",
-		State:        "state-1",
-		Scopes:       []string{oidc.ScopeOpenID, oidc.ScopeProfile},
-		ResponseType: oidc.ResponseTypeCode,
-		ResponseMode: oidc.ResponseModeQuery,
+		ClientID:            "client-1",
+		RedirectURI:         "https://client.example.com/callback",
+		State:               "state-1",
+		Scopes:              []string{oidc.ScopeOpenID, oidc.ScopeProfile},
+		ResponseType:        oidc.ResponseTypeCode,
+		ResponseMode:        oidc.ResponseModeQuery,
+		CodeChallenge:       testPKCEChallenge,
+		CodeChallengeMethod: oidc.CodeChallengeMethodS256,
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateAuthRequest failed: %v", err)

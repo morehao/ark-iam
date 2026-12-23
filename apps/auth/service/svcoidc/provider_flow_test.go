@@ -12,8 +12,8 @@ import (
 	"github.com/morehao/ark-iam/apps/auth/dto/dtooidc"
 	pkgconfig "github.com/morehao/ark-iam/pkg/config"
 	"github.com/morehao/ark-iam/pkg/model"
-	"github.com/morehao/ark-iam/pkg/oidcctx"
 	"github.com/morehao/ark-iam/pkg/object/objauth"
+	"github.com/morehao/ark-iam/pkg/oidcctx"
 	"github.com/morehao/ark-iam/pkg/testsetup"
 	"github.com/morehao/golib/dbaccess/gormdao"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
@@ -23,6 +23,7 @@ import (
 func TestFullOIDCCodeFlow(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
+	seedOIDCClientDB(t, "client-1")
 
 	issuer := "http://localhost:8099/oidc"
 	appconfig.Conf = &pkgconfig.Config{
@@ -41,13 +42,15 @@ func TestFullOIDCCodeFlow(t *testing.T) {
 	ctx := t.Context()
 
 	authReq, err := provider.Storage.CreateAuthRequest(ctx, &oidc.AuthRequest{
-		ClientID:     "client-1",
-		RedirectURI:  "https://client.example.com/callback",
-		State:        "state-test",
-		Scopes:       []string{oidc.ScopeOpenID, oidc.ScopeProfile},
-		ResponseType: oidc.ResponseTypeCode,
-		ResponseMode: oidc.ResponseModeQuery,
-		Nonce:        "nonce-test",
+		ClientID:            "client-1",
+		RedirectURI:         "https://client.example.com/callback",
+		State:               "state-test",
+		Scopes:              []string{oidc.ScopeOpenID, oidc.ScopeProfile},
+		ResponseType:        oidc.ResponseTypeCode,
+		ResponseMode:        oidc.ResponseModeQuery,
+		CodeChallenge:       testPKCEChallenge,
+		CodeChallengeMethod: oidc.CodeChallengeMethodS256,
+		Nonce:               "nonce-test",
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateAuthRequest failed: %v", err)

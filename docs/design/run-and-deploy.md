@@ -319,9 +319,14 @@ curl http://localhost:8100/oidc/healthz
 
 #### 2.8.1 内置 OAuth 客户端必须保持 public + 强制 PKCE
 
-`platform_admin_web` / `tenant_admin_web` 是浏览器 SPA，必须 `token_endpoint_auth_method='none'`
-且 `require_pkce='enable'`（RFC 6749 §10.1 / RFC 10017 §6.3.3.1，判据见
+`platform_admin_web` / `tenant_admin_web` 是浏览器 SPA，必须 `token_endpoint_auth_method='none'`、
+`require_pkce='enable'`（RFC 6749 §10.1 / RFC 10017 §6.3.3.1，判据见
 [sso-oidc-concepts.md](sso-oidc-concepts.md) §3.6）。控制台不允许修改这两列（报 `100825`）。
+
+PKCE 策略（RFC 9700 §2.1.1 / RFC 7636）：**公共客户端**（`token_endpoint_auth_method=none`）恒强制 PKCE，
+即使存量 `require_pkce='disable'` 运行时也照强制；**机密客户端**按 `require_pkce`（新建默认 `enable`，可显式
+`disable` 豁免）；任何携带 `code_challenge` 的请求只接受显式 `S256`；客户端策略无法判定即拒绝（fail-closed）。
+`require_pkce` 字段与开关保留（仅约束机密客户端）。
 
 ```sql
 -- 应返回 0 行；有结果即存量行违反不变式（已软删的行不算）
@@ -331,10 +336,10 @@ WHERE source = 'builtin' AND deleted_at IS NULL
   AND (token_endpoint_auth_method <> 'none' OR require_pkce <> 'enable');
 ```
 
-- 命中 `require_pkce = 'disable'`：**静默的安全降级**——登录不会坏，只是丢掉了公共客户端唯一的补偿控制。
-  成因：`Update` 把该列无条件全量写入时，任何省略 `requirePKCE` 的调用都会把它归一为 `disable`。
 - 命中 `token_endpoint_auth_method <> 'none'`：该控制台的登录与静默续期**已经是坏的**（前端只传 `client_id`、
   不持密钥，而 token 端点要求认证 → `invalid_client`）。
+- 命中 `require_pkce <> 'enable'`：内置行应保持 enable 以与字段语义一致（公共客户端运行时仍恒强制）；
+  建议按下方 SQL 一并归一。
 
 > **务必在发布前端之前修**：控制台的认证方式下拉对内置客户端已置灰。若存量值是空串，表单的必填校验会
 > 阻止保存，运维将失去"在界面上改回 `none`"这条自救路径（改动前该下拉可编辑，所以能自救）。
@@ -360,8 +365,7 @@ FROM iam_application_client
 WHERE token_endpoint_auth_method = '' AND deleted_at IS NULL;
 ```
 
-修复要按客户端的**真实形态**取值：浏览器 / 移动端 → `none`（并同时 `require_pkce = 'enable'`，
-`none` 客户端不强制 PKCE 等于放弃唯一的补偿控制）；服务端 → `client_secret_basic` 或 `client_secret_post`。
+修复要按客户端的**真实形态**取值：浏览器 / 移动端 → `none`（并同时 `require_pkce='enable'`，保持公共客户端字段值与恒强制口径一致）；服务端 → `client_secret_basic` 或 `client_secret_post`。
 **不要一律刷成 `none`**——`none` 意味着该客户端在令牌端点免认证，对服务端接入是降级。
 
 #### 2.8.3 公共客户端名下残留的密钥（可选清理）

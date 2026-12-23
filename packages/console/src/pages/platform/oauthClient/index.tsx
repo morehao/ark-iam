@@ -58,14 +58,14 @@ const SCOPE_OPTIONS = [
 ]
 
 // 新建缺省协议参数，与后端 application_client 的列默认值同口径（授权类型/响应类型/Scopes/TTL）。
-// PKCE 默认关闭以对齐列默认值：公开客户端（none）与 RustFS 这类 S256 接入方需在表单里显式开启。
+// 机密客户端默认强制 PKCE（可显式关闭）；公共客户端（none）恒强制、表单置灰并固定 enable。
 // requirePKCE/requireAuthTime 已为字符串枚举 enable/disable（P3），不能再出现 boolean/0-1。
 const CREATE_DEFAULTS = {
   tokenEndpointAuthMethod: 'client_secret_basic' as TokenEndpointAuthMethod,
   grantTypes: ['authorization_code'] as GrantType[],
   responseTypes: ['code'],
   defaultScopes: ['openid', 'profile', 'email'],
-  requirePKCE: 'disable' as ClientPKCEPolicy,
+  requirePKCE: 'enable' as ClientPKCEPolicy,
   requireAuthTime: 'disable' as ClientAuthTimeClaimPolicy,
   accessTokenTTL: 900,
   refreshTokenTTL: 2592000,
@@ -136,6 +136,16 @@ export default function OAuthClientList() {
   const [submitLoading, setSubmitLoading] = useState(false)
   // 内置控制台客户端：编码（= client_id）是网关 aud 白名单与前端构建期默认值的取值来源，保持只读
   const builtinClient = editing?.source === 'builtin'
+  const authMethod = Form.useWatch('tokenEndpointAuthMethod', form)
+  // 公共客户端（none）恒强制 PKCE，不允许在表单里关闭。
+  const publicClient = authMethod === 'none'
+
+  useEffect(() => {
+    if (!modalOpen || !publicClient) return
+    if (form.getFieldValue('requirePKCE') !== 'enable') {
+      form.setFieldsValue({ requirePKCE: 'enable' })
+    }
+  }, [modalOpen, publicClient, form])
 
   // 应用可增长，所属应用下拉走服务端搜索（RemoteSelect），不再一次性只取前 100 条
   const fetchAppOptions = useCallback(async (search: string) => {
@@ -214,6 +224,8 @@ export default function OAuthClientList() {
       // 列表字段清洗为字符串数组：编辑接口是全量覆盖，缺字段会把这几个 JSON 列清空
       const payload = {
         ...values,
+        // 公共客户端恒强制 PKCE：即使表单值异常也以 enable 提交（后端同样会归一）
+        requirePKCE: values.tokenEndpointAuthMethod === 'none' ? 'enable' : values.requirePKCE,
         redirectURIs: cleanStringList(values.redirectURIs),
         postLogoutRedirectURIs: cleanStringList(values.postLogoutRedirectURIs),
         allowedOrigins: cleanStringList(values.allowedOrigins),
@@ -388,8 +400,8 @@ export default function OAuthClientList() {
             label="令牌端点认证方式"
             tooltip={
               builtinClient
-                ? '内置控制台是浏览器公共客户端，必须保持 none + 强制 PKCE：它的代码会下发给每个用户，无法保密客户端密钥（RFC 6749 §10.1 / RFC 10017 §6.3.3.1）；改成机密客户端会当场锁死该控制台'
-                : 'none = 公共客户端（浏览器 / 移动端，不发密钥，必须配强制 PKCE）；client_secret_basic / client_secret_post = 机密客户端（服务端，可签发密钥）'
+                ? '内置控制台是浏览器公共客户端，必须保持 none：它的代码会下发给每个用户，无法保密客户端密钥（RFC 6749 §10.1 / RFC 10017 §6.3.3.1）；改成机密客户端会当场锁死该控制台'
+                : 'none = 公共客户端（浏览器 / 移动端，不发密钥；授权码流恒强制 PKCE）；client_secret_basic / client_secret_post = 机密客户端（服务端，可签发密钥）'
             }
             rules={[{ required: true, message: '请选择认证方式' }]}
           >
@@ -482,12 +494,12 @@ export default function OAuthClientList() {
               label="强制 PKCE"
               {...ENABLE_FLAG_FORM_PROPS}
               tooltip={
-                builtinClient
-                  ? '内置控制台必须保持开启：公共客户端没有密钥，PKCE 是唯一的授权码绑定手段，关掉等于放弃防降级'
-                  : '开启后授权请求必须携带 code_challenge；公开客户端（none）与使用 S256 PKCE 的接入方（如 RustFS 控制台）需要开启'
+                publicClient
+                  ? '公共客户端恒强制 PKCE（S256），不可关闭：没有客户端密钥时 PKCE 是授权码绑定与防注入的关键手段'
+                  : '机密客户端默认强制 PKCE（S256）；仅在兼容不支持 PKCE 的第三方接入时显式关闭'
               }
             >
-              <Switch disabled={builtinClient} />
+              <Switch disabled={publicClient || builtinClient} />
             </Form.Item>
             <Form.Item
               name="requireAuthTime"

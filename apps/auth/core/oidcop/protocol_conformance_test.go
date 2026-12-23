@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	"testing"
@@ -294,88 +295,83 @@ func TestSetUserinfoFromScopesEmailVerifiedFalse(t *testing.T) {
 	}
 }
 
-// TestCreateAuthRequestEnforcesRequirePKCE 覆盖 M3：
-// require_pkce=enable 的客户端必须携带 code_challenge，否则授权请求被拒绝。
-func TestCreateAuthRequestEnforcesRequirePKCE(t *testing.T) {
+// TestCreateAuthRequestRequiresPKCE 覆盖授权码流 PKCE 策略（RFC 9700 / RFC 7636）：
+// 公共客户端恒强制；机密客户端按 require_pkce 策略；任何携带 challenge 的请求只接受显式 S256；
+// 无法判定客户端策略时 fail-closed。
+func TestCreateAuthRequestRequiresPKCE(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
 
 	ps, db := newProtocolConformanceStore(t)
-	if err := db.Create(&model.ApplicationClientEntity{
-		BaseEntity:              gormdao.BaseEntity{StringID: gormdao.StringID{ID: "1"}},
-		Code:                    "pkce-client",
-		RequirePKCE:             model.ClientPKCEPolicyEnable,
-		RedirectURIs:            model.RedirectURIList{"https://client.example.com/callback"},
-		PostLogoutRedirectURIs:  model.PostLogoutRedirectURIList{},
-		GrantTypes:              model.GrantTypeList{model.GrantTypeAuthorizationCode},
-		ResponseTypes:           model.ResponseTypeList{model.ResponseTypeCode},
-		TokenEndpointAuthMethod: model.TokenEndpointAuthMethodBasic,
-		AllowedOrigins:          model.AllowedOriginList{},
-		DefaultScopes:           model.DefaultScopeList{model.ScopeOpenID},
-		Status:                  model.ApplicationClientStatusEnable,
-		Source:                  model.ApplicationClientSourceFirstParty,
-	}).Error; err != nil {
-		t.Fatalf("seed pkce client: %v", err)
-	}
-	// 对照组：require_pkce=disable 的客户端不得被强制 PKCE。'disable' 是非空字符串，
-	// 若把它当真值判断会恒为 true（D3 类回归），必须由本用例锁住。
-	if err := db.Create(&model.ApplicationClientEntity{
-		BaseEntity:              gormdao.BaseEntity{StringID: gormdao.StringID{ID: "2"}},
-		Code:                    "no-pkce-client",
-		RequirePKCE:             model.ClientPKCEPolicyDisable,
-		RedirectURIs:            model.RedirectURIList{"https://client.example.com/callback"},
-		PostLogoutRedirectURIs:  model.PostLogoutRedirectURIList{},
-		GrantTypes:              model.GrantTypeList{model.GrantTypeAuthorizationCode},
-		ResponseTypes:           model.ResponseTypeList{model.ResponseTypeCode},
-		TokenEndpointAuthMethod: model.TokenEndpointAuthMethodBasic,
-		AllowedOrigins:          model.AllowedOriginList{},
-		DefaultScopes:           model.DefaultScopeList{model.ScopeOpenID},
-		Status:                  model.ApplicationClientStatusEnable,
-		Source:                  model.ApplicationClientSourceFirstParty,
-	}).Error; err != nil {
-		t.Fatalf("seed non-pkce client: %v", err)
-	}
+	seedTestOIDCClient(t, db, "public_pkce", model.TokenEndpointAuthMethodNone, model.ClientPKCEPolicyDisable)
+	seedTestOIDCClient(t, db, "confidential_pkce", model.TokenEndpointAuthMethodBasic, model.ClientPKCEPolicyEnable)
+	seedTestOIDCClient(t, db, "confidential_optional", model.TokenEndpointAuthMethodPost, model.ClientPKCEPolicyDisable)
 
 	storage := NewOIDCStorage(NewRedisProtocolStateStore(), ps, nil, "test-key")
-
-	// 无 code_challenge → 拒绝
-	_, err := storage.CreateAuthRequest(context.Background(), &oidc.AuthRequest{
-		ClientID:     "pkce-client",
-		RedirectURI:  "https://client.example.com/callback",
-		Scopes:       []string{oidc.ScopeOpenID},
-		ResponseType: oidc.ResponseTypeCode,
-		ResponseMode: oidc.ResponseModeQuery,
-	}, "")
-	if err == nil {
-		t.Fatal("expected CreateAuthRequest to reject missing code_challenge for require_pkce client")
+	newRequest := func(clientID string) *oidc.AuthRequest {
+		return &oidc.AuthRequest{
+			ClientID:     clientID,
+			RedirectURI:  "https://client.example.com/callback",
+			Scopes:       []string{oidc.ScopeOpenID},
+			ResponseType: oidc.ResponseTypeCode,
+			ResponseMode: oidc.ResponseModeQuery,
+		}
+	}
+	withS256 := func(req *oidc.AuthRequest) *oidc.AuthRequest {
+		req.CodeChallenge = testPKCEChallenge
+		req.CodeChallengeMethod = oidc.CodeChallengeMethodS256
+		return req
 	}
 
-	// 携带 S256 code_challenge → 通过
-	req, err := storage.CreateAuthRequest(context.Background(), &oidc.AuthRequest{
-		ClientID:            "pkce-client",
-		RedirectURI:         "https://client.example.com/callback",
-		Scopes:              []string{oidc.ScopeOpenID},
-		ResponseType:        oidc.ResponseTypeCode,
-		ResponseMode:        oidc.ResponseModeQuery,
-		CodeChallenge:       "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
-		CodeChallengeMethod: oidc.CodeChallengeMethodS256,
-	}, "")
-	if err != nil {
-		t.Fatalf("expected CreateAuthRequest with PKCE to pass, got %v", err)
-	}
-	if req == nil {
-		t.Fatal("expected non-nil auth request")
+	// 1) 公共客户端即使存量 require_pkce=disable 也恒强制；机密 + enable 同样强制。
+	for _, clientID := range []string{"public_pkce", "confidential_pkce"} {
+		if _, err := storage.CreateAuthRequest(context.Background(), newRequest(clientID), ""); !errors.Is(err, oidc.ErrInvalidRequest()) {
+			t.Fatalf("%s 缺失 code_challenge 应返回 invalid_request, got %v", clientID, err)
+		}
 	}
 
-	// require_pkce=disable → 缺 code_challenge 也必须放行（枚举判定不得退化为真值判断）
-	if _, err := storage.CreateAuthRequest(context.Background(), &oidc.AuthRequest{
-		ClientID:     "no-pkce-client",
-		RedirectURI:  "https://client.example.com/callback",
-		Scopes:       []string{oidc.ScopeOpenID},
-		ResponseType: oidc.ResponseTypeCode,
-		ResponseMode: oidc.ResponseModeQuery,
-	}, ""); err != nil {
-		t.Fatalf("expected CreateAuthRequest to pass for require_pkce=disable client, got %v", err)
+	// 2) 机密客户端 require_pkce=disable 且未使用 PKCE → 允许（省略 PKCE 的兼容路径）。
+	if _, err := storage.CreateAuthRequest(context.Background(), newRequest("confidential_optional"), ""); err != nil {
+		t.Fatalf("confidential_pkce=disable 且未使用 PKCE 应通过，got %v", err)
+	}
+	// 无 challenge 却带 method 属于不完整 PKCE 参数组合 → 拒绝
+	badCombo := newRequest("confidential_optional")
+	badCombo.CodeChallengeMethod = oidc.CodeChallengeMethodS256
+	if _, err := storage.CreateAuthRequest(context.Background(), badCombo, ""); !errors.Is(err, oidc.ErrInvalidRequest()) {
+		t.Fatalf("无 code_challenge 却带 method 应返回 invalid_request, got %v", err)
+	}
+
+	// 3) 有 challenge 时 method 必须显式 S256：缺省/plain 都拒绝（即使是可省略 PKCE 的客户端）。
+	for _, method := range []oidc.CodeChallengeMethod{"", "plain"} {
+		req := newRequest("confidential_optional")
+		req.CodeChallenge = testPKCEChallenge
+		req.CodeChallengeMethod = method
+		if _, err := storage.CreateAuthRequest(context.Background(), req, ""); !errors.Is(err, oidc.ErrInvalidRequest()) {
+			t.Fatalf("code_challenge_method=%q 应返回 invalid_request, got %v", method, err)
+		}
+	}
+
+	// 4) 公共/机密强制/机密可选客户端带显式 S256 → 通过
+	for _, clientID := range []string{"public_pkce", "confidential_pkce", "confidential_optional"} {
+		got, err := storage.CreateAuthRequest(context.Background(), withS256(newRequest(clientID)), "")
+		if err != nil {
+			t.Fatalf("%s 使用 S256 PKCE 应通过，got %v", clientID, err)
+		}
+		if got == nil {
+			t.Fatalf("%s: expected non-nil auth request", clientID)
+		}
+	}
+
+	// 5) 客户端查询失败必须 fail-closed（不能放行）
+	if _, err := storage.CreateAuthRequest(context.Background(), newRequest("no_such_client"), ""); err == nil {
+		t.Fatal("未知客户端必须被拒绝（fail-closed）")
+	}
+
+	// 6) hybrid 响应类型（含 code）同样适用
+	hybrid := newRequest("public_pkce")
+	hybrid.ResponseType = oidc.ResponseType("code id_token")
+	if _, err := storage.CreateAuthRequest(context.Background(), hybrid, ""); !errors.Is(err, oidc.ErrInvalidRequest()) {
+		t.Fatalf("含 code 的 hybrid 请求缺失 PKCE 应返回 invalid_request, got %v", err)
 	}
 }
 

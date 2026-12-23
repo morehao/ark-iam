@@ -41,7 +41,8 @@ func newChangePasswordEnv(t *testing.T) (*OIDCProvider, *gorm.DB) {
 	if err != nil {
 		t.Fatalf("SetupOIDCProvider failed: %v", err)
 	}
-	db := testutil.SetupSQLite(t, &model.PersonEntity{}, &model.RefreshTokenEntity{})
+	db := testutil.SetupSQLite(t, &model.PersonEntity{}, &model.RefreshTokenEntity{}, &model.ApplicationClientEntity{}, &model.UserLoginLogEntity{}, &model.AuditLogEntity{})
+	seedOIDCClient(t, db, "client-1", model.TokenEndpointAuthMethodBasic, model.ClientPKCEPolicyEnable)
 	return provider, db
 }
 
@@ -85,6 +86,7 @@ func newOIDCGinCtx(t *testing.T, path string) *gin.Context {
 func TestCompleteLoginTempPasswordRequiresChange(t *testing.T) {
 	testsetup.Initialize(testsetup.AppNameAuth)
 	defer testsetup.Done(testsetup.AppNameAuth)
+	seedOIDCClientDB(t, "client-1")
 	appconfig.Conf = &pkgconfig.Config{
 		JWT:  pkgconfig.JWT{SignKey: "test-sign-key"},
 		OIDC: pkgconfig.OIDC{Issuer: "http://localhost:8099/oidc", AllowInsecure: true},

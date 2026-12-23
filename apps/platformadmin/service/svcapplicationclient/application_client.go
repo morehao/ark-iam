@@ -58,7 +58,7 @@ func isValidApplicationClientStatus(status model.ApplicationClientStatus) bool {
 	}
 }
 
-// isValidClientPKCEPolicy 校验 PKCE 强制策略：空串表示未提供（按 disable 处理）。
+// isValidClientPKCEPolicy 校验 PKCE 强制策略：空串表示未提供（创建时按 enable 处理）。
 func isValidClientPKCEPolicy(policy model.ClientPKCEPolicy) bool {
 	switch policy {
 	case "", model.ClientPKCEPolicyEnable, model.ClientPKCEPolicyDisable:
@@ -68,13 +68,21 @@ func isValidClientPKCEPolicy(policy model.ClientPKCEPolicy) bool {
 	}
 }
 
-// normalizeClientPKCEPolicy 把未提供的策略（空串）归一为 disable：列默认值即 disable，
-// 且为空串时原 bool 字段绑定出的 false 正是 disable，行为保持不变。
+// normalizeClientPKCEPolicy 把创建请求未提供的策略（空串）归一为 enable：
+// 新机密客户端默认强制 PKCE（可显式传 disable 豁免）；公共客户端另行强制 enable。
 func normalizeClientPKCEPolicy(policy model.ClientPKCEPolicy) model.ClientPKCEPolicy {
 	if policy == "" {
-		return model.ClientPKCEPolicyDisable
+		return model.ClientPKCEPolicyEnable
 	}
 	return policy
+}
+
+// effectiveClientPKCEPolicy 返回实际生效的 PKCE 策略：公共客户端恒为 enable（字段不参与判定）。
+func effectiveClientPKCEPolicy(entity *model.ApplicationClientEntity) model.ClientPKCEPolicy {
+	if entity.TokenEndpointAuthMethod == model.TokenEndpointAuthMethodNone {
+		return model.ClientPKCEPolicyEnable
+	}
+	return entity.RequirePKCE
 }
 
 // isValidClientAuthTimeClaimPolicy 校验 auth_time 声明策略：空串表示未提供（按 disable 处理）。
@@ -194,7 +202,7 @@ func (svc *oAuthClientSvc) Create(ctx context.Context, req *dtoapplicationclient
 		glog.Errorf(ctx, "[svcapplicationclient.Create] 非法客户端编码, req:%s", gutil.ToJsonString(req))
 		return nil, code.GetError(code.ApplicationClientCodeInvalidError)
 	}
-	// PKCE 与 auth_time 两个策略来自前端：未提供按 disable 处理，非法值直接拒绝。
+	// PKCE 与 auth_time 两个策略来自前端：非法值直接拒绝；PKCE 未提供按 enable 处理。
 	if !isValidClientPKCEPolicy(req.RequirePKCE) {
 		glog.Errorf(ctx, "[svcapplicationclient.Create] 非法 PKCE 策略, req:%s", gutil.ToJsonString(req))
 		return nil, code.GetError(code.ApplicationClientCreateError)
@@ -232,6 +240,11 @@ func (svc *oAuthClientSvc) Create(ctx context.Context, req *dtoapplicationclient
 	// D console client 的创建走 onboarding 专用路径（targetTenantID → 目标租户 primary issuer，见 W5）。
 	// 禁止从 body 信任 issuer：此处只取服务端请求 ctx 的 issuer。
 	issuer, _ := oidcctx.IssuerFromContext(ctx)
+	requirePKCE := normalizeClientPKCEPolicy(req.RequirePKCE)
+	// 公共客户端（auth method=none）恒强制 PKCE，忽略请求里的 disable。
+	if req.TokenEndpointAuthMethod == model.TokenEndpointAuthMethodNone {
+		requirePKCE = model.ClientPKCEPolicyEnable
+	}
 	insertEntity := &model.ApplicationClientEntity{
 		TenantID:                dbclient.TenantIDFromContext(writeCtx),
 		AppID:                   req.AppID,
@@ -248,7 +261,7 @@ func (svc *oAuthClientSvc) Create(ctx context.Context, req *dtoapplicationclient
 		ResponseTypes:           toResponseTypeList(req.ResponseTypes),
 		TokenEndpointAuthMethod: req.TokenEndpointAuthMethod,
 		AllowedOrigins:          model.AllowedOriginList(emptyIfNil(req.AllowedOrigins)),
-		RequirePKCE:             normalizeClientPKCEPolicy(req.RequirePKCE),
+		RequirePKCE:             requirePKCE,
 		RequireAuthTime:         normalizeClientAuthTimeClaimPolicy(req.RequireAuthTime),
 		DefaultScopes:           model.DefaultScopeList(emptyIfNil(req.DefaultScopes)),
 		AccessTokenTTL:          req.AccessTokenTTL,
@@ -337,6 +350,11 @@ func (svc *oAuthClientSvc) Update(ctx context.Context, req *dtoapplicationclient
 	if !applicationClientVisibleToTenant(entity, dbclient.TenantIDFromContext(ctx)) {
 		return code.GetError(code.ApplicationClientNotExistError)
 	}
+	// 本次更新后的认证方式（留空 = 保持存量）：决定 PKCE 策略是否必须恒强制。
+	effectiveAuthMethod := entity.TokenEndpointAuthMethod
+	if req.TokenEndpointAuthMethod != "" {
+		effectiveAuthMethod = req.TokenEndpointAuthMethod
+	}
 
 	// 内置客户端是浏览器公共客户端，认证方式与强制 PKCE 是安全不变式：
 	//   1. RFC 6749 §10.1 禁止为 user-agent 类客户端签发/要求客户端凭据，RFC 10017 §6.3.3.1
@@ -350,7 +368,7 @@ func (svc *oAuthClientSvc) Update(ctx context.Context, req *dtoapplicationclient
 				req.ApplicationClientID, gutil.ToJsonString(req))
 			return code.GetError(code.ApplicationClientBuiltInAuthMethodImmutableError)
 		}
-		if req.RequirePKCE != "" && normalizeClientPKCEPolicy(req.RequirePKCE) != entity.RequirePKCE {
+		if req.RequirePKCE != "" && req.RequirePKCE != effectiveClientPKCEPolicy(entity) {
 			glog.Errorf(ctx, "[svcapplicationclient.Update] 拒绝修改内置客户端强制 PKCE 策略, clientID:%s, req:%s",
 				req.ApplicationClientID, gutil.ToJsonString(req))
 			return code.GetError(code.ApplicationClientBuiltInAuthMethodImmutableError)
@@ -414,11 +432,17 @@ func (svc *oAuthClientSvc) Update(ctx context.Context, req *dtoapplicationclient
 		updateEntity.TokenEndpointAuthMethod = req.TokenEndpointAuthMethod
 		fields = append(fields, "token_endpoint_auth_method")
 	}
-	// require_pkce 对自建客户端沿用既有契约（空串归一为 disable，原「未提供 = false」行为，已被
-	// status_validation_test.go 钉住）；内置客户端则留空即保持——它的 PKCE 强制是安全不变式，
-	// 不能被一次省略该字段的 PUT 静默降级。
-	if !entity.Source.IsBuiltin() || req.RequirePKCE != "" {
-		updateEntity.RequirePKCE = normalizeClientPKCEPolicy(req.RequirePKCE)
+	// 公共客户端恒强制 PKCE：把存量/请求里的 disable 归一为 enable，保证详情与实际策略一致。
+	// 机密客户端按注册策略：留空表示保持存量（不得省略即降级），显式传入则更新。
+	if effectiveAuthMethod == model.TokenEndpointAuthMethodNone {
+		updateEntity.RequirePKCE = model.ClientPKCEPolicyEnable
+		fields = append(fields, "require_pkce")
+	} else if req.RequirePKCE != "" {
+		updateEntity.RequirePKCE = req.RequirePKCE
+		fields = append(fields, "require_pkce")
+	} else if entity.TokenEndpointAuthMethod == model.TokenEndpointAuthMethodNone {
+		// 公共 → 机密且未显式传策略：不得继承公共客户端无效的存量 disable（会静默降级），默认强制 enable。
+		updateEntity.RequirePKCE = model.ClientPKCEPolicyEnable
 		fields = append(fields, "require_pkce")
 	}
 	// status 留空表示不修改：不写该列，避免把状态覆盖为空串
@@ -493,7 +517,7 @@ func buildDetailResp(db gormdao.DBGetter, ctx context.Context, entity *model.App
 		ResponseTypes:           responseTypes,
 		TokenEndpointAuthMethod: entity.TokenEndpointAuthMethod,
 		AllowedOrigins:          entity.AllowedOrigins.Strings(),
-		RequirePKCE:             entity.RequirePKCE,
+		RequirePKCE:             effectiveClientPKCEPolicy(entity),
 		RequireAuthTime:         entity.RequireAuthTime,
 		DefaultScopes:           entity.DefaultScopes.Strings(),
 		AccessTokenTTL:          entity.AccessTokenTTL,

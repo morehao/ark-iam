@@ -527,7 +527,13 @@ describe('详情页 PKCE 展示', () => {
   })
 
   it("requirePKCE='disable' 显示\"否\"（枚举真值判断回归）", async () => {
-    mockGetOAuthClientDetail.mockResolvedValue({ ...detail, requirePKCE: 'disable', requireAuthTime: 'enable' })
+    // 机密客户端按 requirePKCE 策略展示（'disable' 是字符串枚举，须显式判 'enable'）
+    mockGetOAuthClientDetail.mockResolvedValue({
+      ...detail,
+      tokenEndpointAuthMethod: 'client_secret_basic',
+      requirePKCE: 'disable',
+      requireAuthTime: 'enable',
+    })
 
     renderApp(oauthClientDetailPath(clients[0].applicationClientID))
 
@@ -536,6 +542,98 @@ describe('详情页 PKCE 展示', () => {
 
     const authTimeRow = (await screen.findByText('需要 auth_time')).closest('tr') as HTMLElement
     expect(within(authTimeRow).getByText('是')).toBeInTheDocument()
+  })
+
+  it('公共客户端（tokenEndpointAuthMethod=none）即使存量 requirePKCE=disable，详情也显示“是”', async () => {
+    mockGetOAuthClientDetail.mockResolvedValue({
+      ...detail,
+      tokenEndpointAuthMethod: 'none',
+      requirePKCE: 'disable',
+    })
+
+    renderApp(oauthClientDetailPath(clients[0].applicationClientID))
+
+    const pkceRow = (await screen.findByText('强制 PKCE')).closest('tr') as HTMLElement
+    expect(within(pkceRow).getByText('是')).toBeInTheDocument()
+  })
+})
+
+/**
+ * 方案 C 的客户端侧交互：
+ * - 公共客户端（none）恒强制 PKCE：表单开关固定开启并置灰（与是否内置无关）；
+ * - 机密客户端默认开启、允许显式关闭；
+ * - 新建表单默认机密客户端 → 强制 PKCE 默认开启且可改。
+ */
+describe('公共客户端强制 PKCE / 机密客户端可显式关闭', () => {
+  it('新建客户端默认机密形态：强制 PKCE 默认开启且可改', async () => {
+    renderApp(OAUTH_CLIENT_LIST_PATH)
+
+    fireEvent.click(await screen.findByRole('button', { name: /新建客户端/ }))
+    const modal = document.querySelector('.ant-modal') as HTMLElement
+    const label = await within(modal).findByText('强制 PKCE')
+    const sw = label.closest('.ant-form-item')?.querySelector('.ant-switch') as HTMLElement
+    expect(sw).toHaveClass('ant-switch-checked')
+    expect(sw).not.toBeDisabled()
+  })
+
+  it('第三方公共客户端：强制 PKCE 置灰且开启，认证方式仍可改', async () => {
+    const custom: OAuthClientItem = {
+      ...clients[0],
+      applicationClientID: 'c-public',
+      code: 'public_client',
+      name: '第三方公共客户端',
+      source: 'third_party',
+      tokenEndpointAuthMethod: 'none',
+    }
+    mockGetOAuthClientPageList.mockResolvedValue({ list: [custom], total: 1 })
+    mockGetOAuthClientDetail.mockResolvedValue({ ...detail, ...custom })
+
+    renderApp(OAUTH_CLIENT_LIST_PATH)
+
+    fireEvent.click(await screen.findByText('编辑'))
+    await screen.findByDisplayValue('http://localhost:4001/auth/callback')
+    const modal = document.querySelector('.ant-modal') as HTMLElement
+    const label = await within(modal).findByText('强制 PKCE')
+    const sw = label.closest('.ant-form-item')?.querySelector('.ant-switch') as HTMLElement
+    expect(sw).toHaveClass('ant-switch-checked')
+    expect(sw).toBeDisabled()
+
+    const authMethodItem = (await within(modal).findByText('令牌端点认证方式')).closest('.ant-form-item') as HTMLElement
+    expect(authMethodItem.querySelector('.ant-select-disabled')).toBeNull()
+  })
+
+  it('机密第三方客户端可关闭强制 PKCE，提交 requirePKCE=disable', async () => {
+    const custom: OAuthClientItem = {
+      ...clients[0],
+      applicationClientID: 'c-conf',
+      code: 'conf_client',
+      name: '机密第三方客户端',
+      source: 'third_party',
+      tokenEndpointAuthMethod: 'client_secret_basic',
+    }
+    mockGetOAuthClientPageList.mockResolvedValue({ list: [custom], total: 1 })
+    mockGetOAuthClientDetail.mockResolvedValue({
+      ...detail,
+      ...custom,
+      tokenEndpointAuthMethod: 'client_secret_basic',
+      requirePKCE: 'enable',
+    })
+
+    renderApp(OAUTH_CLIENT_LIST_PATH)
+
+    fireEvent.click(await screen.findByText('编辑'))
+    await screen.findByDisplayValue('http://localhost:4001/auth/callback')
+    const modal = document.querySelector('.ant-modal') as HTMLElement
+    const label = await within(modal).findByText('强制 PKCE')
+    const sw = label.closest('.ant-form-item')?.querySelector('.ant-switch') as HTMLElement
+    expect(sw).not.toBeDisabled()
+    expect(sw).toHaveClass('ant-switch-checked')
+    fireEvent.click(sw)
+
+    fireEvent.click(modal.querySelector('.ant-modal-footer .ant-btn-primary') as HTMLElement)
+    await waitFor(() => expect(mockUpdateOAuthClient).toHaveBeenCalledTimes(1))
+    const payload = mockUpdateOAuthClient.mock.calls[0][0] as Record<string, unknown>
+    expect(payload.requirePKCE).toBe('disable')
   })
 })
 

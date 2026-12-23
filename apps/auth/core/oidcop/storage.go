@@ -397,32 +397,74 @@ func (s *OIDCStorage) CreateAuthRequest(ctx context.Context, authReq *oidc.AuthR
 	if v, ok := ctx.Value(TenantHintKey).(string); ok {
 		tenantID = v
 	}
-	// M3：客户端配置 require_pkce=enable 时强制 PKCE（RFC 7636），缺失 code_challenge 直接拒绝。
-	if err := s.enforceRequirePKCE(ctx, authReq); err != nil {
+	// 授权码流的 PKCE 策略（RFC 9700 §2.1.1 / RFC 7636）：
+	// 公共客户端恒强制；机密客户端按注册策略 require_pkce；任何声明 PKCE 的请求只接受显式 S256。
+	if err := s.enforcePKCE(ctx, authReq); err != nil {
 		return nil, err
 	}
 	return s.protocolStore.CreateAuthRequest(ctx, authReq, userID, tenantID)
 }
 
-// enforceRequirePKCE 对 require_pkce=enable 的客户端强制 PKCE。
-// 客户端不存在或持久化存储不可用时不做额外判定（由协议流程后续统一报错）。
-func (s *OIDCStorage) enforceRequirePKCE(ctx context.Context, authReq *oidc.AuthRequest) error {
-	if s.persistentStore == nil {
+// enforcePKCE 在授权请求入口执行 PKCE 策略（只约束含 code 的授权码请求）。
+//
+//   - 公共客户端（token_endpoint_auth_method=none）：无条件强制 PKCE，不读取 require_pkce 字段；
+//   - 机密客户端（client_secret_basic / post）：require_pkce=enable 时强制，disable 时允许省略；
+//   - 只要携带 code_challenge，code_challenge_method 必须显式为 S256（RFC 7636 缺省语义是
+//     plain，不得把缺省当 S256 接受）；
+//   - 无法判定客户端策略（存储缺失、查询失败、未知客户端类型/认证方式）一律 fail-closed。
+//
+// 兑换端由 zitadel op 的 AuthorizeCodeChallenge 校验 code_verifier，并拒绝「无 challenge 却
+// 携带 code_verifier」的降级请求（RFC 9700 §4.8.2）；本函数只在授权请求入口补策略判定。
+func (s *OIDCStorage) enforcePKCE(ctx context.Context, authReq *oidc.AuthRequest) error {
+	if !isAuthorizationCodeFlow(authReq.ResponseType) {
 		return nil
+	}
+	if s.persistentStore == nil {
+		glog.Errorf(ctx, "[oidcop.enforcePKCE] persistent store is nil, clientID:%s", authReq.ClientID)
+		return oidc.ErrServerError().WithDescription("PKCE policy unavailable")
 	}
 	client, err := s.persistentStore.GetClientByClientID(ctx, authReq.ClientID)
 	if err != nil {
-		return nil
+		glog.Errorf(ctx, "[oidcop.enforcePKCE] get client fail, clientID:%s, err:%v", authReq.ClientID, err)
+		return fmt.Errorf("load client for PKCE policy: %w", err)
 	}
 	oc, ok := client.(*OIDCClient)
-	// 枚举列必须与常量比较：'disable' 是非空字符串，真值判断恒为 true 会误强制 PKCE。
-	if !ok || oc.clientEntity.RequirePKCE != model.ClientPKCEPolicyEnable {
-		return nil
+	if !ok {
+		glog.Errorf(ctx, "[oidcop.enforcePKCE] unexpected client implementation %T, clientID:%s", client, authReq.ClientID)
+		return oidc.ErrServerError().WithDescription("PKCE policy unavailable")
+	}
+	var requirePKCE bool
+	switch oc.clientEntity.TokenEndpointAuthMethod {
+	case model.TokenEndpointAuthMethodNone:
+		requirePKCE = true
+	case model.TokenEndpointAuthMethodBasic, model.TokenEndpointAuthMethodPost:
+		requirePKCE = oc.clientEntity.RequirePKCE == model.ClientPKCEPolicyEnable
+	default:
+		return oidc.ErrInvalidRequest().WithDescription("unsupported client authentication method")
 	}
 	if authReq.CodeChallenge == "" {
-		return oidc.ErrInvalidRequest().WithDescription("PKCE required: code_challenge missing")
+		if requirePKCE {
+			return oidc.ErrInvalidRequest().WithDescription("PKCE required: code_challenge missing")
+		}
+		if authReq.CodeChallengeMethod != "" {
+			return oidc.ErrInvalidRequest().WithDescription("code_challenge_method provided without code_challenge")
+		}
+		return nil
+	}
+	if authReq.CodeChallengeMethod != oidc.CodeChallengeMethodS256 {
+		return oidc.ErrInvalidRequest().WithDescription("PKCE code_challenge_method must be S256")
 	}
 	return nil
+}
+
+// isAuthorizationCodeFlow 判断 response_type 是否包含 code（空格分隔的响应类型组合）。
+func isAuthorizationCodeFlow(responseType oidc.ResponseType) bool {
+	for _, rt := range strings.Fields(string(responseType)) {
+		if rt == string(oidc.ResponseTypeCode) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *OIDCStorage) AuthRequestByID(ctx context.Context, id string) (op.AuthRequest, error) {

@@ -151,8 +151,9 @@ func (s *RedisProtocolStateStore) CreateAuthRequest(ctx context.Context, authReq
 	}
 	if authReq.CodeChallenge != "" {
 		// 仅接受 S256：discovery 的 code_challenge_methods_supported 只声明 S256，
-		// plain 会被 RFC 7636 认为可被窃听的降级通道，一律拒绝。
-		if authReq.CodeChallengeMethod != "" && authReq.CodeChallengeMethod != oidc.CodeChallengeMethodS256 {
+		// plain 会被 RFC 7636 认为可被窃听的降级通道，一律拒绝；OAuth 2.1 要求
+		// code_challenge_method 必填，缺省不再默认按 S256 接受。
+		if authReq.CodeChallengeMethod != oidc.CodeChallengeMethodS256 {
 			return nil, ErrCodeChallengeMethodUnsupported
 		}
 		req.CodeChallenge = &oidc.CodeChallenge{

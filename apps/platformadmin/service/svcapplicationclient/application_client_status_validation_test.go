@@ -152,7 +152,7 @@ func TestIsValidApplicationClientPolicies(t *testing.T) {
 }
 
 // TestApplicationClientUpdateRejectsIllegalPolicy 非法 PKCE/auth_time 策略返回功能级错误码且不落库；
-// 空串表示未提供，归一为 disable（原 bool 字段在更新中同样按 false 全量写入）。
+// 更新时 requirePKCE 留空表示保持存量（不得省略即降级），auth_time 留空仍按原契约归一 disable。
 func TestApplicationClientUpdateRejectsIllegalPolicy(t *testing.T) {
 	db := testutil.SetupSQLite(t, &model.ApplicationEntity{}, &model.ApplicationClientEntity{})
 	entity := &model.ApplicationClientEntity{
@@ -198,7 +198,7 @@ func TestApplicationClientUpdateRejectsIllegalPolicy(t *testing.T) {
 		t.Fatalf("非法策略不应落库: %+v", got)
 	}
 
-	// 空串表示未提供 → 归一 disable
+	// 空串表示未提供 → requirePKCE 保持存量 enable；auth_time 仍按原契约归一 disable
 	if err := svc.Update(requestCtx(ctx), &dtoapplicationclient.ApplicationClientUpdateReq{
 		ApplicationClientID: entity.ID,
 		Name:                "策略客户端改名",
@@ -210,16 +210,16 @@ func TestApplicationClientUpdateRejectsIllegalPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetByID: %v", err)
 	}
-	if got.RequirePKCE != model.ClientPKCEPolicyDisable || got.RequireAuthTime != model.ClientAuthTimeClaimPolicyDisable {
-		t.Fatalf("空串策略应归一为 disable: %+v", got)
+	if got.RequirePKCE != model.ClientPKCEPolicyEnable || got.RequireAuthTime != model.ClientAuthTimeClaimPolicyDisable {
+		t.Fatalf("留空时 requirePKCE 应保持 enable、auth_time 应归一 disable: %+v", got)
 	}
 
-	// 合法值可正常流转
+	// 合法值可正常流转（机密客户端可显式关闭 PKCE）
 	if err := svc.Update(requestCtx(ctx), &dtoapplicationclient.ApplicationClientUpdateReq{
 		ApplicationClientID: entity.ID,
 		Name:                "策略客户端改名",
-		RequirePKCE:         model.ClientPKCEPolicyEnable,
-		RequireAuthTime:     model.ClientAuthTimeClaimPolicyDisable,
+		RequirePKCE:         model.ClientPKCEPolicyDisable,
+		RequireAuthTime:     model.ClientAuthTimeClaimPolicyEnable,
 
 		Operator: operatorOf(ctx)}); err != nil {
 		t.Fatalf("合法策略应允许: %v", err)
@@ -228,12 +228,12 @@ func TestApplicationClientUpdateRejectsIllegalPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetByID: %v", err)
 	}
-	if got.RequirePKCE != model.ClientPKCEPolicyEnable || got.RequireAuthTime != model.ClientAuthTimeClaimPolicyDisable {
+	if got.RequirePKCE != model.ClientPKCEPolicyDisable || got.RequireAuthTime != model.ClientAuthTimeClaimPolicyEnable {
 		t.Fatalf("合法策略应生效: %+v", got)
 	}
 }
 
-// TestApplicationClientCreatePolicyDefaultsToDisable 创建未提供策略时按列默认 disable 落库。
+// TestApplicationClientCreatePolicyDefaultsToDisable 创建未提供策略时：机密客户端 requirePKCE 默认 enable。
 func TestApplicationClientCreatePolicyDefaultsToDisable(t *testing.T) {
 	testutil.SetupSQLite(t, &model.ApplicationEntity{}, &model.ApplicationClientEntity{})
 
@@ -249,7 +249,134 @@ func TestApplicationClientCreatePolicyDefaultsToDisable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetByID: %v", err)
 	}
-	if got.RequirePKCE != model.ClientPKCEPolicyDisable || got.RequireAuthTime != model.ClientAuthTimeClaimPolicyDisable {
-		t.Fatalf("缺省策略应为 disable: %+v", got)
+	if got.RequirePKCE != model.ClientPKCEPolicyEnable || got.RequireAuthTime != model.ClientAuthTimeClaimPolicyDisable {
+		t.Fatalf("缺省策略应为 requirePKCE=enable / authTime=disable: %+v", got)
+	}
+}
+
+// TestApplicationClientPublicClientAlwaysPKCE 公共客户端恒强制 PKCE：
+// 创建/更新传 disable 也会归一 enable；详情回传的也是实际生效值 enable。
+func TestApplicationClientPublicClientAlwaysPKCE(t *testing.T) {
+	db := testutil.SetupSQLite(t, &model.ApplicationEntity{}, &model.ApplicationClientEntity{})
+	ctx := newOAuthDeleteCtx("1", "0")
+	svc := NewApplicationClientSvc(nil)
+
+	// 创建：显式传 disable + none → 落库 enable
+	resp, err := svc.Create(requestCtx(ctx), &dtoapplicationclient.ApplicationClientCreateReq{
+		AppID: "app1", Code: "public_force", Name: "公共强制客户端",
+		TokenEndpointAuthMethod: model.TokenEndpointAuthMethodNone,
+		RequirePKCE:             model.ClientPKCEPolicyDisable,
+		Operator:                operatorOf(ctx),
+	})
+	if err != nil {
+		t.Fatalf("Create public client failed: %v", err)
+	}
+	got, err := dao.NewApplicationClientDao().GetByID(dbclient.CrossTenantContext(ctx), resp.ApplicationClientID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if got.TokenEndpointAuthMethod != model.TokenEndpointAuthMethodNone || got.RequirePKCE != model.ClientPKCEPolicyEnable {
+		t.Fatalf("公共客户端创建后应为 none + enable: %+v", got)
+	}
+
+	// 更新：试图 disable 仍归一 enable
+	if err := svc.Update(requestCtx(ctx), &dtoapplicationclient.ApplicationClientUpdateReq{
+		ApplicationClientID: resp.ApplicationClientID,
+		Name:                "公共强制客户端改名",
+		RequirePKCE:         model.ClientPKCEPolicyDisable,
+		Operator:            operatorOf(ctx),
+	}); err != nil {
+		t.Fatalf("Update public client failed: %v", err)
+	}
+	got, err = dao.NewApplicationClientDao().GetByID(dbclient.CrossTenantContext(ctx), resp.ApplicationClientID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if got.RequirePKCE != model.ClientPKCEPolicyEnable {
+		t.Fatalf("公共客户端 requirePKCE 不得被关闭: %q", got.RequirePKCE)
+	}
+	detail, err := svc.Detail(requestCtx(ctx), &dtoapplicationclient.ApplicationClientDetailReq{ApplicationClientID: resp.ApplicationClientID})
+	if err != nil {
+		t.Fatalf("Detail: %v", err)
+	}
+	if detail.RequirePKCE != model.ClientPKCEPolicyEnable {
+		t.Fatalf("公共客户端详情应回传生效值 enable: %q", detail.RequirePKCE)
+	}
+
+	// 存量公共客户端（直接落库 disable）详情也回传实际生效值 enable
+	legacy := &model.ApplicationClientEntity{
+		TenantID: "1", AppID: "app1", Code: "public_legacy", Name: "存量公共客户端",
+		Source: model.ApplicationClientSourceThirdParty, Status: model.ApplicationClientStatusEnable,
+		TokenEndpointAuthMethod: model.TokenEndpointAuthMethodNone, RequirePKCE: model.ClientPKCEPolicyDisable,
+		RedirectURIs: model.RedirectURIList{}, PostLogoutRedirectURIs: model.PostLogoutRedirectURIList{},
+		GrantTypes: model.GrantTypeList{}, ResponseTypes: model.ResponseTypeList{}, AllowedOrigins: model.AllowedOriginList{},
+		DefaultScopes: model.DefaultScopeList{},
+	}
+	if err := db.Create(legacy).Error; err != nil {
+		t.Fatalf("seed legacy public client: %v", err)
+	}
+	legacyDetail, err := svc.Detail(requestCtx(ctx), &dtoapplicationclient.ApplicationClientDetailReq{ApplicationClientID: legacy.ID})
+	if err != nil {
+		t.Fatalf("Detail legacy: %v", err)
+	}
+	if legacyDetail.RequirePKCE != model.ClientPKCEPolicyEnable {
+		t.Fatalf("存量公共客户端详情应回传生效值 enable: %q", legacyDetail.RequirePKCE)
+	}
+}
+
+// TestApplicationClientConfidentialCanDisablePKCE 机密客户端可以显式关闭 PKCE（兼容既有第三方集成）。
+func TestApplicationClientConfidentialCanDisablePKCE(t *testing.T) {
+	testutil.SetupSQLite(t, &model.ApplicationEntity{}, &model.ApplicationClientEntity{})
+	ctx := newOAuthDeleteCtx("1", "0")
+	svc := NewApplicationClientSvc(nil)
+
+	resp, err := svc.Create(requestCtx(ctx), &dtoapplicationclient.ApplicationClientCreateReq{
+		AppID: "app1", Code: "confidential_optional", Name: "机密可选客户端",
+		TokenEndpointAuthMethod: model.TokenEndpointAuthMethodBasic,
+		RequirePKCE:             model.ClientPKCEPolicyDisable,
+		Operator:                operatorOf(ctx),
+	})
+	if err != nil {
+		t.Fatalf("Create confidential client failed: %v", err)
+	}
+	got, err := dao.NewApplicationClientDao().GetByID(dbclient.CrossTenantContext(ctx), resp.ApplicationClientID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if got.RequirePKCE != model.ClientPKCEPolicyDisable {
+		t.Fatalf("机密客户端应可显式关闭 PKCE: %q", got.RequirePKCE)
+	}
+}
+
+// TestApplicationClientSwitchFromPublicToConfidentialDefaultsPKCE 公共 → 机密且未显式传 requirePKCE 时，
+// 不得继承公共客户端无效的存量 disable，必须默认 enable（否则切换认证方式会静默降级 PKCE）。
+func TestApplicationClientSwitchFromPublicToConfidentialDefaultsPKCE(t *testing.T) {
+	db := testutil.SetupSQLite(t, &model.ApplicationEntity{}, &model.ApplicationClientEntity{})
+	entity := &model.ApplicationClientEntity{
+		TenantID: "1", AppID: "app1", Code: "public_to_conf", Name: "公共转机密",
+		Source: model.ApplicationClientSourceThirdParty, Status: model.ApplicationClientStatusEnable,
+		TokenEndpointAuthMethod: model.TokenEndpointAuthMethodNone,
+		RequirePKCE:             model.ClientPKCEPolicyDisable, // 公共客户端存量无效值
+		RedirectURIs:            model.RedirectURIList{}, PostLogoutRedirectURIs: model.PostLogoutRedirectURIList{},
+		GrantTypes: model.GrantTypeList{}, ResponseTypes: model.ResponseTypeList{}, AllowedOrigins: model.AllowedOriginList{},
+		DefaultScopes: model.DefaultScopeList{},
+	}
+	if err := db.Create(entity).Error; err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	ctx := newOAuthDeleteCtx("1", "0")
+	if err := NewApplicationClientSvc(nil).Update(requestCtx(ctx), &dtoapplicationclient.ApplicationClientUpdateReq{
+		ApplicationClientID:     entity.ID,
+		TokenEndpointAuthMethod: model.TokenEndpointAuthMethodBasic,
+		Operator:                operatorOf(ctx),
+	}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	got, err := dao.NewApplicationClientDao().GetByID(dbclient.CrossTenantContext(ctx), entity.ID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if got.TokenEndpointAuthMethod != model.TokenEndpointAuthMethodBasic || got.RequirePKCE != model.ClientPKCEPolicyEnable {
+		t.Fatalf("公共→机密未显式传策略应默认 enable: %+v", got)
 	}
 }
