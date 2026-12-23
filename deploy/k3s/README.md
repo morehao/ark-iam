@@ -18,7 +18,7 @@ namespace 对象是集群级共享配置（见 devops-kit 的 `cluster/namespace
 - PostgreSQL：`ark-iam-postgres.middleware.svc.cluster.local:5432`
 - Redis：`ark-iam-redis.middleware.svc.cluster.local:6379`
 
-`gateway`、`gateway-d` 仍用 `ark-iam-gateway:2026-12-04-v0.5.1`，两库仍是独立实例。
+`gateway`、`gateway-d` 仍用 `ark-iam-gateway:8258209`，两库仍是独立实例。
 两个数据库 Service 都是 headless（clusterIP: None），单副本下直接解析到 Pod IP。
 
 ## 目录
@@ -72,7 +72,7 @@ kubectl -n ark-iam create configmap ark-iam-site \
 
 ## 部署
 
-先确认节点上已有 `ark-iam-gateway:2026-12-04-v0.5.1`、`postgres:16-alpine`、`redis:7-alpine` 三个镜像
+先确认节点上已有 `ark-iam-gateway:8258209`、`postgres:16-alpine`、`redis:7-alpine` 三个镜像
 （迁入时从原 Docker 镜像 `docker save` → k3s containerd import；长期应推 registry 后改 image tag）：
 
 ```bash
@@ -95,6 +95,25 @@ kubectl -n middleware get statefulset,pod,svc,pvc
 随后按「数据库与业务分 namespace」调整：数据库 StatefulSet/Service/PVC 重建到 `middleware`，
 业务仍在 `ark-iam`；因换 Service 名，业务配置里的 DSN / Redis 地址改成 `middleware` 的 FQDN。
 `ark-iam` namespace 内旧的数据层资源在 `middleware` 数据核对通过后删除；旧备份仍保留。
+
+## 2026-12-23 一次性数据修复：refresh_token.issuer 回填
+
+旧版在 refresh 轮换时丢了 `issuer`，修复前库里 `iam_refresh_token.issuer` 全为空；代码改为严格按
+`(issuer, token)` 定位后，升级前先执行一次（`middleware/ark-iam-postgres-0` 内 psql）：
+
+```sql
+BEGIN;
+-- 登录签发的行：issuer 取所属 client 的 issuer（application_client.issuer，创建后不可变）
+UPDATE iam_refresh_token rt SET issuer = ac.issuer
+  FROM iam_application_client ac
+ WHERE rt.issuer = '' AND rt.application_client_id = ac.id;
+-- 剩余空 issuer 行（旧轮换 bug 丢了 application_client_id，本已无法刷新）直接吊销
+UPDATE iam_refresh_token SET revoked_at = now()
+ WHERE issuer = '' AND revoked_at IS NULL;
+COMMIT;
+```
+
+回填后库中不应再有未吊销的 `issuer = ''` 行，再部署带严格 issuer 定位的 gateway 版本。
 
 ## 约束与已知留痕
 
