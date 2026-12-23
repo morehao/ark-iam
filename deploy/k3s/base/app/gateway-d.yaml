@@ -39,7 +39,7 @@ spec:
     spec:
       containers:
         - name: gateway-d
-          image: ark-iam-gateway:1a868ae
+          image: ark-iam-gateway:b457ce6
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

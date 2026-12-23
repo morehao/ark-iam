@@ -18,7 +18,7 @@ namespace 对象是集群级共享配置（见 devops-kit 的 `cluster/namespace
 - PostgreSQL：`ark-iam-postgres.middleware.svc.cluster.local:5432`
 - Redis：`ark-iam-redis.middleware.svc.cluster.local:6379`
 
-`gateway`、`gateway-d` 仍用 `ark-iam-gateway:1a868ae`，两库仍是独立实例。
+`gateway`、`gateway-d` 仍用 `ark-iam-gateway:b457ce6`，两库仍是独立实例。
 两个数据库 Service 都是 headless（clusterIP: None），单副本下直接解析到 Pod IP。
 
 ## 目录
@@ -72,7 +72,7 @@ kubectl -n ark-iam create configmap ark-iam-site \
 
 ## 部署
 
-先确认节点上已有 `ark-iam-gateway:1a868ae`、`postgres:16-alpine`、`redis:7-alpine` 三个镜像
+先确认节点上已有 `ark-iam-gateway:b457ce6`、`postgres:16-alpine`、`redis:7-alpine` 三个镜像
 （迁入时从原 Docker 镜像 `docker save` → k3s containerd import；长期应推 registry 后改 image tag）：
 
 ```bash
