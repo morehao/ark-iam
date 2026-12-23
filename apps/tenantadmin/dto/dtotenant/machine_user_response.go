@@ -8,6 +8,7 @@ import (
 
 type MachineUserPageListItem struct {
 	MachineUserID         string           `json:"machineUserID"`         // 服务账号ID
+	ClientID              string           `json:"clientID"`              // 服务账号 OAuth client_id = sa_<machineUserID>
 	TenantID              string           `json:"tenantID"`              // 租户ID
 	Name                  string           `json:"name"`                  // 名称
 	Description           string           `json:"description"`           // 描述

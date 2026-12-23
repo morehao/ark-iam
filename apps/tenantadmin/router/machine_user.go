@@ -18,4 +18,8 @@ func machineUserRouter(rg *gin.RouterGroup, db gormdao.DBGetter) {
 	// 服务账号角色（服务账号侧授权入口）
 	rg.GET("/machine-users/:machineUserID/roles", machineUserCtr.ListRoles)
 	rg.PUT("/machine-users/:machineUserID/roles", machineUserCtr.UpdateRoles)
+	// 服务账号凭据 / scope / 可授权资源目录
+	serviceAccountCredentialRouter(rg, db)
+	serviceAccountScopeRouter(rg, db)
+	tenantAPIResourceRouter(rg, db)
 }

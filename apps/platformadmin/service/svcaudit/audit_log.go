@@ -57,6 +57,14 @@ func isValidAuditAction(action model.AuditAction) bool {
 		model.AuditActionApplicationClientCreateSecret,
 		model.AuditActionApiKeyCreate,
 		model.AuditActionApiKeyRevoke,
+		model.AuditActionServiceAccountCredentialCreate,
+		model.AuditActionServiceAccountCredentialRevoke,
+		model.AuditActionServiceAccountScopeUpdate,
+		model.AuditActionServiceAccountStatusUpdate,
+		model.AuditActionServiceAccountRoleReplace,
+		model.AuditActionServiceAccountDelete,
+		model.AuditActionAPIResourceCreate,
+		model.AuditActionAPIResourceUpdate,
 		model.AuditActionInstallationInitialize:
 		return true
 	default:

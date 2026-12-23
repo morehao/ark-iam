@@ -18,4 +18,17 @@ func TestRegisterAllRoutes(t *testing.T) {
 	for _, fn := range Registry {
 		fn(rg, db)
 	}
+	routes := map[string]bool{}
+	for _, r := range engine.Routes() {
+		routes[r.Method+" "+r.Path] = true
+	}
+	for _, want := range []string{
+		"GET /v1/platform/api-resources",
+		"POST /v1/platform/api-resources",
+		"PUT /v1/platform/api-resources/:apiResourceID",
+	} {
+		if !routes[want] {
+			t.Errorf("缺路由 %s", want)
+		}
+	}
 }

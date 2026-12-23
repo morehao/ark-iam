@@ -34,7 +34,7 @@ PORT              = 8099
 .PHONY: all build build-env clean run lint test swag codegen \
         docker-build docker-run check-image \
         list-apps deps tidy update-dep dev-all dev-free-ports dev-frontend stop-frontend e2e e2e-sso e2e-test help \
-        test-sdk test-sdk-server sdk-check-deps sdk-check-graph print-builtin-menus sdk-server-build \
+        test-sdk test-sdk-server sdk-check-deps sdk-check-graph print-builtin-menus ensure-api-resources sdk-server-build \
         frontend-check-deps
 
 # ============================================================
@@ -383,6 +383,12 @@ print-builtin-menus:
 	@echo "📋 正在生成内置菜单清单..."
 	@go run ./pkg/cmd/printbuiltinmenus
 
+# 服务账号 P0 运维一次性命令：按固定 audience 幂等 upsert 两行内置 app-less API 资源
+# （rpapi / iam_exchange）。已初始化但没有 rpapi 的库用它补齐；不放进启动流程。
+ensure-api-resources:
+	@echo "🔧 正在幂等注册内置 API 资源（rpapi / iam_exchange）..."
+	@go run ./pkg/cmd/ensureapiresources
+
 # 列出所有可用的应用程序（仅 Go 应用，过滤掉前端应用 *-web）
 list-apps:
 	@echo "📂 可用的应用程序:"
@@ -438,6 +444,7 @@ help:
 	@echo ""
 	@echo "  种子数据 / 运维"
 	@echo "    make print-builtin-menus               打印内置菜单清单（版本升级补菜单用）"
+	@echo "    make ensure-api-resources              幂等注册内置 API 资源（rpapi / iam_exchange）"
 	@echo ""
 	@echo "  其他"
 	@echo "    make list-apps                         列出所有可用的应用程序"

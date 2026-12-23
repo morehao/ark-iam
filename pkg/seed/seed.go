@@ -214,6 +214,7 @@ func bootstrapAll(ctx context.Context, db *gorm.DB, rep *Report, def Definition)
 //   - issuer 域（url(oidc.issuer).Host）        → client platform_admin_web
 //   - 平台控制台前端域（Consoles.PlatformAdminWeb）→ client platform_admin_web
 //   - 租户控制台前端域（Consoles.TenantAdminWeb）  → client tenant_admin_web
+//
 // 三者共享平台 issuer；缺哪个就补哪条，已存在即跳过（运维可后续在控制台调整）。
 // 缺失只告警不硬启动失败（DG-INSTALL-1）。
 func seedPlatformConsoleBinding(ctx context.Context, db *gorm.DB, rep *Report, tenant *model.TenantEntity, def Definition) error {
@@ -543,7 +544,7 @@ func seedRoleMenus(ctx context.Context, db *gorm.DB, tenant *model.TenantEntity,
 	menuCodes := []string{
 		"dashboard", "tenant-menu", "setting", "tenant", "application",
 		"tenant-application", "oauth-client", "domain", "log", "connector",
-		"department", "tenant-user", "tenant-role",
+		"department", "tenant-user", "tenant-role", "api-resource",
 	}
 	for _, menuCode := range menuCodes {
 		menu := menus[menuCode]
