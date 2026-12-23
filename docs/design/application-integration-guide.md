@@ -771,7 +771,7 @@ flowchart LR
 | 6 | 机器凭证 | 服务账号 `client_credentials`（`resource`/`scope`）换 token 成功；撤销凭据后**新** token 401，已签发 token 到 `exp` 失效（≤900s） |
 | 7 | 审计 | 平台管理台可见本应用相关登录/操作审计 |
 | 8 | 生产安全 | issuer 为正式域名、HTTPS、`cookieSecure: true`、密钥非默认 |
-| 9 | 目录 API 鉴权 | 用 `aud`=目录应用 client_id（gateway 配置 `oidc.audiences`，当前值 `rpapi`）+ `directory.read` 的机器令牌调 `GET /v1/rp/directory/members/{userID}` → 200 |
+| 9 | 目录 API 鉴权 | 用 `aud`=目录 API audience（gateway 配置 `oidc.audiences`，当前值 `rpapi`，对应内置 app-less API 资源 `rpapi`）+ `directory.read` 的机器令牌调 `GET /v1/rp/directory/members/{userID}` → 200 |
 | 10 | 目录 scope/租户缺失 | 去掉 `directory.read`、或用无 `tenant_id` 的令牌 → **403**（不是 500） |
 | 11 | 目录防枚举 | 查其它租户用户与查不存在用户都返回 404，响应不可区分 |
 | 12 | 目录批量与缓存 | >100 个 id → 400；重复请求命中 TTL/ETag → SDK 不再发请求或收到 304 |

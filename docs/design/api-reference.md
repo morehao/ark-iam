@@ -621,7 +621,7 @@ API 资源 = OAuth `resource` / `aud` 的目录（`iam_api_resource`）。`audie
 
 鉴权链是目录域**自己的一条**，刻意不复用 auth 的宽松链（目录 API 的鉴权缺失会直接变成越权读）：
 
-1. `OIDCAuth`：校验 issuer；并在配置了 `oidc.audiences` 时把 `aud` 收紧到 **目录应用自身的 client_id**（`gateway` 的 `config.yaml` 中 `oidc.audiences: ["rpapi"]`——外部应用取令牌时 `aud` 即该值）；
+1. `OIDCAuth`：校验 issuer；并在配置了 `oidc.audiences` 时把 `aud` 收紧到 **目录 API 的 audience**（`gateway` 的 `config.yaml` 中 `oidc.audiences: ["rpapi"]`——外部应用取令牌时 `aud` 即该值；`rpapi` 是内置 app-less API 资源 `iam_api_resource.audience`）；
 2. `RequireDirectoryRead`：要求令牌携带 scope `directory.read` **且** `tenant_id` 非空。
 
 **租户作用域一律来自令牌的 `tenant_id`，不接受任何请求参数指定租户**；中间件据此显式声明 ctx 租户作用域，后续实体查询由租户隔离插件按此注入。
@@ -711,7 +711,7 @@ roles, err := client.Roles(ctx)                          // client.RolesTruncate
 | 方法 | 路径 | 鉴权 | 说明 |
 |---|---|---|---|
 | GET | `/install/status` | **公开只读** | 返回 `{initialized, tokenRequired, schemaReady, consoles}`：`initialized` 以库内平台租户行为准（不是进程内缓存）；`tokenRequired` 表示服务端是否配置了引导令牌（环境变量或配置项任一非空即 true）；`schemaReady` 表示 `AutoMigrate` 是否已建出核心表（`seed.SchemaReady`）；`consoles` 回显两个内置控制台的**浏览器入口**（`initiateLoginURI`，打开即由 SPA 发起授权；**不是** `/login`，后者需 `authRequestID` 才能渲染）。未初始化时 login-web 的 `InstallGuard` 靠它决定是否把登录入口改道到 `/install` |
-| POST | `/install/initialize` | 请求头 `X-Bootstrap-Token` | **全系统唯一的内置数据写入口**：在**单个事务**内写入平台租户、根部门、内置应用与 OAuth 客户端、内置菜单与角色、内置管理员（person + user + 部门关系 + 角色授权）、平台 console binding 以及租户应用开通，并返回 `{report, adminUsername, consoles}`（`consoles` 为两个控制台的**浏览器入口** = `oidc.consoles.*.initiateLoginURI`，完成页据此给「下一步」按钮；`loginURL` 字段已随 2026-12 入口修正删除——它指向 `/login`，单独打开缺 `authRequestID` 是死路）；挂 `middleware.BootstrapRateLimit()` 限流 |
+| POST | `/install/initialize` | 请求头 `X-Bootstrap-Token` | **全系统唯一的内置数据写入口**：在**单个事务**内写入平台租户、根部门、内置应用与 OAuth 客户端、内置菜单与角色、内置管理员（person + user + 部门关系 + 角色授权）、平台 console binding、租户应用开通以及内置 app-less API 资源（`rpapi`、`iam_exchange`），并返回 `{report, adminUsername, consoles}`（`consoles` 为两个控制台的**浏览器入口** = `oidc.consoles.*.initiateLoginURI`，完成页据此给「下一步」按钮；`loginURL` 字段已随 2026-12 入口修正删除——它指向 `/login`，单独打开缺 `authRequestID` 是死路）；挂 `middleware.BootstrapRateLimit()` 限流 |
 
 **状态码与错误码**：成功 200；已初始化 409（`107000`，永久自锁，重启/换副本都不解除）；令牌缺失或不匹配 401（`107001`）；服务端未配置引导令牌时端点整体不可用、返回 503（`107002`，**fail-closed**）；初始化失败 500（`107003`）；入参非法 400（`107005`）；口令强度不足 400（`107006`）。
 

@@ -224,7 +224,7 @@ install:
 |---|---|
 | `auto_migrate` | 启动时基于 GORM AutoMigrate 自动创建/增量同步全部数据表（幂等）。**只新增缺失的表/列/索引，不删列、不改名**；但 GORM 会同步既有列的类型/默认值/非空约束。列 / 表下线一律删代码 + 删库重建（见 `system-design.md` §4.1） |
 
-> **没有"启动时播种"开关**：配置结构体里不存在 `db.seed`（各应用 `config.yaml` 也没有 `seed` 键）。启动期只做 `auto_migrate`、**不写任何数据**；内置数据（平台租户、根部门、两个内置应用 `platform_admin`/`tenant_admin`、内置角色与菜单、租户应用开通、内置管理员、两个内置 OAuth 客户端）由安装页 `POST /install/initialize` 在**单事务**内一次性写入，成功后端点永久自锁。因此不存在"打开开关补种子 / 关掉开关跳过种子"的配置，内置数据清单与首次引导流程见 `run-and-deploy.md` §2.4 与 `system-design.md` §4.5。
+> **没有"启动时播种"开关**：配置结构体里不存在 `db.seed`（各应用 `config.yaml` 也没有 `seed` 键）。启动期只做 `auto_migrate`、**不写任何数据**；内置数据（平台租户、根部门、两个内置应用 `platform_admin`/`tenant_admin`、内置角色与菜单、租户应用开通、内置管理员、两个内置 OAuth 客户端、内置 app-less API 资源 `rpapi` / `iam_exchange`）由安装页 `POST /install/initialize` 在**单事务**内一次性写入，成功后端点永久自锁。因此不存在"打开开关补种子 / 关掉开关跳过种子"的配置，内置数据清单与首次引导流程见 `run-and-deploy.md` §2.4 与 `system-design.md` §4.5。
 
 > 多租户预留：`tenant.db_user` 字段支持按租户路由数据库用户（当前未启用分库）。
 
@@ -270,7 +270,7 @@ install:
 | `signingPrivateKeyPEM` | 签名私钥 PEM 内联（**legacy 单 key**，与 path 二选一，PEM 优先） | - |
 | `keys` | **签名密钥列表（多 key）**：每项 `kid`（可省）/`privateKeyPath`/`privateKeyPEM`/`active`；配置后**优先于**上面三个单 key 字段 | 空（回退单 key 三元组） |
 | `jwksURL` | RP 侧（含内置应用）获取 OP 公钥的**显式端点**（末段为 `keys`/`jwks` 或以 `.json` 结尾）；留空时按 `issuer` 解析：标准 discovery 的 `jwks_uri` → `{issuer}/keys` → `{issuer}/.well-known/jwks.json`（**本仓 OP 发布在 `{issuer}/keys`**）；gateway 单体部署下注入进程内 key set，完全无网络调用 | 空 |
-| `audiences` | `aud` 白名单，**只有目录域（`/v1/rp/directory/*`）消费**：目录中间件用它构造 verifier 的 aud 集合并做 aud 收紧。platform / tenant 两个控制台路由组的 aud 在代码里固定为内置 client 常量（`platform_admin_web` / `tenant_admin_web`），不读该键；auth 的 `/v1/auth/*` 只校验 issuer、不校验 aud。留空＝目录域不校验 aud；gateway 为目录域声明 `["rpapi"]`（该值是目录应用的 client_id） | 空 |
+| `audiences` | `aud` 白名单，**只有目录域（`/v1/rp/directory/*`）消费**：目录中间件用它构造 verifier 的 aud 集合并做 aud 收紧。platform / tenant 两个控制台路由组的 aud 在代码里固定为内置 client 常量（`platform_admin_web` / `tenant_admin_web`），不读该键；auth 的 `/v1/auth/*` 只校验 issuer、不校验 aud。留空＝目录域不校验 aud；gateway 为目录域声明 `["rpapi"]`（该值是内置 app-less API 资源 `rpapi` 的 audience） | 空 |
 | `encryptionKey` | 授权码加密密钥（非 dev 必须显式配置，fail-closed） | - |
 | `encryptionKeyID` | 加密密钥 kid | enc-key-1 |
 | `allowInsecure` | 允许非 HTTPS（dev 才应开启） | false |
@@ -367,7 +367,7 @@ flowchart TB
 oidc:
   issuer: "http://localhost:8100/oidc"          # gateway 自己的 OP issuer
   audiences:
-    - "rpapi"                                   # 只对目录域生效；该值是目录应用的 client_id
+    - "rpapi"                                   # 只对目录域生效；该值是内置 app-less API 资源 rpapi 的 audience
   enableSSOSessionValidation: true
   dedicatedD: false              # D 专用实例标记（true 时 pinnedTenant 必填），见 §8.5
   pinnedTenant: ""              # D 专用实例绑定的租户 id

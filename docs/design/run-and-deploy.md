@@ -125,7 +125,7 @@ flowchart LR
 
 ### 2.4 首次初始化（安装页引导）
 
-全新库（或按 §2.3 重建后的库）在第一次可用之前必须完成一次初始化：schema 由后端启动时的 `AutoMigrate` 建好，内置数据（平台租户、根部门、两个内置应用与 OAuth 客户端、内置菜单与角色、内置管理员）则由安装页**一次性**写入。这一步必须由部署人员本人完成——不能用脚本绕过，也没有任何"镜像内置默认口令"可用。
+全新库（或按 §2.3 重建后的库）在第一次可用之前必须完成一次初始化：schema 由后端启动时的 `AutoMigrate` 建好，内置数据（平台租户、根部门、两个内置应用与 OAuth 客户端、内置菜单与角色、内置管理员、内置 app-less API 资源 `rpapi` / `iam_exchange`）则由安装页**一次性**写入。这一步必须由部署人员本人完成——不能用脚本绕过，也没有任何"镜像内置默认口令"可用。
 
 1. **准备数据库**：目标库为空；`AutoMigrate` 会在后端启动时自动建表，不需要手工建表，也不需要（也不应该）预置任何数据。
 2. **带一次性初始化令牌启动后端**：
@@ -275,6 +275,17 @@ make print-builtin-menus
 > **不要复用已下线菜单的 `code`**：首次初始化引导按不可见的 `seed_key` 认行，而 `seed_key` 只在创建时写入、之后不变；且库一旦初始化，引导永久自锁，代码里改了 `code` 既不会改动已有行、也不会补建新行。升级新增菜单请用新的 `code`。
 >
 > **漏补菜单的后果是"导航里看不到"，不是"接口 403"**：菜单不参与 API 鉴权（权限由角色与字段权威决定）。因此漏补只影响可用性，不会造成越权，可以从容补录。
+
+#### 2026-12-23 服务账号 P0：存量库补数清单
+
+服务账号 P0 新增的 3 张表（`iam_service_account_credential` / `iam_api_resource` / `iam_service_account_scope`）与 5 条索引由启动时的 `AutoMigrate` 自动建出；**内置数据不会自动下发**，已初始化库需在升级时补做（建议先备份；全部可重跑）：
+
+1. 补齐内置 app-less API 资源：`make ensure-api-resources`（或 `APP_CONFIG_PATH=/path/to/config.yaml make ensure-api-resources`；命令从配置的 `db_configs` 里取 `service=iam` 的 DSN）。成功判据：`SELECT audience, app_id, status FROM iam_api_resource WHERE audience IN ('rpapi','iam_exchange');` 返回两行，均为 `app_id=''`、`status='enable'`；重复执行应返回 `ensure-api-resources: created=0 updated=0 unchanged=2`。
+2. 按 §2.6 的 `make print-builtin-menus` 清单补菜单并授权：
+   - 新增租户端「服务账号」`service-account`（顶级，`/service-account`，sort 4）与平台端「API 资源」`api-resource`（`grp-app` 下，`/api-resources`，sort 3）；
+   - 把 `service-account` 授给各租户的 `tenant_admin` 管理员角色、把 `api-resource` 授给 `platform_admin` 管理员角色；
+   - 软删已下线的旧「API密钥」`tenant-api-key` 菜单及其 `iam_role_menu` 授权（存量库由运维下线）。
+3. 存量 `iam_application_client.grant_types` 中的 `client_credentials` 已不再被接受（`OIDCClient.GrantTypes` 不映射该值），可清掉；旧 `iam_api_key` 不再被任何代码读写，确认无旧调用方后可按运维清理流程删除该表/行（或按约定留作残留表）。
 
 #### 连接器归属（平台级全局对象）
 
