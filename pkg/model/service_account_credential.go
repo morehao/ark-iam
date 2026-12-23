@@ -1,12 +1,33 @@
 package model
 
 import (
+	"strings"
 	"time"
 
 	"github.com/morehao/golib/dbaccess/gormdao"
 )
 
 const TableNameServiceAccountCredential = "iam_service_account_credential"
+
+// ServiceAccountClientIDPrefix 服务账号 OAuth client_id 的前缀：client_id = sa_<iam_user.id>。
+const ServiceAccountClientIDPrefix = "sa_"
+
+// BuildServiceAccountClientID 由服务账号 ID（iam_user.id）派生 OAuth client_id。
+func BuildServiceAccountClientID(serviceAccountID string) string {
+	return ServiceAccountClientIDPrefix + serviceAccountID
+}
+
+// ParseServiceAccountClientID 从 client_id 解析服务账号 ID；非 sa_ 前缀或空 ID 返回 false。
+func ParseServiceAccountClientID(clientID string) (string, bool) {
+	if !strings.HasPrefix(clientID, ServiceAccountClientIDPrefix) {
+		return "", false
+	}
+	id := strings.TrimPrefix(clientID, ServiceAccountClientIDPrefix)
+	if id == "" {
+		return "", false
+	}
+	return id, true
+}
 
 // ServiceAccountCredentialType 服务账号凭据类型。
 type ServiceAccountCredentialType string

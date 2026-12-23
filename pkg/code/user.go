@@ -43,78 +43,100 @@ const (
 
 // 服务账号（租户内机器主体，user_type=machine）领域错误码。
 const (
-	MachineUserCreateError             = 100830 // 创建服务账号失败
-	MachineUserUpdateError             = 100831 // 修改服务账号失败
-	MachineUserStatusUpdateError       = 100832 // 更新服务账号状态失败
-	MachineUserDeleteError             = 100833 // 删除服务账号失败
-	MachineUserGetPageListError        = 100834 // 查看服务账号列表失败
-	MachineUserGetDetailError          = 100835 // 查看服务账号详情失败
-	MachineUserRoleReplaceError        = 100836 // 更新服务账号角色失败
-	UserAdminRoleAssignForbidden       = 100837 // 禁止将管理员角色授予服务账号
-	UserSystemAdminRequiredError       = 100838 // 需要系统管理能力(admin_type=admin)
-	MachineUserRoleGetListError        = 100839 // 查看服务账号角色失败
-	MachineUserDeleteHasKeysError      = 100840 // 删除服务账号前需先删除其全部API密钥
-	UserMemberOperationOnlyError       = 100841 // 该操作仅支持对真实用户执行
-	MachineUserDepartmentRequiredError = 100842 // 服务账号必须从属于一个主部门(且至多一个)
+	MachineUserCreateError                    = 100830 // 创建服务账号失败
+	MachineUserUpdateError                    = 100831 // 修改服务账号失败
+	MachineUserStatusUpdateError              = 100832 // 更新服务账号状态失败
+	MachineUserDeleteError                    = 100833 // 删除服务账号失败
+	MachineUserGetPageListError               = 100834 // 查看服务账号列表失败
+	MachineUserGetDetailError                 = 100835 // 查看服务账号详情失败
+	MachineUserRoleReplaceError               = 100836 // 更新服务账号角色失败
+	UserAdminRoleAssignForbidden              = 100837 // 禁止将管理员角色授予服务账号
+	UserSystemAdminRequiredError              = 100838 // 需要系统管理能力(admin_type=admin)
+	MachineUserRoleGetListError               = 100839 // 查看服务账号角色失败
+	UserMemberOperationOnlyError              = 100841 // 该操作仅支持对真实用户执行
+	MachineUserDepartmentRequiredError        = 100842 // 服务账号必须从属于一个主部门(且至多一个)
+	MachineUserDeleteHasValidCredentialsError = 100840 // 删除服务账号前需先撤销其全部有效凭据
 )
 
-// 租户端 API 密钥领域错误码（归属真实用户本人或服务账号）。
+// 服务账号凭据 / scope / API 资源领域错误码（服务账号 P0；100846-100899 空号段新增）。
 const (
-	ApiKeyCreateError        = 100910 // 创建API密钥失败
-	ApiKeyGetPageListError   = 100911 // 查看API密钥列表失败
-	ApiKeyRevokeError        = 100912 // 吊销API密钥失败
-	ApiKeyDeleteError        = 100913 // 删除API密钥失败
-	ApiKeyNotExistError      = 100914 // API密钥不存在
-	ApiKeyOwnerNotExistError = 100915 // API密钥归属用户不存在
-	ApiKeyOwnerMismatchError = 100916 // API密钥归属用户与租户不匹配
+	ServiceAccountCredentialCreateError       = 100846 // 创建服务账号凭据失败
+	ServiceAccountCredentialListError         = 100847 // 查看服务账号凭据列表失败
+	ServiceAccountCredentialRevokeError       = 100848 // 撤销服务账号凭据失败
+	ServiceAccountCredentialNotExistError     = 100849 // 服务账号凭据不存在
+	ServiceAccountCredentialParamInvalidError = 100850 // 服务账号凭据参数不合法
+	ServiceAccountScopeListError              = 100851 // 查看服务账号 scope 授权失败
+	ServiceAccountScopeUpdateError            = 100852 // 更新服务账号 scope 授权失败
+	ServiceAccountScopeInvalidError           = 100853 // 服务账号 scope 授权不合法
+	ServiceAccountScopeResourceInvalidError   = 100854 // 服务账号 scope 授权资源不存在或不可用
+	APIResourceCreateError                    = 100860 // 创建 API 资源失败
+	APIResourceListError                      = 100861 // 查看 API 资源列表失败
+	APIResourceUpdateError                    = 100862 // 修改 API 资源失败
+	APIResourceNotExistError                  = 100863 // API 资源不存在
+	APIResourceParamInvalidError              = 100864 // API 资源参数不合法
+	APIResourceAudienceConflictError          = 100865 // API 资源 audience 已存在
+	APIResourceAppRequiredError               = 100866 // API 资源必须绑定应用
+	APIResourceImmutableError                 = 100867 // API 资源 audience/appID 创建后不可修改
+	APIResourceStatusInvalidError             = 100868 // API 资源状态不合法
 )
 
 var userErrorMsgMap = gerror.CodeMsgMap{
-	UserCreateError:                       "创建用户失败",
-	UserDeleteError:                       "删除用户失败",
-	UserUpdateError:                       "修改用户失败",
-	UserGetDetailError:                    "查看用户详情失败",
-	UserGetPageListError:                  "查看用户列表失败",
-	UserNotExistError:                     "用户不存在",
-	UserDepartmentRequiredError:           "用户必须从属于至少一个部门",
-	UserAlreadyInTenantError:              "该用户已在本租户内",
-	UserResetPasswordError:                "重置密码失败",
-	UserContactRequiredError:              "邮箱或手机号至少填写一个",
-	UserOwnerUpdateError:                  "设置租户拥有者失败",
-	NotifyDeliverError:                    "账号已创建，但凭据投递失败，请稍后用「重置密码」重试",
-	UserIdentityCreateError:               "创建用户身份失败",
-	UserIdentityDeleteError:               "删除用户身份失败",
-	UserIdentityUpdateError:               "修改用户身份失败",
-	UserIdentityGetDetailError:            "查看用户身份详情失败",
-	UserIdentityGetPageListError:          "查看用户身份列表失败",
-	UserIdentityNotExistError:             "用户身份不存在",
-	UserLoginLogGetDetailError:            "查看用户登录日志详情失败",
-	UserLoginLogGetPageListError:          "查看用户登录日志列表失败",
-	UserLoginLogNotExistError:             "用户登录日志不存在",
-	UserRoleCreateError:                   "创建用户角色关联失败",
-	UserRoleDeleteError:                   "删除用户角色关联失败",
-	UserRoleGetPageListError:              "查看用户角色关联列表失败",
-	UserRoleNotExistError:                 "用户角色关联不存在",
-	UserRoleReplaceError:                  "更新用户角色失败",
-	UserRoleRemoveLastAdminForbiddenError: "禁止移除最后一个内置管理员角色，系统管理能力可能锁死",
-	MachineUserCreateError:                "创建服务账号失败",
-	MachineUserUpdateError:                "修改服务账号失败",
-	MachineUserStatusUpdateError:          "更新服务账号状态失败",
-	MachineUserDeleteError:                "删除服务账号失败",
-	MachineUserGetPageListError:           "查看服务账号列表失败",
-	MachineUserGetDetailError:             "查看服务账号详情失败",
-	MachineUserRoleReplaceError:           "更新服务账号角色失败",
-	MachineUserRoleGetListError:           "查看服务账号角色失败",
-	UserAdminRoleAssignForbidden:          "禁止将管理员角色授予服务账号",
-	UserSystemAdminRequiredError:          "需要系统管理能力(admin_type=admin)",
-	MachineUserDeleteHasKeysError:         "请先删除该服务账号下的全部API密钥",
-	UserMemberOperationOnlyError:          "该操作仅支持对真实用户执行",
-	MachineUserDepartmentRequiredError:    "服务账号必须从属于一个主部门(且至多一个)",
-	ApiKeyCreateError:                     "创建API密钥失败",
-	ApiKeyGetPageListError:                "查看API密钥列表失败",
-	ApiKeyRevokeError:                     "吊销API密钥失败",
-	ApiKeyDeleteError:                     "删除API密钥失败",
-	ApiKeyNotExistError:                   "API密钥不存在",
-	ApiKeyOwnerNotExistError:              "API密钥归属用户不存在",
-	ApiKeyOwnerMismatchError:              "API密钥归属用户与租户不匹配",
+	UserCreateError:                           "创建用户失败",
+	UserDeleteError:                           "删除用户失败",
+	UserUpdateError:                           "修改用户失败",
+	UserGetDetailError:                        "查看用户详情失败",
+	UserGetPageListError:                      "查看用户列表失败",
+	UserNotExistError:                         "用户不存在",
+	UserDepartmentRequiredError:               "用户必须从属于至少一个部门",
+	UserAlreadyInTenantError:                  "该用户已在本租户内",
+	UserResetPasswordError:                    "重置密码失败",
+	UserContactRequiredError:                  "邮箱或手机号至少填写一个",
+	UserOwnerUpdateError:                      "设置租户拥有者失败",
+	NotifyDeliverError:                        "账号已创建，但凭据投递失败，请稍后用「重置密码」重试",
+	UserIdentityCreateError:                   "创建用户身份失败",
+	UserIdentityDeleteError:                   "删除用户身份失败",
+	UserIdentityUpdateError:                   "修改用户身份失败",
+	UserIdentityGetDetailError:                "查看用户身份详情失败",
+	UserIdentityGetPageListError:              "查看用户身份列表失败",
+	UserIdentityNotExistError:                 "用户身份不存在",
+	UserLoginLogGetDetailError:                "查看用户登录日志详情失败",
+	UserLoginLogGetPageListError:              "查看用户登录日志列表失败",
+	UserLoginLogNotExistError:                 "用户登录日志不存在",
+	UserRoleCreateError:                       "创建用户角色关联失败",
+	UserRoleDeleteError:                       "删除用户角色关联失败",
+	UserRoleGetPageListError:                  "查看用户角色关联列表失败",
+	UserRoleNotExistError:                     "用户角色关联不存在",
+	UserRoleReplaceError:                      "更新用户角色失败",
+	UserRoleRemoveLastAdminForbiddenError:     "禁止移除最后一个内置管理员角色，系统管理能力可能锁死",
+	MachineUserCreateError:                    "创建服务账号失败",
+	MachineUserUpdateError:                    "修改服务账号失败",
+	MachineUserStatusUpdateError:              "更新服务账号状态失败",
+	MachineUserDeleteError:                    "删除服务账号失败",
+	MachineUserGetPageListError:               "查看服务账号列表失败",
+	MachineUserGetDetailError:                 "查看服务账号详情失败",
+	MachineUserRoleReplaceError:               "更新服务账号角色失败",
+	MachineUserRoleGetListError:               "查看服务账号角色失败",
+	UserAdminRoleAssignForbidden:              "禁止将管理员角色授予服务账号",
+	UserSystemAdminRequiredError:              "需要系统管理能力(admin_type=admin)",
+	MachineUserDeleteHasValidCredentialsError: "该服务账号仍有有效凭据，请先撤销全部有效凭据",
+	UserMemberOperationOnlyError:              "该操作仅支持对真实用户执行",
+	MachineUserDepartmentRequiredError:        "服务账号必须从属于一个主部门(且至多一个)",
+	ServiceAccountCredentialCreateError:       "创建服务账号凭据失败",
+	ServiceAccountCredentialListError:         "查看服务账号凭据列表失败",
+	ServiceAccountCredentialRevokeError:       "撤销服务账号凭据失败",
+	ServiceAccountCredentialNotExistError:     "服务账号凭据不存在",
+	ServiceAccountCredentialParamInvalidError: "服务账号凭据参数不合法",
+	ServiceAccountScopeListError:              "查看服务账号 scope 授权失败",
+	ServiceAccountScopeUpdateError:            "更新服务账号 scope 授权失败",
+	ServiceAccountScopeInvalidError:           "服务账号 scope 授权不合法",
+	ServiceAccountScopeResourceInvalidError:   "服务账号 scope 授权资源不存在或不可用",
+	APIResourceCreateError:                    "创建 API 资源失败",
+	APIResourceListError:                      "查看 API 资源列表失败",
+	APIResourceUpdateError:                    "修改 API 资源失败",
+	APIResourceNotExistError:                  "API 资源不存在",
+	APIResourceParamInvalidError:              "API 资源参数不合法",
+	APIResourceAudienceConflictError:          "API 资源 audience 已存在",
+	APIResourceAppRequiredError:               "API 资源必须绑定应用",
+	APIResourceImmutableError:                 "API 资源的 audience/appID 创建后不可修改",
+	APIResourceStatusInvalidError:             "API 资源状态不合法",
 }

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/morehao/ark-iam/apps/tenantadmin/dto/dtotenant"
@@ -79,10 +80,10 @@ func seedTestDept(t *testing.T, tenantID, name string) *model.DepartmentEntity {
 
 // TestMachineUserDeptLifecycleAndGuards 覆盖服务账号部门归属生命周期与守卫：
 // 创建(需 super+主部门) → 列表主部门 → 详情归属 → 改主部门/清参与 → 挂起 → 角色(禁授 super) →
-// 删除(有 key 拒绝;成功后级联清理角色与部门关系)。
+// 删除(有有效凭据拒绝;成功后级联清理凭据/角色与部门关系)。
 func TestMachineUserDeptLifecycleAndGuards(t *testing.T) {
 	db := testutil.SetupSQLite(t, &model.UserEntity{}, &model.RoleEntity{}, &model.UserRoleEntity{}, &model.UserApplicationEntity{},
-		&model.ApplicationEntity{}, &model.ApiKeyEntity{}, &model.PersonEntity{},
+		&model.ApplicationEntity{}, &model.ServiceAccountCredentialEntity{}, &model.ServiceAccountScopeEntity{}, &model.PersonEntity{},
 		&model.DepartmentEntity{}, &model.DepartmentUserEntity{})
 	tenantID := "t1"
 	adminOp := seedTestOperator(t, tenantID, true)
@@ -306,23 +307,31 @@ func TestMachineUserDeptLifecycleAndGuards(t *testing.T) {
 		t.Fatalf("cross-app role grant: want RoleNotExist, got %v", err)
 	}
 
-	// 服务账号下有 key 时禁止删除
-	key := &model.ApiKeyEntity{
-		TenantID: tenantID, OwnerUserID: machineID, Name: "machine-key",
-		KeyHash: "h", KeyPrefix: "prefix", CreatedBy: adminOp.ID,
+	// 服务账号下有未撤销未过期凭据时禁止删除
+	cred := &model.ServiceAccountCredentialEntity{
+		TenantID: tenantID, ServiceAccountID: machineID, Name: "machine-cred",
+		CredentialType: model.ServiceAccountCredentialTypeClientSecret,
+		SecretHash:     "h", SecretPrefix: "prefix", ExpiresAt: time.Now().Add(time.Hour), CreatedBy: adminOp.ID,
 	}
-	if err := db.Create(key).Error; err != nil {
-		t.Fatalf("seed machine key: %v", err)
+	if err := db.Create(cred).Error; err != nil {
+		t.Fatalf("seed machine credential: %v", err)
 	}
-	if err := svc.Delete(requestCtx(newTestTenantCtx(tenantID, adminOp.ID)), &dtotenant.MachineUserDeleteReq{MachineUserID: machineID, Operator: operatorOf(newTestTenantCtx(tenantID, adminOp.ID))}); err != code.GetError(code.MachineUserDeleteHasKeysError) {
-		t.Fatalf("delete with keys: want has-keys forbidden, got %v", err)
+	if err := svc.Delete(requestCtx(newTestTenantCtx(tenantID, adminOp.ID)), &dtotenant.MachineUserDeleteReq{MachineUserID: machineID, Operator: operatorOf(newTestTenantCtx(tenantID, adminOp.ID))}); err != code.GetError(code.MachineUserDeleteHasValidCredentialsError) {
+		t.Fatalf("delete with valid credentials: want valid-credentials forbidden, got %v", err)
 	}
-	// 清掉 key 后删除成功：用户软删 + 角色/部门关系级联清理
-	if err := dao.NewApiKeyDao().Delete(newTestTenantCtx(tenantID, adminOp.ID), key.ID, adminOp.ID); err != nil {
-		t.Fatalf("delete key: %v", err)
+	// 撤销全部有效凭据后删除成功：用户软删 + 凭据/角色/部门关系级联清理
+	if err := db.WithContext(newTestTenantCtx(tenantID, adminOp.ID)).Model(&model.ServiceAccountCredentialEntity{}).Where("id = ?", cred.ID).Update("revoked_at", time.Now()).Error; err != nil {
+		t.Fatalf("revoke credential: %v", err)
 	}
 	if err := svc.Delete(requestCtx(newTestTenantCtx(tenantID, adminOp.ID)), &dtotenant.MachineUserDeleteReq{MachineUserID: machineID, Operator: operatorOf(newTestTenantCtx(tenantID, adminOp.ID))}); err != nil {
 		t.Fatalf("delete machine user: %v", err)
+	}
+	var credDeleted int64
+	if err := db.WithContext(newTestTenantCtx(tenantID, adminOp.ID)).Unscoped().Model(&model.ServiceAccountCredentialEntity{}).Where("id = ? AND deleted_at IS NOT NULL", cred.ID).Count(&credDeleted).Error; err != nil {
+		t.Fatalf("count soft deleted credential: %v", err)
+	}
+	if credDeleted != 1 {
+		t.Fatalf("credential should be soft-deleted in same tx, got %d", credDeleted)
 	}
 	gone, err := dao.NewUserDao().GetByID(newTestTenantCtx(tenantID, adminOp.ID), machineID)
 	if err != nil {

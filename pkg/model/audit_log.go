@@ -23,6 +23,15 @@ const (
 	AuditActionApiKeyCreate                  AuditAction = "api_key.create"                   // 创建 API Key
 	AuditActionApiKeyRevoke                  AuditAction = "api_key.revoke"                   // 吊销 API Key
 	AuditActionInstallationInitialize        AuditAction = "installation.initialize"          // 系统首次初始化
+	// 服务账号 P0 新增动作（不覆盖旧 api_key.* 枚举，历史只读保留）
+	AuditActionServiceAccountCredentialCreate AuditAction = "service_account_credential.create" // 创建服务账号凭据
+	AuditActionServiceAccountCredentialRevoke AuditAction = "service_account_credential.revoke" // 撤销服务账号凭据
+	AuditActionServiceAccountScopeUpdate      AuditAction = "service_account_scope.update"      // 更新服务账号 scope 授权
+	AuditActionServiceAccountStatusUpdate     AuditAction = "service_account.status_update"     // 服务账号停用/启用
+	AuditActionServiceAccountRoleReplace      AuditAction = "service_account.role_replace"      // 服务账号角色替换
+	AuditActionServiceAccountDelete           AuditAction = "service_account.delete"            // 删除服务账号
+	AuditActionAPIResourceCreate              AuditAction = "api_resource.create"               // 创建 API 资源
+	AuditActionAPIResourceUpdate              AuditAction = "api_resource.update"               // 修改 API 资源
 )
 
 // AuditResult 审计结果。
@@ -39,13 +48,17 @@ type AuditTargetType string
 
 // 审计目标类型取值（禁止硬编码）。
 const (
-	AuditTargetTypePerson            AuditTargetType = "person"             // 自然人
-	AuditTargetTypeUser              AuditTargetType = "user"               // 租户成员
-	AuditTargetTypeTenant            AuditTargetType = "tenant"             // 租户
-	AuditTargetTypeApplication       AuditTargetType = "application"        // 应用
-	AuditTargetTypeApplicationClient AuditTargetType = "application_client" // 应用客户端
-	AuditTargetTypeAPIKey            AuditTargetType = "api_key"            // API Key
-	AuditTargetTypeInstallation      AuditTargetType = "installation"       // 系统初始化（无租户/账号前的事件）
+	AuditTargetTypePerson                   AuditTargetType = "person"                     // 自然人
+	AuditTargetTypeUser                     AuditTargetType = "user"                       // 租户成员
+	AuditTargetTypeTenant                   AuditTargetType = "tenant"                     // 租户
+	AuditTargetTypeApplication              AuditTargetType = "application"                // 应用
+	AuditTargetTypeApplicationClient        AuditTargetType = "application_client"         // 应用客户端
+	AuditTargetTypeAPIKey                   AuditTargetType = "api_key"                    // API Key
+	AuditTargetTypeInstallation             AuditTargetType = "installation"               // 系统初始化（无租户/账号前的事件）
+	AuditTargetTypeServiceAccountCredential AuditTargetType = "service_account_credential" // 服务账号凭据
+	AuditTargetTypeServiceAccountScope      AuditTargetType = "service_account_scope"      // 服务账号 scope 授权
+	AuditTargetTypeServiceAccount           AuditTargetType = "service_account"            // 服务账号
+	AuditTargetTypeAPIResource              AuditTargetType = "api_resource"               // API 资源
 )
 
 // AuditLogEntity 审计日志（追加型、只读查询，不设更新/删除入口）。

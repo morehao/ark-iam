@@ -15,7 +15,7 @@ const docTemplatetenantadmin = `{
     "host": "{{.Host}}",
     "basePath": "{{.BasePath}}",
     "paths": {
-        "/v1/tenant/api-keys": {
+        "/v1/tenant/api-resources": {
             "get": {
                 "consumes": [
                     "application/json"
@@ -24,16 +24,10 @@ const docTemplatetenantadmin = `{
                     "application/json"
                 ],
                 "tags": [
-                    "API密钥"
+                    "服务账号"
                 ],
-                "summary": "API密钥列表分页(本人/指定服务账号/全租户)",
+                "summary": "租户可授权 API 资源目录",
                 "parameters": [
-                    {
-                        "type": "string",
-                        "description": "归属服务账号ID(空=租户全部密钥)",
-                        "name": "machineUserID",
-                        "in": "query"
-                    },
                     {
                         "type": "string",
                         "description": "名称(模糊)",
@@ -41,15 +35,17 @@ const docTemplatetenantadmin = `{
                         "in": "query"
                     },
                     {
-                        "type": "integer",
-                        "description": "页码",
-                        "name": "page",
-                        "in": "query"
-                    },
-                    {
-                        "type": "integer",
-                        "description": "每页数量",
-                        "name": "pageSize",
+                        "enum": [
+                            "enable",
+                            "disable"
+                        ],
+                        "type": "string",
+                        "x-enum-varnames": [
+                            "APIResourceStatusEnable",
+                            "APIResourceStatusDisable"
+                        ],
+                        "description": "状态过滤(空=不限)",
+                        "name": "status",
                         "in": "query"
                     }
                 ],
@@ -65,116 +61,11 @@ const docTemplatetenantadmin = `{
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/dtotenant.ApiKeyPageListResp"
+                                            "$ref": "#/definitions/dtotenant.TenantAPIResourceListResp"
                                         }
                                     }
                                 }
                             ]
-                        }
-                    }
-                }
-            },
-            "post": {
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "API密钥"
-                ],
-                "summary": "创建API密钥(归属本人或服务账号)",
-                "parameters": [
-                    {
-                        "description": "创建API密钥",
-                        "name": "req",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/dtotenant.ApiKeyCreateReq"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/gincontext.DtoRender"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/dtotenant.ApiKeyCreateResp"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    }
-                }
-            }
-        },
-        "/v1/tenant/api-keys/{apiKeyID}": {
-            "delete": {
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "API密钥"
-                ],
-                "summary": "删除API密钥",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "API密钥ID",
-                        "name": "apiKeyID",
-                        "in": "path",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/gincontext.DtoRender"
-                        }
-                    }
-                }
-            }
-        },
-        "/v1/tenant/api-keys/{apiKeyID}/revoke": {
-            "post": {
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "API密钥"
-                ],
-                "summary": "吊销API密钥",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "API密钥ID",
-                        "name": "apiKeyID",
-                        "in": "path",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/gincontext.DtoRender"
                         }
                     }
                 }
@@ -1102,6 +993,57 @@ const docTemplatetenantadmin = `{
                 }
             }
         },
+        "/v1/tenant/domains": {
+            "get": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "域名"
+                ],
+                "summary": "只读查询本租户域名/证书状态",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "name": "pageSize",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "name": "status",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dtotenant.DomainPageListResp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
         "/v1/tenant/invites": {
             "get": {
                 "consumes": [
@@ -1508,6 +1450,137 @@ const docTemplatetenantadmin = `{
                 }
             }
         },
+        "/v1/tenant/machine-users/{machineUserID}/credentials": {
+            "get": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "服务账号"
+                ],
+                "summary": "服务账号凭据列表",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "服务账号ID",
+                        "name": "machineUserID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dtotenant.MachineUserCredentialListResp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "服务账号"
+                ],
+                "summary": "创建服务账号凭据",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "服务账号ID",
+                        "name": "machineUserID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "创建服务账号凭据",
+                        "name": "req",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dtotenant.MachineUserCredentialCreateReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dtotenant.MachineUserCredentialCreateResp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/tenant/machine-users/{machineUserID}/credentials/{credentialID}/revoke": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "服务账号"
+                ],
+                "summary": "撤销服务账号凭据(幂等)",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "服务账号ID",
+                        "name": "machineUserID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "凭据ID",
+                        "name": "credentialID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gincontext.DtoRender"
+                        }
+                    }
+                }
+            }
+        },
         "/v1/tenant/machine-users/{machineUserID}/roles": {
             "get": {
                 "consumes": [
@@ -1576,6 +1649,90 @@ const docTemplatetenantadmin = `{
                         "required": true,
                         "schema": {
                             "$ref": "#/definitions/dtotenant.MachineUserRolesUpdateReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gincontext.DtoRender"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/tenant/machine-users/{machineUserID}/scopes": {
+            "get": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "服务账号"
+                ],
+                "summary": "服务账号 scope 授权回显",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "服务账号ID",
+                        "name": "machineUserID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/definitions/dtotenant.MachineUserScopeItem"
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "put": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "服务账号"
+                ],
+                "summary": "全量替换服务账号 scope 授权",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "服务账号ID",
+                        "name": "machineUserID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "scope 授权全量替换",
+                        "name": "req",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dtotenant.MachineUserScopeUpdateReq"
                         }
                     }
                 ],
@@ -2587,133 +2744,6 @@ const docTemplatetenantadmin = `{
         }
     },
     "definitions": {
-        "dtotenant.ApiKeyCreateReq": {
-            "type": "object",
-            "required": [
-                "machineUserID",
-                "name"
-            ],
-            "properties": {
-                "expiredAt": {
-                    "description": "过期时间(unix秒,0=永不过期)",
-                    "type": "integer"
-                },
-                "machineUserID": {
-                    "description": "归属服务账号ID",
-                    "type": "string"
-                },
-                "name": {
-                    "description": "密钥名称",
-                    "type": "string"
-                },
-                "operator": {
-                    "description": "Operator 由 controller 从鉴权结果填入（json:\"-\"，客户端不可伪造）。",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/objidentity.Operator"
-                        }
-                    ]
-                }
-            }
-        },
-        "dtotenant.ApiKeyCreateResp": {
-            "type": "object",
-            "properties": {
-                "expiredAt": {
-                    "description": "过期时间(unix秒,0=永不过期)",
-                    "type": "integer"
-                },
-                "id": {
-                    "description": "API密钥ID",
-                    "type": "string"
-                },
-                "key": {
-                    "description": "明文密钥(仅此一次展示,请妥善保存)",
-                    "type": "string"
-                },
-                "keyPrefix": {
-                    "description": "密钥前缀",
-                    "type": "string"
-                },
-                "name": {
-                    "description": "密钥名称",
-                    "type": "string"
-                }
-            }
-        },
-        "dtotenant.ApiKeyPageListItem": {
-            "type": "object",
-            "properties": {
-                "createdAt": {
-                    "description": "创建时间",
-                    "type": "integer"
-                },
-                "createdBy": {
-                    "description": "创建人ID",
-                    "type": "string"
-                },
-                "creatorName": {
-                    "description": "创建人名称",
-                    "type": "string"
-                },
-                "expiredAt": {
-                    "description": "过期时间(unix秒,永不过期=null)",
-                    "type": "integer"
-                },
-                "keyID": {
-                    "description": "API密钥ID",
-                    "type": "string"
-                },
-                "keyPrefix": {
-                    "description": "密钥前缀",
-                    "type": "string"
-                },
-                "name": {
-                    "description": "密钥名称",
-                    "type": "string"
-                },
-                "ownerName": {
-                    "description": "归属用户名称",
-                    "type": "string"
-                },
-                "ownerType": {
-                    "description": "归属类型(machine服务账号;兼容历史member数据)",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.UserType"
-                        }
-                    ]
-                },
-                "ownerUserID": {
-                    "description": "归属服务账号ID",
-                    "type": "string"
-                },
-                "revokedAt": {
-                    "description": "吊销时间(null=未吊销)",
-                    "type": "integer"
-                },
-                "updatedAt": {
-                    "description": "更新时间",
-                    "type": "integer"
-                }
-            }
-        },
-        "dtotenant.ApiKeyPageListResp": {
-            "type": "object",
-            "properties": {
-                "list": {
-                    "description": "数据列表",
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/dtotenant.ApiKeyPageListItem"
-                    }
-                },
-                "total": {
-                    "description": "数据总条数",
-                    "type": "integer"
-                }
-            }
-        },
         "dtotenant.AppMenuCreateReq": {
             "type": "object",
             "properties": {
@@ -3328,6 +3358,60 @@ const docTemplatetenantadmin = `{
                 }
             }
         },
+        "dtotenant.DomainListItem": {
+            "type": "object",
+            "properties": {
+                "certNotAfter": {
+                    "description": "证书到期（秒级，可空）",
+                    "type": "integer"
+                },
+                "certStatus": {
+                    "description": "边缘证书状态只读镜像（none/pending/ready/failed/expiring）",
+                    "type": "string"
+                },
+                "createdAt": {
+                    "type": "integer"
+                },
+                "domain": {
+                    "type": "string"
+                },
+                "domainRole": {
+                    "type": "string"
+                },
+                "domainUsage": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "tlsReadyAt": {
+                    "type": "integer"
+                },
+                "updatedAt": {
+                    "type": "integer"
+                },
+                "verifiedAt": {
+                    "type": "integer"
+                }
+            }
+        },
+        "dtotenant.DomainPageListResp": {
+            "type": "object",
+            "properties": {
+                "list": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dtotenant.DomainListItem"
+                    }
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
         "dtotenant.InviteCreateReq": {
             "type": "object",
             "properties": {
@@ -3448,9 +3532,183 @@ const docTemplatetenantadmin = `{
                 }
             }
         },
+        "dtotenant.MachineUserCredentialCreateReq": {
+            "type": "object",
+            "required": [
+                "name",
+                "type"
+            ],
+            "properties": {
+                "expiresAt": {
+                    "description": "过期时间(unix秒；0=缺省 now+90d)",
+                    "type": "integer"
+                },
+                "keyAlgorithm": {
+                    "description": "签名算法 RS256/ES256(仅 public_key)",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.ServiceAccountKeyAlgorithm"
+                        }
+                    ]
+                },
+                "name": {
+                    "description": "凭据名称",
+                    "type": "string"
+                },
+                "operator": {
+                    "description": "Operator 由 controller 从鉴权结果填入（json:\"-\"，客户端不可伪造）。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/objidentity.Operator"
+                        }
+                    ]
+                },
+                "publicKeyJWK": {
+                    "description": "公开 JWK(仅 public_key)",
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "type": {
+                    "description": "凭据类型(client_secret/public_key)",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.ServiceAccountCredentialType"
+                        }
+                    ]
+                }
+            }
+        },
+        "dtotenant.MachineUserCredentialCreateResp": {
+            "type": "object",
+            "properties": {
+                "clientID": {
+                    "description": "服务账号 OAuth client_id = sa_\u003cmachineUserID\u003e",
+                    "type": "string"
+                },
+                "credentialID": {
+                    "description": "凭据ID",
+                    "type": "string"
+                },
+                "expiresAt": {
+                    "description": "过期时间(unix秒)",
+                    "type": "integer"
+                },
+                "keyAlgorithm": {
+                    "description": "public_key 签名算法",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.ServiceAccountKeyAlgorithm"
+                        }
+                    ]
+                },
+                "name": {
+                    "description": "凭据名称",
+                    "type": "string"
+                },
+                "secret": {
+                    "description": "client_secret 明文(仅本次返回一次)",
+                    "type": "string"
+                },
+                "secretPrefix": {
+                    "description": "client_secret 展示前缀",
+                    "type": "string"
+                },
+                "type": {
+                    "description": "凭据类型",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.ServiceAccountCredentialType"
+                        }
+                    ]
+                }
+            }
+        },
+        "dtotenant.MachineUserCredentialListItem": {
+            "type": "object",
+            "properties": {
+                "createdAt": {
+                    "description": "创建时间(unix秒)",
+                    "type": "integer"
+                },
+                "credentialID": {
+                    "description": "凭据ID(也是 private_key_jwt 的 kid)",
+                    "type": "string"
+                },
+                "expiresAt": {
+                    "description": "过期时间(unix秒)",
+                    "type": "integer"
+                },
+                "keyAlgorithm": {
+                    "description": "签名算法(仅 public_key)",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.ServiceAccountKeyAlgorithm"
+                        }
+                    ]
+                },
+                "lastUsedAt": {
+                    "description": "最后使用时间(unix秒,null=从未使用)",
+                    "type": "integer"
+                },
+                "name": {
+                    "description": "凭据名称",
+                    "type": "string"
+                },
+                "publicKeyFingerprint": {
+                    "description": "公钥指纹(sha256 canonical JSON 前16hex；仅 public_key)",
+                    "type": "string"
+                },
+                "revokedAt": {
+                    "description": "撤销时间(unix秒,null=未撤销)",
+                    "type": "integer"
+                },
+                "secretPrefix": {
+                    "description": "client_secret 展示前缀(仅 client_secret)",
+                    "type": "string"
+                },
+                "serviceAccountID": {
+                    "description": "服务账号ID",
+                    "type": "string"
+                },
+                "type": {
+                    "description": "凭据类型(client_secret/public_key)",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.ServiceAccountCredentialType"
+                        }
+                    ]
+                },
+                "updatedAt": {
+                    "description": "更新时间(unix秒)",
+                    "type": "integer"
+                }
+            }
+        },
+        "dtotenant.MachineUserCredentialListResp": {
+            "type": "object",
+            "properties": {
+                "list": {
+                    "description": "数据列表",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dtotenant.MachineUserCredentialListItem"
+                    }
+                },
+                "total": {
+                    "description": "数据总条数",
+                    "type": "integer"
+                }
+            }
+        },
         "dtotenant.MachineUserDetailResp": {
             "type": "object",
             "properties": {
+                "clientID": {
+                    "description": "服务账号 OAuth client_id = sa_\u003cmachineUserID\u003e",
+                    "type": "string"
+                },
                 "createdAt": {
                     "description": "创建时间",
                     "type": "integer"
@@ -3510,6 +3768,10 @@ const docTemplatetenantadmin = `{
         "dtotenant.MachineUserPageListItem": {
             "type": "object",
             "properties": {
+                "clientID": {
+                    "description": "服务账号 OAuth client_id = sa_\u003cmachineUserID\u003e",
+                    "type": "string"
+                },
                 "createdAt": {
                     "description": "创建时间",
                     "type": "integer"
@@ -3592,6 +3854,74 @@ const docTemplatetenantadmin = `{
                     "items": {
                         "type": "string"
                     }
+                }
+            }
+        },
+        "dtotenant.MachineUserScopeGrant": {
+            "type": "object",
+            "properties": {
+                "resourceID": {
+                    "description": "API 资源ID",
+                    "type": "string"
+                },
+                "scopes": {
+                    "description": "该资源上的 scope 集合（空=不授该资源）",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "dtotenant.MachineUserScopeItem": {
+            "type": "object",
+            "properties": {
+                "appID": {
+                    "description": "绑定应用ID（空=app-less）",
+                    "type": "string"
+                },
+                "appName": {
+                    "description": "绑定应用名（空=app-less）",
+                    "type": "string"
+                },
+                "audience": {
+                    "description": "OAuth audience",
+                    "type": "string"
+                },
+                "name": {
+                    "description": "资源展示名",
+                    "type": "string"
+                },
+                "resourceID": {
+                    "description": "API 资源ID",
+                    "type": "string"
+                },
+                "scopes": {
+                    "description": "该资源上已授 scope 列表（按字典序）",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "dtotenant.MachineUserScopeUpdateReq": {
+            "type": "object",
+            "properties": {
+                "grants": {
+                    "description": "全量替换的整份授权",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dtotenant.MachineUserScopeGrant"
+                    }
+                },
+                "operator": {
+                    "description": "Operator 由 controller 从鉴权结果填入（json:\"-\"，客户端不可伪造）。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/objidentity.Operator"
+                        }
+                    ]
                 }
             }
         },
@@ -4013,6 +4343,59 @@ const docTemplatetenantadmin = `{
                             "$ref": "#/definitions/objidentity.Operator"
                         }
                     ]
+                }
+            }
+        },
+        "dtotenant.TenantAPIResourceItem": {
+            "type": "object",
+            "properties": {
+                "appID": {
+                    "description": "绑定应用ID（空=app-less 内置资源）",
+                    "type": "string"
+                },
+                "appName": {
+                    "description": "绑定应用名",
+                    "type": "string"
+                },
+                "audience": {
+                    "description": "OAuth audience",
+                    "type": "string"
+                },
+                "builtin": {
+                    "description": "是否内置 app-less 资源",
+                    "type": "boolean"
+                },
+                "name": {
+                    "description": "资源展示名",
+                    "type": "string"
+                },
+                "resourceID": {
+                    "description": "API 资源ID",
+                    "type": "string"
+                },
+                "status": {
+                    "description": "状态",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.APIResourceStatus"
+                        }
+                    ]
+                }
+            }
+        },
+        "dtotenant.TenantAPIResourceListResp": {
+            "type": "object",
+            "properties": {
+                "list": {
+                    "description": "数据列表",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dtotenant.TenantAPIResourceItem"
+                    }
+                },
+                "total": {
+                    "description": "数据总条数",
+                    "type": "integer"
                 }
             }
         },
@@ -4669,6 +5052,17 @@ const docTemplatetenantadmin = `{
                 }
             }
         },
+        "model.APIResourceStatus": {
+            "type": "string",
+            "enum": [
+                "enable",
+                "disable"
+            ],
+            "x-enum-varnames": [
+                "APIResourceStatusEnable",
+                "APIResourceStatusDisable"
+            ]
+        },
         "model.AppStatus": {
             "type": "string",
             "enum": [
@@ -4898,6 +5292,28 @@ const docTemplatetenantadmin = `{
             "x-enum-varnames": [
                 "RoleSourceBuiltin",
                 "RoleSourceCustom"
+            ]
+        },
+        "model.ServiceAccountCredentialType": {
+            "type": "string",
+            "enum": [
+                "client_secret",
+                "public_key"
+            ],
+            "x-enum-varnames": [
+                "ServiceAccountCredentialTypeClientSecret",
+                "ServiceAccountCredentialTypePublicKey"
+            ]
+        },
+        "model.ServiceAccountKeyAlgorithm": {
+            "type": "string",
+            "enum": [
+                "RS256",
+                "ES256"
+            ],
+            "x-enum-varnames": [
+                "ServiceAccountKeyAlgorithmRS256",
+                "ServiceAccountKeyAlgorithmES256"
             ]
         },
         "model.SysAdminType": {

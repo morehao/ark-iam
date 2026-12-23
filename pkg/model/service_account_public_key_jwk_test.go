@@ -61,6 +61,20 @@ func TestParseServiceAccountPublicKeyJWKRejectsUnknownFields(t *testing.T) {
 	}
 }
 
+func TestServiceAccountClientID(t *testing.T) {
+	if got := model.BuildServiceAccountClientID("user-1"); got != "sa_user-1" {
+		t.Fatalf("BuildServiceAccountClientID = %q, want sa_user-1", got)
+	}
+	if id, ok := model.ParseServiceAccountClientID("sa_user-1"); !ok || id != "user-1" {
+		t.Fatalf("ParseServiceAccountClientID = %q/%v", id, ok)
+	}
+	for _, bad := range []string{"", "sa_", "user-1", "sa:user-1"} {
+		if _, ok := model.ParseServiceAccountClientID(bad); ok {
+			t.Errorf("ParseServiceAccountClientID(%q) should be false", bad)
+		}
+	}
+}
+
 // TestServiceAccountPublicKeyJWKDBRoundTrip 落库走过 serializer:json 且保存的是 canonical 文本；
 // 读回与写入前指纹一致（A15 的 SQLite 侧）。
 func TestServiceAccountPublicKeyJWKDBRoundTrip(t *testing.T) {
