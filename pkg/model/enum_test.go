@@ -39,6 +39,20 @@ func hardenedSingleColumnTypes() []reflect.Type {
 		reflect.TypeOf(ServiceAccountCredentialType("")),
 		reflect.TypeOf(ServiceAccountKeyAlgorithm("")),
 		reflect.TypeOf(APIResourceStatus("")),
+		// MCP 用户委托授权新增的具名枚举（字段级开关 / 状态 / 语义枚举）。
+		reflect.TypeOf(APIResourceKind("")),
+		reflect.TypeOf(APIResourceVerificationStatus("")),
+		reflect.TypeOf(APIResourceScopeStatus("")),
+		reflect.TypeOf(TenantAPIResourceStatus("")),
+		reflect.TypeOf(OAuthClientKind("")),
+		reflect.TypeOf(OAuthGrantStatus("")),
+		reflect.TypeOf(OAuthGrantRevokedBy("")),
+		reflect.TypeOf(OAuthTrustDomainPurpose("")),
+		reflect.TypeOf(OAuthTrustDomainStatus("")),
+		reflect.TypeOf(OAuthCIMDPolicyStatus("")),
+		reflect.TypeOf(OAuthAuthCodeActiveFlag("")),
+		reflect.TypeOf(OAuthRefreshTokenActiveFlag("")),
+		reflect.TypeOf(ClientResourceAuthorizationPolicy("")),
 		reflect.TypeOf(RedirectURIList(nil)),
 		reflect.TypeOf(PostLogoutRedirectURIList(nil)),
 		reflect.TypeOf(AllowedOriginList(nil)),
@@ -50,6 +64,13 @@ func hardenedSingleColumnTypes() []reflect.Type {
 		reflect.TypeOf(GrantTypeList(nil)),
 		reflect.TypeOf(RoleTemplateItemList(nil)),
 	}
+}
+
+// sharedColumnCarriers 是设计**明确要求跨列复用**的载具类型：
+// V1 设计规定 iam_oauth_grant.scopes 复用既有 ScopeList（不另造同义类型），
+// 因此它与 iam_refresh_token.scopes 共用同一载具是预期行为，不触发「一列一类型」守卫。
+var sharedColumnCarriers = map[reflect.Type]string{
+	reflect.TypeOf(ScopeList(nil)): "V1 设计：iam_oauth_grant.scopes 复用 ScopeList",
 }
 
 // 枚举/载具类型必须与 DB 列一一对应：同一具名类型被两个不同列引用即失败（AC-10）。
@@ -84,6 +105,9 @@ func TestHardenedTypesAreColumnExclusive(t *testing.T) {
 	}
 
 	for typ, columns := range usedBy {
+		if _, allowed := sharedColumnCarriers[typ]; allowed {
+			continue
+		}
 		if len(columns) > 1 {
 			t.Fatalf("%s 被多个列引用：%s", typ, strings.Join(columns, ", "))
 		}
@@ -112,6 +136,15 @@ func TestFieldFlagConstantsUseEnableDisable(t *testing.T) {
 		"MenuHiddenFlag":              {string(MenuHiddenFlagEnable), string(MenuHiddenFlagDisable)},
 		"MenuExternalLinkFlag":        {string(MenuExternalLinkFlagEnable), string(MenuExternalLinkFlagDisable)},
 		"MenuKeepAliveFlag":           {string(MenuKeepAliveFlagEnable), string(MenuKeepAliveFlagDisable)},
+		"APIResourceScopeStatus":      {string(APIResourceScopeStatusEnable), string(APIResourceScopeStatusDisable)},
+		"TenantAPIResourceStatus":     {string(TenantAPIResourceStatusEnable), string(TenantAPIResourceStatusDisable)},
+		"OAuthTrustDomainStatus":      {string(OAuthTrustDomainStatusEnable), string(OAuthTrustDomainStatusDisable)},
+		"OAuthCIMDPolicyStatus":       {string(OAuthCIMDPolicyStatusEnable), string(OAuthCIMDPolicyStatusDisable)},
+		"OAuthAuthCodeActiveFlag":     {string(OAuthAuthCodeActiveFlagEnable), string(OAuthAuthCodeActiveFlagDisable)},
+		"OAuthRefreshTokenActiveFlag": {string(OAuthRefreshTokenActiveFlagEnable), string(OAuthRefreshTokenActiveFlagDisable)},
+		"ClientResourceAuthorizationPolicy": {
+			string(ClientResourceAuthorizationPolicyEnable), string(ClientResourceAuthorizationPolicyDisable),
+		},
 	}
 	for name, pair := range pairs {
 		if pair[0] != "enable" || pair[1] != "disable" {
@@ -128,6 +161,9 @@ func TestSemanticEnumConstantsAreDistinctAndNonEmpty(t *testing.T) {
 		"OwnerType":               {string(OwnerTypeOwner), string(OwnerTypeNormal)},
 		"DomainStatusDraftActive": {string(DomainStatusDraft), string(DomainStatusActive)},
 		"EmailVerificationState":  {string(EmailVerificationVerified), string(EmailVerificationUnverified)},
+		"APIResourceKind":         {string(APIResourceKindAPI), string(APIResourceKindMCP)},
+		"OAuthClientKind":         {string(OAuthClientKindRegistered), string(OAuthClientKindCIMD)},
+		"OAuthGrantStatus":        {string(OAuthGrantStatusActive), string(OAuthGrantStatusRevoked)},
 	}
 	for name, pair := range pairs {
 		if pair[0] == "" || pair[1] == "" || pair[0] == pair[1] {
@@ -171,6 +207,20 @@ func TestHardenedColumnsUseNamedEnums(t *testing.T) {
 		TableNameMenu + ".hidden":                            reflect.TypeOf(MenuHiddenFlag("")),
 		TableNameMenu + ".external_link":                     reflect.TypeOf(MenuExternalLinkFlag("")),
 		TableNameMenu + ".keep_alive":                        reflect.TypeOf(MenuKeepAliveFlag("")),
+		// ===== MCP 用户委托授权 =====
+		TableNameAPIResource + ".resource_kind":                      reflect.TypeOf(APIResourceKind("")),
+		TableNameAPIResource + ".verification_status":                reflect.TypeOf(APIResourceVerificationStatus("")),
+		TableNameAPIResourceScope + ".status":                        reflect.TypeOf(APIResourceScopeStatus("")),
+		TableNameTenantAPIResource + ".status":                       reflect.TypeOf(TenantAPIResourceStatus("")),
+		TableNameOAuthGrant + ".client_kind":                         reflect.TypeOf(OAuthClientKind("")),
+		TableNameOAuthGrant + ".status":                              reflect.TypeOf(OAuthGrantStatus("")),
+		TableNameOAuthGrant + ".revoked_by":                          reflect.TypeOf(OAuthGrantRevokedBy("")),
+		TableNameOAuthTrustDomain + ".purpose":                       reflect.TypeOf(OAuthTrustDomainPurpose("")),
+		TableNameOAuthTrustDomain + ".status":                        reflect.TypeOf(OAuthTrustDomainStatus("")),
+		TableNameOAuthCIMDPolicy + ".status":                         reflect.TypeOf(OAuthCIMDPolicyStatus("")),
+		TableNameOAuthAuthCode + ".active":                           reflect.TypeOf(OAuthAuthCodeActiveFlag("")),
+		TableNameOAuthRefreshToken + ".active":                       reflect.TypeOf(OAuthRefreshTokenActiveFlag("")),
+		TableNameApplicationClient + ".allow_resource_authorization": reflect.TypeOf(ClientResourceAuthorizationPolicy("")),
 	}
 
 	got := make(map[string]reflect.Type, len(want))

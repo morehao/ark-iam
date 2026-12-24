@@ -48,6 +48,15 @@ var tenantScopeSkipTables = []string{
 	// 服务账号 P0：API 资源目录是全局表（无 tenant_id 列，audience 全局唯一）。
 	// audience 查找/平台管理走显式跨租户作用域；登记为全局表避免注入 tenant_id 过滤。
 	model.TableNameAPIResource,
+	// MCP 用户委托授权：以下三张表按全局键识别（CIMD client_id 是 HTTPS URL /
+	// 平台信任域 / CIMD→旧 OIDC 策略绑定），无 tenant_id 列，读走显式作用域。
+	model.TableNameOAuthCIMDClient,
+	model.TableNameOAuthTrustDomain,
+	model.TableNameOAuthCIMDPolicy,
+	// iam_oauth_refresh_token 的 V1 DDL 没有 tenant_id 列（刷新令牌族以全局唯一的
+	// token_hash / request_id / grant_id 定位，租户归属经 grant_id 回查 iam_oauth_grant）：
+	// 登记为全局表，避免租户插件注入不存在的 tenant_id 列。
+	model.TableNameOAuthRefreshToken,
 }
 
 // componentSkipTables 是「外部组件自建、非 pkg/model 实体」的全局表（无 tenant_id）。
