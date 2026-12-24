@@ -50,6 +50,8 @@ func TestServiceAccountTablesSchema(t *testing.T) {
 		},
 		TableNameAPIResource: {
 			"id", "app_id", "audience", "name", "status",
+			"resource_kind", "owner_tenant_id", "description", "logo_url", "terms_url", "privacy_url",
+			"verification_status", "verified_at", "verified_by",
 			"created_at", "updated_at", "deleted_at",
 			"created_by", "updated_by", "deleted_by",
 		},

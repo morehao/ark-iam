@@ -16,6 +16,12 @@ type APIResourceCond struct {
 	AppID  *string
 	Status model.APIResourceStatus
 	Name   string // 模糊匹配
+	// ===== MCP 用户委托授权新增列 =====
+	ResourceKind       model.APIResourceKind
+	OwnerTenantID      string
+	VerificationStatus model.APIResourceVerificationStatus
+	// ResourceIDs 批量点查。
+	ResourceIDs []string
 }
 
 func (c *APIResourceCond) BuildCondition(db *gorm.DB, tableName string) {
@@ -34,6 +40,18 @@ func (c *APIResourceCond) BuildCondition(db *gorm.DB, tableName string) {
 	}
 	if c.Name != "" {
 		db.Where(clause.Like{Column: col("name"), Value: "%" + c.Name + "%"})
+	}
+	if c.ResourceKind != "" {
+		db.Where(clause.Eq{Column: col("resource_kind"), Value: c.ResourceKind})
+	}
+	if c.OwnerTenantID != "" {
+		db.Where(clause.Eq{Column: col("owner_tenant_id"), Value: c.OwnerTenantID})
+	}
+	if c.VerificationStatus != "" {
+		db.Where(clause.Eq{Column: col("verification_status"), Value: c.VerificationStatus})
+	}
+	if len(c.ResourceIDs) > 0 {
+		db.Where(clause.IN{Column: col("id"), Values: toAnySlice(c.ResourceIDs)})
 	}
 }
 

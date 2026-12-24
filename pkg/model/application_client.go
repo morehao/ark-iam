@@ -69,6 +69,17 @@ const (
 	ClientAuthTimeClaimPolicyDisable ClientAuthTimeClaimPolicy = "disable"
 )
 
+// ClientResourceAuthorizationPolicy application_client.allow_resource_authorization：
+// 是否显式启用「资源委托授权（resource_delegated）」profile。默认 disable；
+// 只有启用且配置满足的预注册客户端才能走资源 profile（CIMD 不受该列控制）。
+type ClientResourceAuthorizationPolicy string
+
+// 资源委托授权启用位取值（禁止硬编码）。
+const (
+	ClientResourceAuthorizationPolicyEnable  ClientResourceAuthorizationPolicy = "enable"
+	ClientResourceAuthorizationPolicyDisable ClientResourceAuthorizationPolicy = "disable"
+)
+
 // ClientCodePattern 客户端编码（= OIDC client_id）规则：小写字母开头，仅含**小写字母与下划线**
 // （如 platform_admin_web、iam_client）。比 AppCodePattern 更严——不出现数字，也禁连字符。
 // 由创建方（控制台表单 / 接口调用方）填写，服务端与前端各自校验一份，口径必须一致：
@@ -118,11 +129,13 @@ type ApplicationClientEntity struct {
 	AllowedOrigins          AllowedOriginList         `gorm:"column:allowed_origins;type:json;serializer:json;not null;default:('[]');comment:CORS白名单" json:"allowedOrigins"`
 	RequirePKCE             ClientPKCEPolicy          `gorm:"column:require_pkce;type:varchar(16);not null;default:'disable';comment:是否强制PKCE(enable/disable)" json:"requirePKCE"`
 	RequireAuthTime         ClientAuthTimeClaimPolicy `gorm:"column:require_auth_time;type:varchar(16);not null;default:'disable';comment:是否需要auth_time声明(enable/disable)" json:"requireAuthTime"`
-	DefaultScopes           DefaultScopeList          `gorm:"column:default_scopes;type:json;serializer:json;not null;default:('[\"openid\",\"profile\"]');comment:默认权限范围" json:"defaultScopes"`
-	AccessTokenTTL          int64                     `gorm:"column:access_token_ttl;type:bigint;not null;default:900;comment:访问令牌有效期(秒)" json:"accessTokenTTL"`
-	RefreshTokenTTL         int64                     `gorm:"column:refresh_token_ttl;type:bigint;not null;default:2592000;comment:刷新令牌有效期(秒)" json:"refreshTokenTTL"`
-	Source                  ApplicationClientSource   `gorm:"column:source;type:varchar(32);not null;default:'third_party';comment:客户端来源(builtin内置/first_party第一方/third_party第三方)" json:"source"`
-	Status                  ApplicationClientStatus   `gorm:"column:status;type:varchar(32);not null;default:'enable';comment:状态" json:"status"`
+	// AllowResourceAuthorization 资源委托授权显式启用位：默认 disable，旧 OIDC flow 不受该列影响。
+	AllowResourceAuthorization ClientResourceAuthorizationPolicy `gorm:"column:allow_resource_authorization;type:varchar(16);not null;default:'disable';comment:是否允许发起资源委托授权(enable/disable)" json:"allowResourceAuthorization"`
+	DefaultScopes              DefaultScopeList                  `gorm:"column:default_scopes;type:json;serializer:json;not null;default:('[\"openid\",\"profile\"]');comment:默认权限范围" json:"defaultScopes"`
+	AccessTokenTTL             int64                             `gorm:"column:access_token_ttl;type:bigint;not null;default:900;comment:访问令牌有效期(秒)" json:"accessTokenTTL"`
+	RefreshTokenTTL            int64                             `gorm:"column:refresh_token_ttl;type:bigint;not null;default:2592000;comment:刷新令牌有效期(秒)" json:"refreshTokenTTL"`
+	Source                     ApplicationClientSource           `gorm:"column:source;type:varchar(32);not null;default:'third_party';comment:客户端来源(builtin内置/first_party第一方/third_party第三方)" json:"source"`
+	Status                     ApplicationClientStatus           `gorm:"column:status;type:varchar(32);not null;default:'enable';comment:状态" json:"status"`
 
 	CreatedBy string `gorm:"column:created_by;type:varchar(36);not null;default:'';comment:创建人id" json:"createdBy"`
 	UpdatedBy string `gorm:"column:updated_by;type:varchar(36);not null;default:'';comment:更新人id" json:"updatedBy"`
