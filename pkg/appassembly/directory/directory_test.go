@@ -88,14 +88,18 @@ func newKey(t *testing.T) (*rsa.PrivateKey, contract.KeySource) {
 func signM2MToken(t *testing.T, key *rsa.PrivateKey, scopes, tenantID, audience string) string {
 	t.Helper()
 	claims := jwt.MapClaims{
-		"sub":         testAudience,
-		"aud":         audience,
-		"iss":         testIssuer,
-		"exp":         time.Now().Add(time.Hour).Unix(),
-		"iat":         time.Now().Unix(),
-		"client_id":   audience,
-		"token_usage": "machine",
-		"scope":       scopes,
+		// 新契约的机器令牌形状（服务账号 client_credentials）：token_profile=
+		// resource_client_credentials、sub=sa:<id>、tenant_id、client_id、scope 非空；
+		// 不写 token_usage / person_id（IsMachine 由已验证 profile 推导）。
+		"sub":           contract.BuildServiceAccountSubject("sa-1"),
+		"aud":           audience,
+		"iss":           testIssuer,
+		"exp":           time.Now().Add(time.Hour).Unix(),
+		"iat":           time.Now().Unix(),
+		"client_id":     audience,
+		"user_id":       "sa-user-1",
+		"token_profile": string(contract.TokenProfileResourceClientCredentials),
+		"scope":         scopes,
 	}
 	if tenantID != "" {
 		claims["tenant_id"] = tenantID

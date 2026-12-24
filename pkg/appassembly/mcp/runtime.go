@@ -29,11 +29,14 @@ const (
 // 入参：
 //   - keySource / issuer：平台 issuer 的公钥来源与精确 issuer；
 //   - resource：候选 audience URI（iam_api_resource.audience，唯一 aud）；
-//   - requiredScopes：本次调用对应工具要求的 resource scope（WithResourceRequiredScopes 语义）。
+//   - requiredScopes：本次调用对应工具要求的 resource scope（WithResourceRequiredScopes 语义）；
+//   - acceptedProfiles：Resource.AcceptedTokenProfiles（逐资源显式声明的 token profile 集合；
+//     空 ⇒ 沿用默认，只接受 resource_delegated）。
 //
 // 组合根用 sdk/rp.NewResourceVerifier(keySource, issuer, resource,
-// rp.WithResourceRequiredScopes(requiredScopes...)) 实现（pkg 不 import sdk，故以函数类型注入）。
-type ResourceVerifierBuilder func(keySource contract.KeySource, issuer, resource string, requiredScopes []string) (contract.Verifier, error)
+// rp.WithResourceRequiredScopes(requiredScopes...), rp.WithAcceptedTokenProfiles(acceptedProfiles...))
+// 实现（acceptedProfiles 为空时不传该 option；pkg 不 import sdk，故以函数类型注入）。
+type ResourceVerifierBuilder func(keySource contract.KeySource, issuer, resource string, requiredScopes []string, acceptedProfiles []contract.TokenProfile) (contract.Verifier, error)
 
 // AudienceSource 给出某个 MCP resource path（如 /mcp/v1/tenant-directory）的候选 audience 列表。
 //
@@ -76,6 +79,8 @@ type resourceRuntime struct {
 	name     string
 	path     string // /mcp/v1/<name>
 	registry *Registry
+	// acceptedProfiles 是该 resource 显式声明的 token profile 集合（空 ⇒ 只 resource_delegated）。
+	acceptedProfiles []contract.TokenProfile
 }
 
 // NewRuntime 校验配置并构造运行时（fail-closed：缺 issuer / KeySource / builder / audiences /
@@ -124,9 +129,10 @@ func NewRuntime(opts RuntimeOptions) (*Runtime, error) {
 			return nil, err
 		}
 		rt.resources = append(rt.resources, &resourceRuntime{
-			name:     res.Name,
-			path:     "/mcp/v1/" + res.Name,
-			registry: reg,
+			name:             res.Name,
+			path:             "/mcp/v1/" + res.Name,
+			registry:         reg,
+			acceptedProfiles: append([]contract.TokenProfile(nil), res.AcceptedTokenProfiles...),
 		})
 	}
 	return rt, nil
@@ -189,7 +195,7 @@ func (rt *Runtime) handleResource(res *resourceRuntime) gin.HandlerFunc {
 			}
 		}
 
-		ident, af := rt.verify(c.Request.Context(), res.path, token, requiredScopes)
+		ident, af := rt.verify(c.Request.Context(), res, token, requiredScopes)
 		if af != nil {
 			writeAuthFailure(c, af)
 			return
@@ -299,15 +305,18 @@ func toolDescriptors(reg *Registry) []toolDescriptor {
 //   - 某候选验签报 contract.ErrMissingScope → 403 insufficient_scope（不是 401）；
 //   - 无候选 / 全部失败 → 401 invalid_token；
 //   - audience 查询失败 → 503 server_error（fail-closed）。
-func (rt *Runtime) verify(ctx context.Context, path, token string, requiredScopes []string) (*contract.Identity, *authFailure) {
-	auds, err := rt.audiences.Audiences(ctx, path)
+//
+// accepted profiles 取自该 resource 的 AcceptedTokenProfiles（空 ⇒ builder 走默认
+// resource_delegated，不默认放开机器 profile）。
+func (rt *Runtime) verify(ctx context.Context, res *resourceRuntime, token string, requiredScopes []string) (*contract.Identity, *authFailure) {
+	auds, err := rt.audiences.Audiences(ctx, res.path)
 	if err != nil {
-		glog.Errorf(ctx, "[mcp.verify] audience lookup fail, path:%s, err:%v", path, err)
+		glog.Errorf(ctx, "[mcp.verify] audience lookup fail, path:%s, err:%v", res.path, err)
 		return nil, &authFailure{status: http.StatusServiceUnavailable, code: authErrServerError, desc: "resource audience lookup failed"}
 	}
 	sawMissingScope := false
 	for _, aud := range auds {
-		v, berr := rt.newVerifier(rt.keySource, rt.issuer, aud, requiredScopes)
+		v, berr := rt.newVerifier(rt.keySource, rt.issuer, aud, requiredScopes, res.acceptedProfiles)
 		if berr != nil || v == nil {
 			glog.Errorf(ctx, "[mcp.verify] build resource verifier fail, audience:%s, err:%v", aud, berr)
 			continue

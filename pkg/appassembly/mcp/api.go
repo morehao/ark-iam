@@ -180,6 +180,12 @@ func (r *Registry) Len() int {
 type Resource struct {
 	Name  string
 	Tools []Tool
+	// AcceptedTokenProfiles 声明本资源显式接受哪些 token profile（逐资源 opt-in，默认空）。
+	//
+	// 空 ⇒ 只接受 resource_delegated（现状不变）；要接受服务账号的
+	// resource_client_credentials 令牌必须显式列出（resource_delegated +
+	// resource_client_credentials）。legacy / 未知 profile 永不接受。
+	AcceptedTokenProfiles []contract.TokenProfile
 }
 
 // Validate 校验 resource 定义（Name 不能含路径分隔符；工具名不能重复）。

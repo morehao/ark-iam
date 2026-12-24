@@ -18,13 +18,16 @@ type VerifierBuilder = middleware.VerifierBuilder
 
 // ResourceVerifierBuilder 构造 MCP resource 的验签器（/mcp/v1 路由组专用的 contract.Verifier）。
 //
-// 与 VerifierBuilder 的语义刻意不同：MCP resource 入口只接受 token_profile=resource_delegated
+// 与 VerifierBuilder 的语义刻意不同：MCP resource 入口默认只接受 token_profile=resource_delegated
 // 的令牌（唯一 aud == resource），由组合根用 sdk/rp.NewResourceVerifier(ks, issuer, resource,
-// rp.WithResourceRequiredScopes(requiredScopes...)) 实现（缺 scope → contract.ErrMissingScope）。
+// rp.WithResourceRequiredScopes(requiredScopes...), rp.WithAcceptedTokenProfiles(acceptedProfiles...))
+// 实现（缺 scope → contract.ErrMissingScope）；acceptedProfiles 为空时不传该 option，保持默认。
 // pkg/appassembly 不 import sdk，故以函数类型注入。
 //
 // 入参 resource 是候选 audience URI（iam_api_resource.audience），requiredScopes 是本次
-// tools/call 对应工具要求的 resource scope。类型别名指向 mcp.ResourceVerifierBuilder（单一真源）。
+// tools/call 对应工具要求的 resource scope，acceptedProfiles 是 Resource.AcceptedTokenProfiles
+// （逐资源显式声明的 token profile 集合；空 ⇒ 只 resource_delegated）。
+// 类型别名指向 mcp.ResourceVerifierBuilder（单一真源）。
 type ResourceVerifierBuilder = mcp.ResourceVerifierBuilder
 
 // KeysFromURLFunc / KeysFromSetFunc 是远程 KeySource 构造器（真源 pkg/oidckit）。

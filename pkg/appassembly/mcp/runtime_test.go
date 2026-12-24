@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -28,23 +29,35 @@ func (testKeySource) PublicKey(context.Context, string) (*rsa.PublicKey, error) 
 }
 
 type verifierBuildCall struct {
-	resource       string
-	requiredScopes []string
+	resource         string
+	requiredScopes   []string
+	acceptedProfiles []contract.TokenProfile
 }
 
 type fakeResourceBuilder struct {
 	calls []verifierBuildCall
 }
 
-func (b *fakeResourceBuilder) build(_ contract.KeySource, _ string, resource string, requiredScopes []string) (contract.Verifier, error) {
-	b.calls = append(b.calls, verifierBuildCall{resource: resource, requiredScopes: append([]string(nil), requiredScopes...)})
-	return &scopeAwareVerifier{requiredScopes: append([]string(nil), requiredScopes...), resource: resource}, nil
+func (b *fakeResourceBuilder) build(_ contract.KeySource, _ string, resource string, requiredScopes []string, acceptedProfiles []contract.TokenProfile) (contract.Verifier, error) {
+	b.calls = append(b.calls, verifierBuildCall{
+		resource:         resource,
+		requiredScopes:   append([]string(nil), requiredScopes...),
+		acceptedProfiles: append([]contract.TokenProfile(nil), acceptedProfiles...),
+	})
+	return &scopeAwareVerifier{
+		requiredScopes:   append([]string(nil), requiredScopes...),
+		acceptedProfiles: append([]contract.TokenProfile(nil), acceptedProfiles...),
+		resource:         resource,
+	}, nil
 }
 
 // scopeAwareVerifier 是按 token 字面值 + requiredScopes 行为的 contract.Verifier 测试替身。
+// acceptedProfiles 非空时模拟「显式接受 resource_client_credentials」的 verifier：可用
+// machine-token 字面值通过；未声明（空）时 machine-token 按默认只 resource_delegated 拒绝。
 type scopeAwareVerifier struct {
-	requiredScopes []string
-	resource       string
+	requiredScopes   []string
+	acceptedProfiles []contract.TokenProfile
+	resource         string
 }
 
 func (v *scopeAwareVerifier) Verify(_ context.Context, raw string) (*contract.Identity, error) {
@@ -52,6 +65,13 @@ func (v *scopeAwareVerifier) Verify(_ context.Context, raw string) (*contract.Id
 	switch raw {
 	case "valid-token":
 		base.Scopes = append([]string(nil), v.requiredScopes...)
+		return base, nil
+	case "machine-token":
+		// 只有显式接受 resource_client_credentials 的资源才通过（默认只 delegated 拒）。
+		if !slices.Contains(v.acceptedProfiles, contract.TokenProfileResourceClientCredentials) {
+			return nil, contract.ErrTokenProfileMismatch
+		}
+		base = &contract.Identity{TenantID: "tenant-a", UserID: "user-1", Scopes: append([]string(nil), v.requiredScopes...)}
 		return base, nil
 	case "members-only-token":
 		if len(v.requiredScopes) == 0 || (len(v.requiredScopes) == 1 && v.requiredScopes[0] == "directory.members:read") {
@@ -571,5 +591,100 @@ func TestNewRuntime_Validation(t *testing.T) {
 	bad.Resources = nil
 	if _, err := NewRuntime(bad); err == nil {
 		t.Fatal("no resources should fail")
+	}
+}
+
+// TestRuntime_DefaultRejectsResourceClientCredentials：未声明 AcceptedTokenProfiles 的
+// resource（现有 3 个 /mcp/v1 resource 的默认值）只接受 resource_delegated：builder 收到的
+// acceptedProfiles 必须为空，resource_client_credentials 令牌被拒（401 invalid_token）。
+func TestRuntime_DefaultRejectsResourceClientCredentials(t *testing.T) {
+	env := newTestRuntimeEnv(t)
+	eng := env.engine()
+
+	// 默认 resource 未声明 AcceptedTokenProfiles → builder 收到 nil acceptedProfiles。
+	w := postMCP(t, eng, "Bearer valid-token", initBody)
+	if w.Code != http.StatusOK {
+		t.Fatalf("valid delegated token status=%d want 200: %s", w.Code, w.Body.String())
+	}
+	if len(env.builder.calls) == 0 {
+		t.Fatal("builder not called")
+	}
+	if got := env.builder.calls[len(env.builder.calls)-1].acceptedProfiles; len(got) != 0 {
+		t.Fatalf("default resource acceptedProfiles=%v want empty (only resource_delegated)", got)
+	}
+
+	// resource_client_credentials 令牌（默认 resource）→ 401 invalid_token。
+	w = postMCP(t, eng, "Bearer machine-token", initBody)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("default resource must reject resource_client_credentials: status=%d want 401: %s", w.Code, w.Body.String())
+	}
+	if got := decodeAuthError(t, w)["error"]; got != "invalid_token" {
+		t.Fatalf("body error=%v want invalid_token", got)
+	}
+}
+
+// TestRuntime_ExplicitAcceptedProfilesAllowsResourceClientCredentials：显式声明
+// [resource_delegated, resource_client_credentials] 的 resource → acceptedProfiles 透传给
+// builder，resource_client_credentials 令牌可过，delegated 与 WithResourceRequiredScopes 403 保持。
+func TestRuntime_ExplicitAcceptedProfilesAllowsResourceClientCredentials(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	accepted := []contract.TokenProfile{contract.TokenProfileResourceDelegated, contract.TokenProfileResourceClientCredentials}
+	res := Resource{
+		Name:                  "tenant-directory",
+		AcceptedTokenProfiles: accepted,
+		Tools: []Tool{{
+			Name:        "directory.members.get",
+			Description: "get one member",
+			Scopes:      []string{"directory.members:read"},
+			Handler: func(_ context.Context, call *Call) (any, error) {
+				return map[string]any{"callerUserID": call.Identity.UserID}, nil
+			},
+		}},
+	}
+	b := &fakeResourceBuilder{}
+	a := &recordingAudienceSource{audiences: []string{testAudience}}
+	rt, err := NewRuntime(RuntimeOptions{
+		Issuer:      "https://issuer.example/oidc",
+		KeySource:   testKeySource{},
+		NewVerifier: b.build,
+		Audiences:   a,
+		Resources:   []Resource{res},
+	})
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	eng := gin.New()
+	rt.Mount(eng)
+
+	body := `{"jsonrpc":"2.0","id":"call-1","method":"tools/call","params":{"name":"directory.members.get","arguments":{}}}`
+	w := postMCP(t, eng, "Bearer machine-token", body)
+	if w.Code != http.StatusOK {
+		t.Fatalf("machine token on accepted resource status=%d want 200: %s", w.Code, w.Body.String())
+	}
+	if e := decodeEnvelope(t, w); e.Error != nil {
+		t.Fatalf("machine token unexpected JSON-RPC error: %+v", e.Error)
+	}
+	last := b.calls[len(b.calls)-1]
+	if len(last.acceptedProfiles) != 2 ||
+		last.acceptedProfiles[0] != contract.TokenProfileResourceDelegated ||
+		last.acceptedProfiles[1] != contract.TokenProfileResourceClientCredentials {
+		t.Fatalf("builder acceptedProfiles=%v want [resource_delegated resource_client_credentials]", last.acceptedProfiles)
+	}
+	if len(last.requiredScopes) != 1 || last.requiredScopes[0] != "directory.members:read" {
+		t.Fatalf("builder requiredScopes=%v want [directory.members:read]", last.requiredScopes)
+	}
+
+	// delegated 令牌在该 resource 上仍可过（显式集合含 resource_delegated）。
+	if w := postMCP(t, eng, "Bearer valid-token", initBody); w.Code != http.StatusOK {
+		t.Fatalf("delegated token on accepted resource status=%d want 200: %s", w.Code, w.Body.String())
+	}
+
+	// 缺 scope：WithResourceRequiredScopes 403 insufficient_scope 保持。
+	w = postMCP(t, eng, "Bearer no-scope-token", body)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("no-scope token status=%d want 403: %s", w.Code, w.Body.String())
+	}
+	if got := decodeAuthError(t, w)["error"]; got != "insufficient_scope" {
+		t.Fatalf("body error=%v want insufficient_scope", got)
 	}
 }

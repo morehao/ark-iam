@@ -39,7 +39,7 @@ func (v *mcpStubVerifier) Verify(_ context.Context, raw string) (*contract.Ident
 	}
 }
 
-func testMCPResourceVerifierBuilder(_ contract.KeySource, _ string, _ string, requiredScopes []string) (contract.Verifier, error) {
+func testMCPResourceVerifierBuilder(_ contract.KeySource, _ string, _ string, requiredScopes []string, _ []contract.TokenProfile) (contract.Verifier, error) {
 	return &mcpStubVerifier{requiredScopes: append([]string(nil), requiredScopes...)}, nil
 }
 

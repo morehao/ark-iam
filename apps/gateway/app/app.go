@@ -168,13 +168,17 @@ func verifierBuilder(ks contract.KeySource, issuer string, audiences []string) c
 
 // resourceVerifierBuilder 用 sdk/rp 构造 MCP resource 专用验签器（装配层注入，pkg 不 import sdk）。
 //
-// 只接受 token_profile=resource_delegated 的令牌（唯一 aud == resource、typ=at+jwt、必填 claim）；
-// requiredScopes 经 WithResourceRequiredScopes 绑进 verifier：缺任一 → contract.ErrMissingScope
-// （MCP runtime 映射为 403 insufficient_scope，不是 401）。
-func resourceVerifierBuilder(ks contract.KeySource, issuer, resource string, requiredScopes []string) (contract.Verifier, error) {
-	opts := make([]rp.ResourceVerifierOption, 0, 1)
+// 默认只接受 token_profile=resource_delegated 的令牌（唯一 aud == resource、typ=at+jwt、必填 claim）；
+// acceptedProfiles 由 Resource.AcceptedTokenProfiles 逐资源显式声明，传 rp.WithAcceptedTokenProfiles
+// （空则不传该 option，保持默认 delegated）。requiredScopes 经 WithResourceRequiredScopes 绑进
+// verifier：缺任一 → contract.ErrMissingScope（MCP runtime 映射为 403 insufficient_scope，不是 401）。
+func resourceVerifierBuilder(ks contract.KeySource, issuer, resource string, requiredScopes []string, acceptedProfiles []contract.TokenProfile) (contract.Verifier, error) {
+	opts := make([]rp.ResourceVerifierOption, 0, 2)
 	if len(requiredScopes) > 0 {
 		opts = append(opts, rp.WithResourceRequiredScopes(requiredScopes...))
+	}
+	if len(acceptedProfiles) > 0 {
+		opts = append(opts, rp.WithAcceptedTokenProfiles(acceptedProfiles...))
 	}
 	return rp.NewResourceVerifier(ks, issuer, resource, opts...)
 }
