@@ -588,8 +588,8 @@ curl -X POST https://iam.example.com/oidc/oauth/token \
 
 | action | 当前写入路径 |
 |---|---|
-| `consent.approve` | 仅 `svcoauthas.WriteConsentGrant`（管理服务方法）；**资源同意主链路 `oauthas.approveConsent` 当前不写该审计** |
-| `consent.deny` | 当前**无写入点**（资源同意 `deny` 分支不写审计） |
+| `consent.approve` | 资源同意主链路 `oauthas.approveConsent`（与 grant 写入同一事务，`detail` 含 `grantID`/`resourceID`/`clientKind`/`scopes`/`consentVersion`/`mode`）；`svcoauthas.WriteConsentGrant` 管理服务方法亦写 |
+| `consent.deny` | 资源同意 `deny` 分支（`detail` 含 `resourceID`/`clientKind`/`decision=deny`） |
 | `oauth_grant.revoke` | 个人/租户/平台按条撤销、租户按资源撤销、平台兜底撤销、资源停用/删除、取消订阅、成员挂起（`svcoauthas`、tenantadmin `revokeTenantGrantsTx`、platformadmin `PlatformGrantSvc.Revoke`）；`detail` 含 `revokedBy`、`source`、`consentVersion`、`scopes` 等 |
 | `oauth_resource.create` / `oauth_resource.update` / `oauth_resource.delete` | tenantadmin 自有 MCP 资源登记 / 编辑与启停 / 删除 |
 | `oauth_scope.create` / `oauth_scope.update` / `oauth_scope.delete` | tenantadmin 与 platformadmin 的 scope 管理（停用/删除收缩 grant 时 `detail` 带 `affectedGrants`） |
@@ -599,7 +599,7 @@ curl -X POST https://iam.example.com/oidc/oauth/token \
 
 - **脱敏**：授权写入统一计算 `client_id_hash = sha256(client_id)`（hex）；`client_id` 超过 64 字符（典型为 CIMD URL）时 `client_id` 列留空、只落 hash；`detail` 只含 ID/名称/版本/scopes/决定/来源等安全字段，不写原始授权码、access/refresh token 或 client secret。
 - 授权撤销事务内写 `oauth_grant.revoke` 时为逐 grant 一条、`tenant_id` 取 grant 所属租户；平台级管理动作的 `tenant_id` 为空（审计 UI 显示「平台」）。`actorRole` 优先取 `detail.actorRole`，否则按动作/`revokedBy` 推断（`user`/`tenant_admin`/`platform_admin`/`system`；`revokedBy=resource|member_removed` → `system`）。
-- **已知缺口（如实记录）**：`consent.approve`/`consent.deny` 的枚举与授权审计视图已就绪，但当前资源同意主链路（`apps/auth/core/oauthas` 的 `approveConsent` / `deny` 分支）尚未写审计；因此正常实时同意不会在 `/v1/platform/oauth-audit-logs` 的 `consent`/`deny` 分类中产生记录（仅当 `svcoauthas.WriteConsentGrant` 被调用时才有 `consent.approve`）。`oauth_subscription.update` 同理暂无写入点。
+- **写入时机**：`consent.approve` 与 grant 写入同一事务（best-effort）；`consent.deny` 不写 grant，仅在拒绝决定完成后写一条审计。`oauth_subscription.update` 枚举存在但当前无写入点（订阅仅 create/delete 两个动作）。
 
 ---
 
