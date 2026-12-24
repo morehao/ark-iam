@@ -378,6 +378,7 @@ describe('租户台 · 授权记录（/mcp/grants）', () => {
     renderWithApp(<TenantMcpGrantsPage />)
 
     expect(await screen.findByText('授权记录')).toBeTruthy()
+    expect(screen.getByText(/本页仅显示用户委托（OAuth 授权码）；服务账号授权在 服务账号 → 资源权限/)).toBeTruthy()
     await waitFor(() => expect(screen.getAllByText('周衍').length).toBeGreaterThan(0))
     expect(screen.getAllByText('已撤销').length).toBeGreaterThan(0)
     expect(apiMock.getTenantOAuthGrants).toHaveBeenCalled()

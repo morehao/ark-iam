@@ -75,8 +75,28 @@ const secretCredential: TenantServiceAccountCredentialItem = {
 }
 
 const scopeItems: TenantServiceAccountScopeItem[] = [
-  { resourceID: 'res-rpapi', name: '只读目录 API', audience: 'rpapi', appID: '', appName: '', scopes: [] },
-  { resourceID: 'res-orders', name: '订单中心 API', audience: 'orders_api', appID: 'app-orders', appName: '订单中心', scopes: [] },
+  {
+    resourceID: 'res-rpapi',
+    name: '只读目录 API',
+    audience: 'rpapi',
+    appID: '',
+    appName: '',
+    scopes: [],
+    resourceKind: 'api',
+    verificationStatus: 'verified',
+    scopeCatalog: [],
+  },
+  {
+    resourceID: 'res-orders',
+    name: '订单中心 API',
+    audience: 'orders_api',
+    appID: 'app-orders',
+    appName: '订单中心',
+    scopes: [],
+    resourceKind: 'api',
+    verificationStatus: 'verified',
+    scopeCatalog: [],
+  },
 ]
 
 function renderPage() {
@@ -106,11 +126,11 @@ beforeEach(() => {
 })
 
 describe('服务账号列表 + 详情五 Tab', () => {
-  it('名称为详情入口，详情展示 凭据 / API 权限 / 角色 / 部门 / 基础信息 五个 Tab', async () => {
+  it('名称为详情入口，详情展示 凭据 / 资源权限 / 角色 / 部门 / 基础信息 五个 Tab', async () => {
     await openDetail()
 
     expect(await screen.findByText('ci-prod-deploy')).toBeInTheDocument()
-    for (const name of ['凭据', 'API 权限', '角色', '部门', '基础信息']) {
+    for (const name of ['凭据', '资源权限', '角色', '部门', '基础信息']) {
       expect(screen.getByRole('tab', { name })).toBeInTheDocument()
     }
   })
@@ -196,11 +216,11 @@ describe('凭据撤销与 scope 授权', () => {
     await waitFor(() => expect(mockRevokeMachineUserCredential).toHaveBeenCalledWith('mu-1', 'cred-1'))
   })
 
-  it('API 权限 Tab 勾选 scope 后保存 = PUT 全量替换 grants', async () => {
+  it('资源权限 Tab 勾选 scope 后保存 = PUT 全量替换 grants', async () => {
     await openDetail()
     await screen.findByText('ci-prod-deploy')
 
-    fireEvent.click(screen.getByRole('tab', { name: 'API 权限' }))
+    fireEvent.click(screen.getByRole('tab', { name: '资源权限' }))
     expect(await screen.findByText('只读目录 API')).toBeInTheDocument()
     expect(screen.getByText('订单中心 API')).toBeInTheDocument()
 

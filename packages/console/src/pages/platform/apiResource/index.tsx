@@ -24,7 +24,7 @@ import {
   timeColumn,
   tokens,
 } from '@ark-iam/ui'
-import type { PlatformApiResourceItem } from '@ark-iam/types'
+import type { ApiResourceKind, PlatformApiResourceItem } from '@ark-iam/types'
 import {
   createPlatformApiResource,
   createPlatformApiResourceScope,
@@ -51,6 +51,7 @@ interface ResourceFormValues {
  * 并提供每个资源的 scope 定义入口（V1 iam_api_resource_scope）。
  * audience 大小写敏感、按字节精确匹配，创建后不可改；新资源必须绑定应用（app-less 仅内置种子可写）。
  * MCP 资源的日常登记归租户台「自有资源」；本页保留内置资源与平台兜底。
+ * 本页的 iam_api_resource 目录同时装 api / mcp 两种资源：列表展示「资源种类」列并可按种类筛选。
  */
 export default function ApiResourcePage() {
   const [data, setData] = useState<PlatformApiResourceItem[]>([])
@@ -58,6 +59,7 @@ export default function ApiResourcePage() {
   const [total, setTotal] = useState(0)
   const [keyword, setKeyword] = useState('')
   const [statusFilter, setStatusFilter] = useState<ResourceStatus | undefined>()
+  const [kindFilter, setKindFilter] = useState<ApiResourceKind | undefined>()
   const [scopeTarget, setScopeTarget] = useState<PlatformApiResourceItem | null>(null)
 
   const fetchData = useCallback(async () => {
@@ -162,6 +164,20 @@ export default function ApiResourcePage() {
 
   const columns: ColumnsType<PlatformApiResourceItem> = [
     textColumn<PlatformApiResourceItem>({ title: '名称', dataIndex: 'name', width: NAME_COL_WIDTH }),
+    {
+      title: '资源种类',
+      dataIndex: 'resourceKind',
+      key: 'resourceKind',
+      width: TAG_COL_WIDTH,
+      render: (v: ApiResourceKind | undefined) =>
+        v === 'mcp' ? (
+          <Tag color="purple" style={{ marginInlineEnd: 0 }}>
+            MCP 资源
+          </Tag>
+        ) : (
+          <Tag style={{ marginInlineEnd: 0 }}>API 资源</Tag>
+        ),
+    },
     textColumn<PlatformApiResourceItem>({ title: 'audience', dataIndex: 'audience', width: TEXT_COL_WIDTH, monospace: true }),
     {
       title: '绑定应用',
@@ -213,12 +229,17 @@ export default function ApiResourcePage() {
   const enableCount = useMemo(() => data.filter((r) => r.status === 'enable').length, [data])
   const disableCount = useMemo(() => data.filter((r) => r.status === 'disable').length, [data])
   const appLessCount = useMemo(() => data.filter((r) => r.builtin && !r.appID).length, [data])
+  // 资源种类筛选（后端 list 不支持按 kind 过滤，前端按当前页过滤；缺省视作 api）
+  const visibleData = useMemo(
+    () => (kindFilter ? data.filter((r) => (r.resourceKind ?? 'api') === kindFilter) : data),
+    [data, kindFilter],
+  )
 
   return (
     <>
       <PageContainer
         title="API 资源"
-        description="登记服务账号可以请求的 resource audience。audience 大小写敏感、按字节精确匹配，创建后不可修改。"
+        description="登记服务账号可以请求的 resource audience（同时包含 API 资源与 MCP 资源）。audience 大小写敏感、按字节精确匹配，创建后不可修改。"
         summary={
           <StatRow>
             <StatCard label="资源总数" value={total} hint="当前筛选下返回总数" />
@@ -257,6 +278,18 @@ export default function ApiResourcePage() {
                 { label: '停用', value: 'disable' },
               ]}
             />
+            <Select
+              allowClear
+              placeholder="全部种类"
+              style={{ width: 120 }}
+              value={kindFilter}
+              onChange={(v: ApiResourceKind | undefined) => setKindFilter(v)}
+              aria-label="按资源种类筛选"
+              options={[
+                { label: 'API 资源', value: 'api' },
+                { label: 'MCP 资源', value: 'mcp' },
+              ]}
+            />
           </Space>
         }
       >
@@ -270,7 +303,7 @@ export default function ApiResourcePage() {
         <Table<PlatformApiResourceItem>
           rowKey="apiResourceID"
           columns={columns}
-          dataSource={data}
+          dataSource={visibleData}
           loading={loading}
           tableLayout="fixed"
           scroll={tableScrollX(columns)}

@@ -29,6 +29,9 @@ type StatusFilter = 'all' | OAuthGrantStatus
  *
  * 本租户内 MCP 用户委托授权的记录：谁（person）、哪个客户端、哪个资源、同意了哪些权限。
  * 支持按条撤销，以及按资源整体撤销本租户的授权（停用资源、成员离职、取消订阅会触发同类清理）。
+ *
+ * 边界：本页只显示用户委托（OAuth 授权码 / iam_oauth_grant）；服务账号授权（iam_service_account_scope）
+ * 不走用户同意，在「服务账号 → 资源权限」。
  */
 export default function TenantMcpGrantsPage() {
   const [data, setData] = useState<OAuthGrantItem[]>([])
@@ -146,7 +149,7 @@ export default function TenantMcpGrantsPage() {
     <>
       <PageContainer
         title="授权记录"
-        description="本租户内 MCP 用户委托授权的记录：谁（person）、哪个客户端、哪个资源、同意了哪些权限。可在此按条撤销。"
+        description="本租户内 MCP 用户委托授权的记录：谁（person）、哪个客户端、哪个资源、同意了哪些权限。可在此按条撤销。本页仅显示用户委托（OAuth 授权码）；服务账号授权在 服务账号 → 资源权限。"
         extra={
           <Space>
             <Button

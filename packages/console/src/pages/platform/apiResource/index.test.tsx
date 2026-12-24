@@ -34,6 +34,8 @@ const resources: PlatformApiResourceItem[] = [
     appName: '',
     status: 'enable',
     builtin: true,
+    resourceKind: 'api',
+    verificationStatus: 'verified',
     createdAt: 1700000000,
     updatedAt: 1700000000,
   },
@@ -45,6 +47,21 @@ const resources: PlatformApiResourceItem[] = [
     appName: '订单中心',
     status: 'enable',
     builtin: false,
+    resourceKind: 'api',
+    verificationStatus: 'verified',
+    createdAt: 1700000000,
+    updatedAt: 1700000000,
+  },
+  {
+    apiResourceID: 'res-3',
+    name: '订单 MCP 资源',
+    audience: 'https://mcp.orders.example.com/mcp',
+    appID: 'app-1',
+    appName: '库存中心',
+    status: 'enable',
+    builtin: false,
+    resourceKind: 'mcp',
+    verificationStatus: 'verified',
     createdAt: 1700000000,
     updatedAt: 1700000000,
   },
@@ -178,5 +195,18 @@ describe('平台 API 资源页', () => {
         expect.objectContaining({ apiResourceID: 'res-1', status: 'disable' }),
       ),
     )
+  })
+
+  it('展示「资源种类」列（MCP 资源 / API 资源）并可按种类筛选', async () => {
+    renderPage()
+    expect(await screen.findByText('只读目录 API')).toBeInTheDocument()
+    expect(screen.getAllByText('资源种类').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('API 资源').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('MCP 资源').length).toBeGreaterThan(0)
+
+    fireEvent.mouseDown(screen.getByLabelText('按资源种类筛选'))
+    fireEvent.click(await screen.findByText('MCP 资源', { selector: '.ant-select-item-option-content' }))
+    expect(screen.getByText('订单 MCP 资源')).toBeInTheDocument()
+    expect(screen.queryByText('只读目录 API')).not.toBeInTheDocument()
   })
 })

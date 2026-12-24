@@ -692,11 +692,11 @@ export interface PlatformApiResourceItem {
   status: ApiResourceStatus
   /** 是否内置（app-less 内置资源，如 rpapi / iam_exchange）。 */
   builtin: boolean
-  /** 资源种类（V1 新增）：api / mcp；T8 列表 DTO 尚未回传（待 C/T14 补）；缺省未知。 */
+  /** 资源种类（V1 新增）：api / mcp；缺省未知（旧后端）。 */
   resourceKind?: ApiResourceKind
-  /** 域名控制权验证状态（V1 新增）；T8 列表 DTO 尚未回传；缺省未知。 */
+  /** 域名控制权验证状态（V1 新增）；缺省未知。 */
   verificationStatus?: ResourceVerificationStatus
-  /** 该资源已定义的 scope 数（列表回显）；T8 列表 DTO 尚未回传（待 C/T14 补），缺省显示 '-'。 */
+  /** 该资源已定义的 scope 数（列表回显）；缺省显示 '-'。 */
   scopeCount?: number
   createdAt: number
   updatedAt: number

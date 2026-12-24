@@ -115,7 +115,7 @@ function DepartmentsTab({ detail, onEdit }: { detail: TenantMachineUserDetail; o
         </Descriptions.Item>
       </Descriptions>
       <div style={{ color: tokens.textSecondary, fontSize: 12 }}>
-        主部门唯一且必填；参与部门可多条。部门归属用于主体归口，不代表任何 API 权限。
+        主部门唯一且必填；参与部门可多条。部门归属用于主体归口，不代表任何资源权限。
       </div>
       <Button type="primary" onClick={onEdit} style={{ alignSelf: 'flex-start' }}>
         编辑
@@ -158,7 +158,7 @@ function InfoTab({ detail }: { detail: TenantMachineUserDetail }) {
  * 租户控制台一级菜单「服务账号」页面（/service-account）。
  *
  * 原「用户管理」里的服务账号 Tab 整体迁出到这里；服务账号详情五个 Tab：
- * 凭据 / API 权限 / 角色 / 部门 / 基础信息。凭据总览是同页内二级入口（/service-account/credentials），
+ * 凭据 / 资源权限 / 角色 / 部门 / 基础信息。凭据总览是同页内二级入口（/service-account/credentials），
  * 不占一级菜单。
  */
 export default function TenantServiceAccountPage() {
@@ -429,7 +429,7 @@ export default function TenantServiceAccountPage() {
     <>
       <PageContainer
         title="服务账号"
-        description="租户内的机器主体：不可登录，通过凭据换取访问令牌；按应用角色与 API scope 授权。"
+        description="租户内的机器主体：不可登录，通过凭据换取访问令牌；按应用角色与资源 scope 授权（API / MCP）。"
         summary={
           <StatRow>
             <StatCard label="服务账号总数" value={total} hint="当前筛选下返回总数" />
@@ -540,7 +540,7 @@ export default function TenantServiceAccountPage() {
         </Form>
       </Modal>
 
-      {/* 服务账号详情抽屉：五个 Tab（凭据 / API 权限 / 角色 / 部门 / 基础信息） */}
+      {/* 服务账号详情抽屉：五个 Tab（凭据 / 资源权限 / 角色 / 部门 / 基础信息） */}
       <Drawer
         title="服务账号详情"
         width={980}
@@ -598,7 +598,7 @@ export default function TenantServiceAccountPage() {
                 },
                 {
                   key: 'scopes',
-                  label: 'API 权限',
+                  label: '资源权限',
                   children: <ServiceAccountScopesTab machineUserID={detail.machineUserID} roles={detail.roles || []} />,
                 },
                 {
