@@ -57,13 +57,13 @@ func TestBootstrapSQLite(t *testing.T) {
 	assertCount(model.TableNameTenant, 1)
 	assertCount(model.TableNameApplication, 2)
 	assertCount(model.TableNameRole, 2)
-	assertCount(model.TableNameMenu, 18)
+	assertCount(model.TableNameMenu, 27)
 	assertCount(model.TableNamePerson, 1)
 	assertCount(model.TableNameUser, 1)
 	assertCount(model.TableNameApplicationClient, 2)
 	assertCount(model.TableNameUserRole, 2)
 	assertCount(model.TableNameUserApplication, 2)
-	assertCount(model.TableNameRoleMenu, 19)
+	assertCount(model.TableNameRoleMenu, 26)
 	assertCount(model.TableNameAPIResource, 2)
 	assertCount(model.TableNameTenantApplication, 2)
 	assertCount(model.TableNameDepartment, 1)
@@ -131,8 +131,8 @@ func TestBootstrapSQLite(t *testing.T) {
 		}
 	}
 
-	// tenant_admin 预授权租户管理后台应用全部 6 个菜单
-	wantMenuCodes := map[string]bool{"department": false, "tenant-user": false, "tenant-role": false, "service-account": false, "tenant-menu": false, "tenant-domain": false}
+	// tenant_admin 预授权租户管理后台应用全部 9 个菜单
+	wantMenuCodes := map[string]bool{"department": false, "tenant-user": false, "tenant-role": false, "service-account": false, "tenant-menu": false, "tenant-domain": false, "mcp-catalog": false, "mcp-resources": false, "mcp-grants": false}
 	menuIDByCode := map[string]string{}
 	var menus []model.MenuEntity
 	if err := db.Find(&menus).Error; err != nil {
@@ -234,6 +234,12 @@ func TestSeedPlatformMenuStructure(t *testing.T) {
 		{code: "grp-platform", name: "平台管理", sort: 4, dir: true},
 		{code: "setting", name: "配置中心", parentCode: "grp-platform", sort: 2},
 		{code: "connector", name: "身份连接器", parentCode: "grp-platform", sort: 3},
+		// 授权治理（MCP 用户委托授权）：目录 + 4 页
+		{code: "grp-oauth", name: "授权治理", sort: 5, dir: true},
+		{code: "oauth-trust-domain", name: "信任域", parentCode: "grp-oauth", sort: 1},
+		{code: "oauth-quota", name: "配额", parentCode: "grp-oauth", sort: 2},
+		{code: "oauth-audit", name: "授权审计", parentCode: "grp-oauth", sort: 3},
+		{code: "oauth-revoke", name: "兜底撤销", parentCode: "grp-oauth", sort: 4},
 	}
 
 	var menus []model.MenuEntity
@@ -290,7 +296,7 @@ func TestSeedPlatformMenuStructure(t *testing.T) {
 	if err := db.Where("app_id = ? AND parent_id = ?", adminApp.ID, "").Order("sort asc").Find(&topMenus).Error; err != nil {
 		t.Fatalf("query top menus: %v", err)
 	}
-	wantOrder := []string{"dashboard", "grp-tenant", "grp-app", "grp-platform"}
+	wantOrder := []string{"dashboard", "grp-tenant", "grp-app", "grp-platform", "grp-oauth"}
 	if len(topMenus) != len(wantOrder) {
 		t.Fatalf("top-level menu count: want %d, got %d", len(wantOrder), len(topMenus))
 	}
@@ -317,8 +323,8 @@ func TestSeedPlatformMenuStructure(t *testing.T) {
 	if err := db.Where("role_id = ?", adminRole.ID).Find(&adminMenuLinks).Error; err != nil {
 		t.Fatalf("query admin role_menu: %v", err)
 	}
-	if len(adminMenuLinks) != 13 {
-		t.Fatalf("admin role_menu count: want 13, got %d", len(adminMenuLinks))
+	if len(adminMenuLinks) != 17 {
+		t.Fatalf("admin role_menu count: want 17, got %d", len(adminMenuLinks))
 	}
 	// 授权集合涉及平台应用与租户管理后台两个应用的菜单，用全量映射解析
 	var allMenus []model.MenuEntity
@@ -337,7 +343,7 @@ func TestSeedPlatformMenuStructure(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"dashboard", "tenant-menu", "connector", "tenant", "application", "tenant-application", "oauth-client", "domain", "department", "tenant-user", "tenant-role", "api-resource"} {
+	for _, want := range []string{"dashboard", "tenant-menu", "connector", "tenant", "application", "tenant-application", "oauth-client", "domain", "department", "tenant-user", "tenant-role", "api-resource", "oauth-trust-domain", "oauth-quota", "oauth-audit", "oauth-revoke"} {
 		if !granted[want] {
 			t.Errorf("admin role missing menu grant %s", want)
 		}

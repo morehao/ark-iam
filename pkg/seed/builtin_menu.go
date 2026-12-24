@@ -28,6 +28,13 @@ var builtinMenuDefs = []seedMenu{
 	{appCode: appCodeAdmin, parentCode: "grp-platform", name: "配置中心", code: "setting", path: "/settings", icon: "config", sort: 2, component: "/setting/index", menuType: model.MenuTypeMenu, visibility: model.MenuVisibilityAdmin},
 	// 身份连接器：平台级全局对象（平台信任哪些外部 IdP），供平台运营端统一管理。
 	{appCode: appCodeAdmin, parentCode: "grp-platform", name: "身份连接器", code: "connector", path: "/connector", icon: "connector", sort: 3, component: "/connector/index", menuType: model.MenuTypeMenu, visibility: model.MenuVisibilityAdmin},
+	// 授权治理（MCP 用户委托授权，T8）：信任域 / 配额 / 授权审计 / 兜底撤销。
+	// path 与前端 T5 冻结的 PLATFORM_COMPONENT_MAP 一致（/mcp/*）；component 同 key。
+	{appCode: appCodeAdmin, name: "授权治理", code: "grp-oauth", icon: "oauth", sort: 5, menuType: model.MenuTypeDirectory, visibility: model.MenuVisibilityAdmin},
+	{appCode: appCodeAdmin, parentCode: "grp-oauth", name: "信任域", code: "oauth-trust-domain", path: "/mcp/trust", icon: "domain", sort: 1, component: "/mcp/trust", menuType: model.MenuTypeMenu, visibility: model.MenuVisibilityAdmin},
+	{appCode: appCodeAdmin, parentCode: "grp-oauth", name: "配额", code: "oauth-quota", path: "/mcp/quota", icon: "config", sort: 2, component: "/mcp/quota", menuType: model.MenuTypeMenu, visibility: model.MenuVisibilityAdmin},
+	{appCode: appCodeAdmin, parentCode: "grp-oauth", name: "授权审计", code: "oauth-audit", path: "/mcp/audit", icon: "audit", sort: 3, component: "/mcp/audit", menuType: model.MenuTypeMenu, visibility: model.MenuVisibilityAdmin},
+	{appCode: appCodeAdmin, parentCode: "grp-oauth", name: "兜底撤销", code: "oauth-revoke", path: "/mcp/revoke", icon: "role", sort: 4, component: "/mcp/revoke", menuType: model.MenuTypeMenu, visibility: model.MenuVisibilityAdmin},
 	// 租户管理后台一级菜单：控制台定位为「租户管理层专用」（部门/用户/角色/密钥均属管理操作，
 	// 全部 visibility=admin 硬隔离；普通成员不面向该控制台，仅内置管理员角色可见与授权）。
 	// 用户/角色/密钥编码加 tenant- 前缀，避免与平台菜单 code 撞名。
@@ -39,6 +46,12 @@ var builtinMenuDefs = []seedMenu{
 	{appCode: appCodeTenantAdmin, name: "菜单管理", code: "tenant-menu", path: "/menu", icon: "menu", sort: 5, component: "pages/menu", menuType: model.MenuTypeMenu, visibility: model.MenuVisibilityAdmin},
 	// 域名与证书：只读展示本租户域名/边缘证书状态（v3 T9，不做自助建域）。
 	{appCode: appCodeTenantAdmin, name: "域名与证书", code: "tenant-domain", path: "/domain", icon: "link", sort: 6, component: "pages/domain", menuType: model.MenuTypeMenu, visibility: model.MenuVisibilityAdmin},
+	// 授权管理（MCP 用户委托授权，T8）：资源目录 / 自有资源 / 授权记录。
+	// path 与前端 T5 冻结的 TENANT_COMPONENT_MAP 一致（/mcp/*）；component 同 key。
+	{appCode: appCodeTenantAdmin, name: "授权管理", code: "grp-mcp", icon: "role", sort: 7, menuType: model.MenuTypeDirectory, visibility: model.MenuVisibilityAdmin},
+	{appCode: appCodeTenantAdmin, parentCode: "grp-mcp", name: "资源目录", code: "mcp-catalog", path: "/mcp/catalog", icon: "app-subscribe", sort: 1, component: "/mcp/catalog", menuType: model.MenuTypeMenu, visibility: model.MenuVisibilityAdmin},
+	{appCode: appCodeTenantAdmin, parentCode: "grp-mcp", name: "自有资源", code: "mcp-resources", path: "/mcp/resources", icon: "api-resource", sort: 2, component: "/mcp/resources", menuType: model.MenuTypeMenu, visibility: model.MenuVisibilityAdmin},
+	{appCode: appCodeTenantAdmin, parentCode: "grp-mcp", name: "授权记录", code: "mcp-grants", path: "/mcp/grants", icon: "oauth", sort: 3, component: "/mcp/grants", menuType: model.MenuTypeMenu, visibility: model.MenuVisibilityAdmin},
 }
 
 // BuiltinMenu 内置菜单的**完整字段清单**，与 objpermission.MenuBaseInfo 的 15 个字段一一对应。

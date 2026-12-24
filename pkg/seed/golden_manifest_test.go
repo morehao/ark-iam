@@ -24,7 +24,7 @@ func TestBootstrap_GoldenDataManifest(t *testing.T) {
 		t.Fatalf("status = %q, want %q", status, seed.StatusCreated)
 	}
 
-	// ---- 行数：13 张表，合计 54 行 ----
+	// ---- 行数：13 张表，合计 70 行 ----
 	wantCounts := []struct {
 		table string
 		want  int64
@@ -33,8 +33,8 @@ func TestBootstrap_GoldenDataManifest(t *testing.T) {
 		{model.TableNameDepartment, 1},
 		{model.TableNameApplication, 2},
 		{model.TableNameRole, 2},
-		{model.TableNameMenu, 18},
-		{model.TableNameRoleMenu, 19},
+		{model.TableNameMenu, 27},
+		{model.TableNameRoleMenu, 26},
 		{model.TableNameTenantApplication, 2},
 		{model.TableNamePerson, 1},
 		{model.TableNameUser, 1},
@@ -51,8 +51,8 @@ func TestBootstrap_GoldenDataManifest(t *testing.T) {
 		}
 		total += got
 	}
-	if total != 54 {
-		t.Errorf("13 张表合计 = %d 行, want 54", total)
+	if total != 70 {
+		t.Errorf("13 张表合计 = %d 行, want 70", total)
 	}
 
 	// ---- 租户与根部门 ----
@@ -127,7 +127,7 @@ func TestBootstrap_GoldenDataManifest(t *testing.T) {
 		t.Errorf("租户角色 admin_type/source = %q/%q", tenantRole.AdminType, tenantRole.Source)
 	}
 
-	// ---- 菜单：18 个 seed_key，父级关系与类型/可见性 ----
+	// ---- 菜单：27 个 seed_key，父级关系与类型/可见性 ----
 	// 列顺序即「平台管理后台（3 目录 + 9 页）→ 租户管理后台（4 页）」。
 	wantMenus := []struct {
 		seedKey    string
@@ -149,6 +149,15 @@ func TestBootstrap_GoldenDataManifest(t *testing.T) {
 		{"tenant-menu", "tenant_admin", "", model.MenuTypeMenu, model.MenuVisibilityAdmin},
 		{"setting", "platform_admin", "grp-platform", model.MenuTypeMenu, model.MenuVisibilityAdmin},
 		{"connector", "platform_admin", "grp-platform", model.MenuTypeMenu, model.MenuVisibilityAdmin},
+		{"grp-oauth", "platform_admin", "", model.MenuTypeDirectory, model.MenuVisibilityAdmin},
+		{"oauth-trust-domain", "platform_admin", "grp-oauth", model.MenuTypeMenu, model.MenuVisibilityAdmin},
+		{"oauth-quota", "platform_admin", "grp-oauth", model.MenuTypeMenu, model.MenuVisibilityAdmin},
+		{"oauth-audit", "platform_admin", "grp-oauth", model.MenuTypeMenu, model.MenuVisibilityAdmin},
+		{"oauth-revoke", "platform_admin", "grp-oauth", model.MenuTypeMenu, model.MenuVisibilityAdmin},
+		{"grp-mcp", "tenant_admin", "", model.MenuTypeDirectory, model.MenuVisibilityAdmin},
+		{"mcp-catalog", "tenant_admin", "grp-mcp", model.MenuTypeMenu, model.MenuVisibilityAdmin},
+		{"mcp-resources", "tenant_admin", "grp-mcp", model.MenuTypeMenu, model.MenuVisibilityAdmin},
+		{"mcp-grants", "tenant_admin", "grp-mcp", model.MenuTypeMenu, model.MenuVisibilityAdmin},
 		{"department", "tenant_admin", "", model.MenuTypeMenu, model.MenuVisibilityAdmin},
 		{"tenant-user", "tenant_admin", "", model.MenuTypeMenu, model.MenuVisibilityAdmin},
 		{"tenant-role", "tenant_admin", "", model.MenuTypeMenu, model.MenuVisibilityAdmin},
@@ -216,16 +225,17 @@ func TestBootstrap_GoldenDataManifest(t *testing.T) {
 		}
 	}
 
-	// ---- role_menu：平台 admin 角色 13 条 + 租户 admin 角色 6 条 = 19 ----
+	// ---- role_menu：平台 admin 角色 17 条 + 租户 admin 角色 9 条 = 26 ----
 	// 目录菜单从不授权；平台角色的 10 条含 3 个 tenant_admin 应用菜单（department/tenant-user/tenant-role），
 	// 这是现状（便于平台侧改后无需重新授权），改造中不得"顺手纠正"。
 	wantPlatformRoleMenus := []string{
 		"dashboard", "tenant-menu", "setting", "connector", "tenant", "application", "tenant-application",
 		"oauth-client", "domain", "department", "tenant-user", "tenant-role", "api-resource",
+		"oauth-trust-domain", "oauth-quota", "oauth-audit", "oauth-revoke",
 	}
 	assertRoleMenuSeedKeys(t, db, tenant.ID, platformRole.ID, menusBySeedKey, wantPlatformRoleMenus)
 	assertRoleMenuSeedKeys(t, db, tenant.ID, tenantRole.ID, menusBySeedKey,
-		[]string{"department", "tenant-user", "tenant-role", "service-account", "tenant-menu", "tenant-domain"})
+		[]string{"department", "tenant-user", "tenant-role", "service-account", "tenant-menu", "tenant-domain", "mcp-catalog", "mcp-resources", "mcp-grants"})
 
 	// ---- 内置 app-less API 资源：rpapi / iam_exchange 两行（app_id=''、status='enable'）----
 	wantResources := []struct {

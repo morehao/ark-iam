@@ -11,8 +11,8 @@ import (
 // TestBuiltinMenus_UniqueAndComplete 清单本身的结构约束。
 func TestBuiltinMenus_UniqueAndComplete(t *testing.T) {
 	menus := seed.BuiltinMenus()
-	if len(menus) != 18 {
-		t.Fatalf("BuiltinMenus() 长度 = %d, want 18", len(menus))
+	if len(menus) != 27 {
+		t.Fatalf("BuiltinMenus() 长度 = %d, want 27", len(menus))
 	}
 	seen := map[string]bool{}
 	for _, m := range menus {
@@ -133,8 +133,8 @@ func TestBuiltinMenus_NoDirectoryGranted(t *testing.T) {
 			directorySeedKeys[m.Code] = true
 		}
 	}
-	if len(directorySeedKeys) != 3 {
-		t.Fatalf("目录菜单数 = %d, want 3（%v）", len(directorySeedKeys), directorySeedKeys)
+	if len(directorySeedKeys) != 5 {
+		t.Fatalf("目录菜单数 = %d, want 5（%v）", len(directorySeedKeys), directorySeedKeys)
 	}
 
 	var rows []model.MenuEntity

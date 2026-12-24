@@ -68,8 +68,10 @@ func Render(w io.Writer, menus []seed.BuiltinMenu) error {
 	b.WriteString("  因此升级时新增菜单请用**新的 `code`**，不要复用已下线菜单的 `code`。\n")
 	b.WriteString("\n## 授权\n\n")
 	b.WriteString("- 平台 admin 角色：`dashboard`、`tenant-menu`、`setting`、`connector`、`tenant`、`application`、\n")
-	b.WriteString("  `tenant-application`、`oauth-client`、`domain`、`department`、`tenant-user`、`tenant-role`、`api-resource`。\n")
-	b.WriteString("- 租户 admin 角色：`department`、`tenant-user`、`tenant-role`、`service-account`、`tenant-menu`、`tenant-domain`。\n")
+	b.WriteString("  `tenant-application`、`oauth-client`、`domain`、`department`、`tenant-user`、`tenant-role`、`api-resource`、\n")
+	b.WriteString("  `oauth-trust-domain`、`oauth-quota`、`oauth-audit`、`oauth-revoke`。\n")
+	b.WriteString("- 租户 admin 角色：`department`、`tenant-user`、`tenant-role`、`service-account`、`tenant-menu`、`tenant-domain`、\n")
+	b.WriteString("  `mcp-catalog`、`mcp-resources`、`mcp-grants`。\n")
 	b.WriteString("- 目录菜单不参与授权（`role_menu` 不含 `directory`）。\n")
 
 	_, err := io.WriteString(w, b.String())

@@ -16,4 +16,6 @@ func applicationRouter(rg *gin.RouterGroup, db gormdao.DBGetter) {
 	// API 资源目录（服务账号 P0）：并入 application 域路由注册，appassembly 的
 	// DomainApplication → "application" key 已覆盖，不新增 Domain 常量。
 	apiResourceRouter(rg, db)
+	// MCP 用户委托授权平台治理（T8）：并入 application 域路由（DomainApplication key 覆盖）。
+	mcpAuthRouter(rg, db)
 }
