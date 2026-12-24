@@ -21,7 +21,8 @@ import (
 //   - JWT header typ=at+jwt（RFC 9068）；
 //   - iss 精确等于构造时给定的 issuer（平台 issuer）；
 //   - aud 唯一且精确等于构造时给定的 resource（规范 URI）；
-//   - 非空 scope；
+//   - 非空 scope（MCP 资源侧不变量，Verify 的后置检查强制；generic Verifier 显式
+//     接受 resource_client_credentials 时允许空 scope —— 设计 §1.1「只证明身份」语义）；
 //   - 有效期（exp/nbf，含 DefaultLeeway）；
 //   - 分 profile 的主体形状：resource_delegated 要求自然人 subject + tenant_id +
 //     user_id（租户成员）；resource_client_credentials 要求 sub=sa:<id> + tenant_id +
@@ -219,8 +220,9 @@ func validateResourceVerifierArgs(issuer, resource string) error {
 //   - contract.ErrUnknownTokenProfile：未知 token_profile；
 //   - contract.ErrBadTokenType：typ 不是 at+jwt；
 //   - contract.ErrBadAudience：aud 不唯一或不等于本资源；
-//   - contract.ErrMissingClaim：缺少必需 claim（delegated：tenant_id/user_id/自然人 subject/scope；
-//     client_credentials：sub=sa:<id>/tenant_id/client_id/scope），或新 profile 出现 person_id；
+//   - contract.ErrMissingClaim：缺少必需 claim（delegated：tenant_id/user_id/自然人 subject；
+//     client_credentials：sub=sa:<id>/tenant_id/client_id），或新 profile 出现 person_id，
+//     或 scope 为空（MCP 资源侧不变量：资源 profile 令牌必须非空 scope）；
 //   - contract.ErrMissingScope：已配置的必配 scope 缺失（按授权失败 403 处理）。
 func (rv *ResourceVerifier) Verify(ctx context.Context, rawToken string) (*Identity, error) {
 	if rv == nil || rv.verifier == nil {
@@ -232,6 +234,13 @@ func (rv *ResourceVerifier) Verify(ctx context.Context, rawToken string) (*Ident
 	}
 	if !rv.acceptsProfile(identity.TokenProfile) {
 		return nil, fmt.Errorf("%w: resource verifier does not accept token profile %q", contract.ErrTokenProfileMismatch, identity.TokenProfile)
+	}
+	// MCP 资源侧不变量（设计 §1.3）：资源 profile 令牌的 scope 必须非空。该检查不在
+	// checkResourceProfileCommon 里做——generic Verifier 显式接受 resource_client_credentials
+	// 时允许空 scope（设计 §1.1：空 scope 沿用普通 API 的「只证明身份」语义）。
+	// 两种 accepted profile 在 ResourceVerifier 下都要求非空 scope。
+	if len(identity.Scopes) == 0 {
+		return nil, fmt.Errorf("%w: resource token requires non-empty %s", contract.ErrMissingClaim, contract.ClaimScope)
 	}
 	if len(rv.requiredScopes) > 0 {
 		missing := make([]string, 0, len(rv.requiredScopes))

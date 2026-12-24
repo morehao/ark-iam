@@ -265,8 +265,9 @@ func TestVerify_ResourceProfileRejectsMissingResourceClaims(t *testing.T) {
 		{name: "blank tenant_id", mutate: func(c jwt.MapClaims) { c["tenant_id"] = "  " }, want: contract.ErrMissingClaim},
 		{name: "missing user_id member", mutate: func(c jwt.MapClaims) { delete(c, "user_id") }, want: contract.ErrMissingClaim},
 		{name: "blank user_id member", mutate: func(c jwt.MapClaims) { c["user_id"] = " " }, want: contract.ErrMissingClaim},
-		{name: "missing scope", mutate: func(c jwt.MapClaims) { delete(c, "scope") }, want: contract.ErrMissingClaim},
-		{name: "blank scope", mutate: func(c jwt.MapClaims) { c["scope"] = "   " }, want: contract.ErrMissingClaim},
+		// 「非空 scope」是 MCP 资源侧 ResourceVerifier 的不变量（设计 §1.3），不是 generic
+		// Verifier 的 profile 不变量（设计 §1.1：空 scope 沿用普通 API 的「只证明身份」语义）。
+		// 这些用例改由 ResourceVerifier 断言，见 TestResourceVerifier_RejectsEmptyScope。
 		{name: "non-person subject", mutate: func(c jwt.MapClaims) {
 			c["sub"] = "client-abc"
 			delete(c, "person_id")
@@ -283,6 +284,68 @@ func TestVerify_ResourceProfileRejectsMissingResourceClaims(t *testing.T) {
 			_, err := v.Verify(context.Background(), token)
 			require.Error(t, err)
 			assert.ErrorIs(t, err, tc.want)
+		})
+	}
+}
+
+// TestVerify_GenericVerifierAcceptsEmptyScope 覆盖：generic Verifier（非 ResourceVerifier）
+// 显式接受资源 profile 时，「空 scope」是合法的「只证明身份」令牌（设计 §1.1：空 scope 仅
+// 沿用普通 API 的「只证明身份」语义；§1.3 的「非空 scope」是 ResourceVerifier 的不变量）。
+func TestVerify_GenericVerifierAcceptsEmptyScope(t *testing.T) {
+	k := newTestKey(t, "kid-1")
+	ctx := context.Background()
+
+	v := newResourceProfileVerifier(t, k) // generic Verifier，只接受 resource_delegated
+	for name, mutate := range map[string]func(jwt.MapClaims){
+		"missing scope": func(c jwt.MapClaims) { delete(c, "scope") },
+		"blank scope":   func(c jwt.MapClaims) { c["scope"] = "   " },
+	} {
+		t.Run("delegated "+name, func(t *testing.T) {
+			id, err := v.Verify(ctx, signResourceToken(t, k, mutate))
+			require.NoError(t, err)
+			assert.Empty(t, id.Scopes, "空 scope 只证明身份，不应凭空造出 scope")
+		})
+	}
+
+	// generic Verifier 显式接受 resource_client_credentials：空 scope 同样可过（只证明身份）。
+	generic := NewVerifier(newKeysFromKeyset(t, k),
+		WithIssuer(testIssuer), WithAudiences(testResourceURI),
+		WithTokenProfiles(contract.TokenProfileLegacy, contract.TokenProfileResourceClientCredentials))
+	for name, mutate := range map[string]func(jwt.MapClaims){
+		"missing scope": func(c jwt.MapClaims) { delete(c, "scope") },
+		"blank scope":   func(c jwt.MapClaims) { c["scope"] = "   " },
+	} {
+		t.Run("client credentials "+name, func(t *testing.T) {
+			id, err := generic.Verify(ctx, signClientCredentialsToken(t, k, mutate))
+			require.NoError(t, err)
+			assert.True(t, id.IsMachine)
+			assert.Empty(t, id.Scopes)
+		})
+	}
+}
+
+// TestResourceVerifier_RejectsEmptyScope 覆盖：MCP 资源侧 ResourceVerifier 对两个
+// accepted profile 都强制「非空 scope」（设计 §1.3）——空 scope → ErrMissingClaim。
+func TestResourceVerifier_RejectsEmptyScope(t *testing.T) {
+	k := newTestKey(t, "kid-1")
+	ctx := context.Background()
+
+	delegatedOnly := newTestResourceVerifier(t, k)
+	_, err := delegatedOnly.Verify(ctx, signResourceToken(t, k, func(c jwt.MapClaims) { delete(c, "scope") }))
+	require.Error(t, err)
+	assert.ErrorIs(t, err, contract.ErrMissingClaim)
+
+	both := newAcceptBothResourceVerifier(t, k)
+	for name, token := range map[string]string{
+		"delegated missing scope":    signResourceToken(t, k, func(c jwt.MapClaims) { delete(c, "scope") }),
+		"delegated blank scope":      signResourceToken(t, k, func(c jwt.MapClaims) { c["scope"] = "   " }),
+		"client creds missing scope": signClientCredentialsToken(t, k, func(c jwt.MapClaims) { delete(c, "scope") }),
+		"client creds blank scope":   signClientCredentialsToken(t, k, func(c jwt.MapClaims) { c["scope"] = "   " }),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := both.Verify(ctx, token)
+			require.Error(t, err)
+			assert.ErrorIs(t, err, contract.ErrMissingClaim)
 		})
 	}
 }

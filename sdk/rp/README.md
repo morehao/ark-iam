@@ -55,6 +55,11 @@ both, err := rp.NewResourceVerifier(keys, issuer, resource,
 - `resource_client_credentials`：`sub=sa:<iam_user.id>`（`ParseServiceAccountSubject` 可解析）、
   `tenant_id`、`client_id` 非空；**出现 `person_id` 即拒**；不要求 `token_usage`。
 
+> 「非空 scope」是 **`ResourceVerifier`（MCP 资源侧）** 的不变量（在 `ResourceVerifier.Verify`
+> 的后置检查里强制，空 scope → `contract.ErrMissingClaim`）—— 设计 §1.3。**generic `Verifier`**
+> 显式接受资源 profile 时允许空 scope（设计 §1.1：空 scope 沿用普通 API 的「只证明身份」语义，
+> 例如服务账号普通 API 路径）。
+
 `ResourceVerifier` 的 `Verify` 之后仍只代表「认证」；授权由 `WithResourceRequiredScopes`
 （缺 → `contract.ErrMissingScope`，调用方映射 403 `insufficient_scope`）与调用方自行
 `identity.HasScope` / `HasGroup` 判定。

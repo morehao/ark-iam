@@ -273,8 +273,11 @@ func checkTokenProfile(token *jwt.Token, claims *contract.TokenClaims, expected 
 
 // checkResourceProfileCommon 校验两种资源 profile 共用的不变量：
 //   - JWT header typ 必须是 at+jwt（或 RFC 9068 允许的 application/at+jwt）；
-//   - aud 必须恰好一个（唯一资源受众），期望值由 jwt.WithAudience 负责匹配；
-//   - scope 必须非空。
+//   - aud 必须恰好一个（唯一资源受众），期望值由 jwt.WithAudience 负责匹配。
+//
+// 「scope 非空」不是两种资源 profile 的通用不变量（设计 §1.1：空 scope 沿用普通 API
+// 的「只证明身份」语义；§1.3 的「非空 scope」是 MCP 资源侧 ResourceVerifier 的
+// 不变量）→ 该检查在 ResourceVerifier.Verify 的后置检查里做，不在本函数里做。
 //
 // profile 名只用于错误文案（fail-closed 仍以 sentinel 为准）。
 func checkResourceProfileCommon(token *jwt.Token, claims *contract.TokenClaims, profile contract.TokenProfile) error {
@@ -285,16 +288,15 @@ func checkResourceProfileCommon(token *jwt.Token, claims *contract.TokenClaims, 
 	if len(claims.Audience) != 1 {
 		return fmt.Errorf("%w: %s token must have exactly one audience, got %d", contract.ErrBadAudience, profile, len(claims.Audience))
 	}
-	if strings.TrimSpace(claims.Scope) == "" {
-		return fmt.Errorf("%w: %s token requires non-empty %s", contract.ErrMissingClaim, profile, contract.ClaimScope)
-	}
 	return nil
 }
 
 // checkResourceDelegatedToken 校验 resource_delegated 令牌的 profile 不变量：
-//   - 共用不变量（typ=at+jwt、唯一 aud、非空 scope，见 checkResourceProfileCommon）；
+//   - 共用不变量（typ=at+jwt、唯一 aud，见 checkResourceProfileCommon）；
 //   - 必须是自然人委托令牌（拒绝机器 profile 的主体形状）；
 //   - tenant_id、user_id（租户成员）、自然人 subject 必须非空。
+//
+// 「scope 非空」由 ResourceVerifier.Verify 的后置检查统一强制（两种资源 profile 都要）。
 func checkResourceDelegatedToken(token *jwt.Token, claims *contract.TokenClaims) error {
 	if err := checkResourceProfileCommon(token, claims, contract.TokenProfileResourceDelegated); err != nil {
 		return err
@@ -316,11 +318,14 @@ func checkResourceDelegatedToken(token *jwt.Token, claims *contract.TokenClaims)
 
 // checkResourceClientCredentialsToken 校验 resource_client_credentials 令牌的
 // profile 不变量（服务账号经 client_credentials 签发的资源 access token）：
-//   - 共用不变量（typ=at+jwt、唯一 aud、非空 scope，见 checkResourceProfileCommon）；
+//   - 共用不变量（typ=at+jwt、唯一 aud，见 checkResourceProfileCommon）；
 //   - sub 必须是 sa:<iam_user.id> 且可解析（ParseServiceAccountSubject 非空）；
 //   - tenant_id、client_id 必须非空；
 //   - 出现 person_id 即拒（机器没有自然人主体）；
 //   - 不要求 token_usage（新契约不写该 claim）。
+//
+// 「scope 非空」由 ResourceVerifier.Verify 的后置检查统一强制（两种资源 profile 都要）；
+// generic Verifier 显式接受该 profile 时允许空 scope（只证明身份，设计 §1.1 普通 API 语义）。
 func checkResourceClientCredentialsToken(token *jwt.Token, claims *contract.TokenClaims) error {
 	if err := checkResourceProfileCommon(token, claims, contract.TokenProfileResourceClientCredentials); err != nil {
 		return err
