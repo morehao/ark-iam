@@ -28,6 +28,7 @@ package mcpverify
 // 结果在 result.content[0].text + result.isError。
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -154,6 +155,44 @@ func t18LoadFixture(t *testing.T) *t18Fixture {
 		scopeR2:          envOr(envT18ScopeR2, t18ScopeR2Default),
 		consentOrigin:    envOr(envT18ConsentOrigin, "http://localhost:4000"),
 	}
+}
+
+// t18ConsentScopeCodes 从 GET /oauth/resource/consent 的 scopes 对象数组里取
+// requested=true 的 code（真正来自服务端授权事务 tx.Scopes 的）与全部启用 scope 的 code。
+func t18ConsentScopeCodes(ctxBody map[string]any) (requested, all []string) {
+	scopesAny, _ := ctxBody["scopes"].([]any)
+	for _, it := range scopesAny {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		code, _ := m["code"].(string)
+		if code == "" {
+			continue
+		}
+		all = append(all, code)
+		if req, _ := m["requested"].(bool); req {
+			requested = append(requested, code)
+		}
+	}
+	return requested, all
+}
+
+func t18StringSetEqual(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	seen := make(map[string]int, len(got))
+	for _, s := range got {
+		seen[s]++
+	}
+	for _, s := range want {
+		if seen[s] == 0 {
+			return false
+		}
+		seen[s]--
+	}
+	return true
 }
 
 // t18TenantHarness 是调 /v1/tenant/* 管理 API 的 harness：网关按 Host 取 console binding
@@ -444,6 +483,47 @@ func t18FindGrantByMember(grantList []t18GrantItem, memberUserID string) *t18Gra
 	return nil
 }
 
+// t18MemberBatchPayload 是 directory.members.batch 的 data 结构（contract/directory.MemberListResp）。
+type t18MemberBatchPayload struct {
+	List []struct {
+		UserID string `json:"userID"`
+	} `json:"list"`
+	Missing []string `json:"missing"`
+}
+
+func t18ParseMemberBatch(t *testing.T, text, label string) t18MemberBatchPayload {
+	t.Helper()
+	var out t18MemberBatchPayload
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		t.Fatalf("%s：members.batch 的 result text 不是 MemberListResp JSON：%v (%s)", label, err, truncate(text, 300))
+	}
+	return out
+}
+
+// t18AssertBatchOnlyA 断言 members.batch 的 list 只含 A 的成员、B 的 userID 只出现在 missing
+// （与「不存在」不可区分）。
+func t18AssertBatchOnlyA(t *testing.T, text, label string, f *t18Fixture) {
+	t.Helper()
+	batch := t18ParseMemberBatch(t, text, label)
+	if len(batch.List) != 1 || batch.List[0].UserID != f.tenantAUserID {
+		t.Errorf("%s：list 应只有 A 的成员 %s，实际 %v（text=%s）", label, f.tenantAUserID, batch.List, truncate(text, 300))
+	}
+	for _, it := range batch.List {
+		if it.UserID == f.tenantBUserID {
+			t.Errorf("%s：list 不得出现 B 的成员 %s", label, f.tenantBUserID)
+		}
+	}
+	found := false
+	for _, id := range batch.Missing {
+		if id == f.tenantBUserID {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("%s：missing 应含 B 的 userID %s（跨租户=不存在）：%v", label, f.tenantBUserID, batch.Missing)
+	}
+}
+
 // --- E1 fixture 创建（T4 用；MCP_VERIFY_T18_SETUP=1） ---
 
 // t18ChangeTempPassword 用 tenant_admin_web 授权码流程登录一个「临时密码」账号并改密
@@ -571,7 +651,8 @@ func TestT18_SetupE1Fixtures(t *testing.T) {
 			"tenantID": tid, "appID": appID, "status": "enable",
 		})
 	}
-	clientCode := "mcp_verify_e1_client_" + suffix
+	// client code 受 ClientCodePattern（^[a-z][a-z_]*$）约束：不能含数字，故不能写 e1。
+	clientCode := "mcp_verify_e_client_" + suffix
 	clientRedirect := "http://127.0.0.1:18765/callback"
 	clientData := h.apiDataMap(http.MethodPost, "/v1/platform/application-clients", adminToken, map[string]any{
 		"appID":                      appID,
@@ -665,6 +746,41 @@ func TestT18_SetupE1Fixtures(t *testing.T) {
 	// 8) 租户 B 订阅 R1（iam_tenant_api_resource enable）。A 是 owner 免订阅。
 	hTenant.apiOK(http.MethodPost, "/v1/tenant/api-resource-subscriptions", tenantBToken, map[string]any{"resourceID": resourceID})
 
+	// 8.1) VM-03/VM-04 的旧 SA token 夹具（client_credentials，resource=R1，无 token_profile）。
+	// 管理 API 的 credentials 创建被 gin ShouldBindUri 对 body 字段 required 的校验拦住（T4 观察 §6），
+	// 故照 iam_domain 的同一「测试 SQL 夹具」例外：直接写 credential / scope / user_application 三行。
+	saData := hTenant.apiDataMap(http.MethodPost, "/v1/tenant/machine-users", tenantAToken, map[string]any{
+		"name": "MCP T18 Legacy SA", "description": "T18 E1 legacy SA token fixture",
+		"primaryDepartmentID": tree.List[0].DepartmentID,
+	})
+	saUserID := dataString(t, saData, "machineUserID")
+	saSecret := "t18legacysa" + suffix
+	saHash := fmt.Sprintf("%x", sha256.Sum256([]byte(saSecret)))
+	saSQL := fmt.Sprintf(`
+INSERT INTO iam_service_account_credential (id, created_at, updated_at, tenant_id, service_account_id, name, credential_type, secret_hash, secret_prefix, public_key_jwk, key_algorithm, expires_at, created_by, updated_by, deleted_by) VALUES ('%s', now(), now(), '%s', '%s', 't18-sa-cred', 'client_secret', '%s', '%s', '{}', '', now() + interval '1 day', '', '', '');
+INSERT INTO iam_service_account_scope (id, tenant_id, service_account_id, resource_id, scope, created_at, updated_at, created_by, updated_by) VALUES ('%s', '%s', '%s', '%s', '%s', now(), now(), '', '');
+INSERT INTO iam_user_application (id, created_at, updated_at, tenant_id, user_id, app_id, status, source, created_by, updated_by, deleted_by) VALUES ('%s', now(), now(), '%s', '%s', '%s', 'enable', 'manual', '', '', '');
+`, newUUID(t), tenantAID, saUserID, saHash, saSecret[:8],
+		newUUID(t), tenantAID, saUserID, resourceID, t18ScopeMembers,
+		newUUID(t), tenantAID, saUserID, appID)
+	if out, err := exec.Command("docker", "exec", "-i", pgContainer, "psql", "-U", "postgres", "-d", "iam", "-c", saSQL).CombinedOutput(); err != nil {
+		t.Fatalf("seed legacy SA fixture fail: %v\n%s", err, string(out))
+	}
+	saForm := url.Values{
+		"grant_type": {"client_credentials"}, "client_id": {"sa_" + saUserID}, "client_secret": {saSecret},
+		"resource": {resource}, "scope": {t18ScopeMembers},
+	}
+	saRes := h.request(h.client, http.MethodPost, h.protocol("/oauth/token"), []byte(saForm.Encode()), map[string]string{
+		"Content-Type": "application/x-www-form-urlencoded",
+	})
+	var saBody map[string]any
+	_ = json.Unmarshal(saRes.body, &saBody)
+	saToken, _ := saBody["access_token"].(string)
+	if saRes.status != http.StatusOK || saToken == "" {
+		t.Fatalf("legacy SA token fixture 签发失败：HTTP %d %s", saRes.status, truncate(string(saRes.body), 300))
+	}
+	t.Logf("legacy SA token fixture acquired (token redacted, len=%d)", len(saToken))
+
 	// 9) 写 fixture env（含测试口令，只写 .dsh/tmp，不入库）。
 	lines := []string{
 		"MCP_VERIFY_T18_TENANT_A_ID=" + tenantAID,
@@ -689,6 +805,7 @@ func TestT18_SetupE1Fixtures(t *testing.T) {
 		"MCP_VERIFY_T18_SCOPE_ROLES=" + t18ScopeRoles,
 		"MCP_VERIFY_T18_SCOPE_R2=" + t18ScopeR2Default,
 		"MCP_VERIFY_T18_CONSENT_ORIGIN=http://localhost:4000",
+		"MCP_VERIFY_LEGACY_SERVICE_ACCOUNT_TOKEN=" + saToken,
 	}
 	if err := os.WriteFile(envOut, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		t.Fatalf("写 T18 fixture env 失败：%v", err)
@@ -950,25 +1067,21 @@ func TestT18_VM07_ConsentAndFirstGrant(t *testing.T) {
 
 	// GET 同意上下文：scope 仅来自服务端事务（不会被 query 追加扩大）。
 	ctxBody := consentGetContext(t, h, session, consentToken)
-	ctxScopes, _ := ctxBody["scopes"].([]any)
-	joined := ""
-	for _, s := range ctxScopes {
-		if str, ok := s.(string); ok {
-			joined += " " + str
-		}
+	// /oauth/resource/consent 的 scopes 是对象数组（code/name/description/requested/alreadyGranted），
+	// 含本资源全部启用 scope；requested 表示是否来自服务端授权事务 tx.Scopes。
+	requestedCodes, allCodes := t18ConsentScopeCodes(ctxBody)
+	if !t18StringSetEqual(requestedCodes, []string{f.scopeMembers}) {
+		t.Errorf("VM-07 同意上下文 requested scopes=%v，期望仅 [%s]（all=%v）", requestedCodes, f.scopeMembers, allCodes)
 	}
-	if !strings.Contains(joined, f.scopeMembers) {
-		t.Errorf("VM-07 同意上下文 scopes 缺 %q：%v", f.scopeMembers, ctxScopes)
+	if !t18StringSetEqual(allCodes, []string{f.scopeMembers, f.scopeDepartments, f.scopeRoles}) {
+		t.Errorf("VM-07 同意上下文应列出资源全部启用 scope，实际 %v", allCodes)
 	}
-	if strings.Contains(joined, f.scopeRoles) || strings.Contains(joined, f.scopeDepartments) {
-		t.Errorf("VM-07 同意上下文 scopes 出现未请求的 scope：%v", ctxScopes)
-	}
-	// 用带额外 query 的 GET（模拟篡改）→ 上下文 scopes 不变。
+	// 用带额外 query 的 GET（模拟篡改）→ 上下文 requested scopes 不变。
 	tamper := h.request(session, http.MethodGet, h.origin("/oauth/resource/consent?consent_token="+url.QueryEscape(consentToken)+"&scope="+url.QueryEscape(f.scopeRoles)), nil, nil)
 	if tamper.status == http.StatusOK {
 		tb := decodeJSONObject(t, tamper.body, "tampered consent context")
-		if ts, _ := tb["scopes"].([]any); len(ts) != len(ctxScopes) {
-			t.Errorf("VM-07 篡改 query scope 后同意上下文 scopes 数变化：%v → %v", ctxScopes, ts)
+		if tr, _ := t18ConsentScopeCodes(tb); !t18StringSetEqual(tr, requestedCodes) {
+			t.Errorf("VM-07 篡改 query scope 后同意上下文 requested scopes 变化：%v → %v", requestedCodes, tr)
 		}
 	}
 	if got := ctxBody["resourceURI"]; got != f.resource {
@@ -1059,13 +1172,15 @@ func TestT18_VM08_RefreshRotationAndReuse(t *testing.T) {
 		t.Errorf("VM-08 refresh 后 token_profile=%q，期望 resource_delegated", tp)
 	}
 
-	// ② 旧 refresh 再用 → invalid_grant。
-	body3, status3 := refreshResourceToken(t, h, f.clientID, rt.RefreshToken, f.resource)
-	requireOAuthError(t, "VM-08 旧 refresh 重用", body3, status3, "invalid_grant")
-
-	// ③ 扩大 scope：带一个未授予的 scope 刷新 → invalid_scope。
+	// ② 扩大 scope：带一个未授予的 scope 刷新 → invalid_scope。
+	//    必须在「旧 refresh 重用」之前做：refresh token 重用会触发整族撤销，之后连合法 refresh2 也会 invalid_grant，
+	//    就看不到 invalid_scope 了。
 	body4, status4 := t18RefreshWithScope(t, h, f.clientID, refresh2, f.resource, f.scopeRoles)
 	requireOAuthError(t, "VM-08 refresh 扩大 scope", body4, status4, "invalid_scope")
+
+	// ③ 旧 refresh 再用 → invalid_grant。
+	body3, status3 := refreshResourceToken(t, h, f.clientID, rt.RefreshToken, f.resource)
+	requireOAuthError(t, "VM-08 旧 refresh 重用", body3, status3, "invalid_grant")
 }
 
 // --- VM-09 scope 差异 ---
@@ -1209,19 +1324,14 @@ func TestT18_VM14_TenantDataPlaneIsolation(t *testing.T) {
 	text := t18RequireToolOK(t, t18ToolCall(t, h, aTok.AccessToken, t18ToolMembersBatch, map[string]any{
 		"ids": []string{f.tenantAUserID, f.tenantBUserID},
 	}), "VM-14 A token members.batch")
-	if !strings.Contains(text, f.tenantAUserID) {
-		t.Errorf("VM-14 A token members.batch 应命中 A 的成员 %s：%s", f.tenantAUserID, truncate(text, 300))
-	}
-	if strings.Contains(text, f.tenantBUserID) {
-		t.Errorf("VM-14 A token members.batch 不应看到 B 的成员 %s：%s", f.tenantBUserID, truncate(text, 300))
-	}
+	t18AssertBatchOnlyA(t, text, "VM-14 A token members.batch", f)
 
 	// ② A token 调 members.get 传 B 的 userID → 不是成功成员结果（跨租户=不存在）。
 	getB := t18ToolCall(t, h, aTok.AccessToken, t18ToolMembersGet, map[string]any{"userID": f.tenantBUserID})
-	if getB.status == http.StatusOK && getB.body != nil && getB.body["error"] == nil {
-		if txt, isErr := t18ToolText(t, getB); !isErr && strings.Contains(txt, f.tenantBUserID) {
-			t.Errorf("VM-14 A token members.get 不得返回 B 的成员：%s", truncate(txt, 300))
-		}
+	if getB.status != http.StatusOK || getB.body == nil || getB.body["error"] != nil {
+		t.Errorf("VM-14 A token members.get(B) 应 HTTP 200 + tools/call result（isError=true），实际 HTTP %d：%s", getB.status, truncate(string(getB.raw), 300))
+	} else if txt, isErr := t18ToolText(t, getB); !isErr {
+		t.Errorf("VM-14 A token members.get(B) 应为 isError=true（跨租户=不存在），实际成功：%s", truncate(txt, 300))
 	}
 
 	// ③ tenant_id 不能由 query 传：带 ?tenant_id=<B> 调 members.batch 仍只得 A。
@@ -1229,8 +1339,10 @@ func TestT18_VM14_TenantDataPlaneIsolation(t *testing.T) {
 	q := "?tenant_id=" + url.QueryEscape(f.tenantBID) + "&tenantID=" + url.QueryEscape(f.tenantBID)
 	tampered := t18RPCRequest(t, h, aTok.AccessToken, t18PathTenantDirectory+q, "tools/call", params)
 	if tampered.status == http.StatusOK {
-		if txt, isErr := t18ToolText(t, tampered); !isErr && strings.Contains(txt, f.tenantBUserID) {
-			t.Errorf("VM-14 带 tenant_id query 不得切到 B 数据：%s", truncate(txt, 300))
+		if txt, isErr := t18ToolText(t, tampered); isErr {
+			t.Errorf("VM-14 带 tenant_id query 的 members.batch 不应 isError：%s", truncate(txt, 300))
+		} else {
+			t18AssertBatchOnlyA(t, txt, "VM-14 带 tenant_id query", f)
 		}
 	}
 
@@ -1239,8 +1351,10 @@ func TestT18_VM14_TenantDataPlaneIsolation(t *testing.T) {
 		"ids": []string{f.tenantAUserID, f.tenantBUserID}, "tenantID": f.tenantBID, "tenant_id": f.tenantBID,
 	})
 	if argTamp.status == http.StatusOK {
-		if txt, isErr := t18ToolText(t, argTamp); !isErr && strings.Contains(txt, f.tenantBUserID) {
-			t.Errorf("VM-14 arguments 传 tenantID 不得切到 B 数据：%s", truncate(txt, 300))
+		if txt, isErr := t18ToolText(t, argTamp); isErr {
+			t.Errorf("VM-14 arguments 传 tenantID 的 members.batch 不应 isError：%s", truncate(txt, 300))
+		} else {
+			t18AssertBatchOnlyA(t, txt, "VM-14 arguments 传 tenantID", f)
 		}
 	}
 
@@ -1248,8 +1362,9 @@ func TestT18_VM14_TenantDataPlaneIsolation(t *testing.T) {
 	bText := t18RequireToolOK(t, t18ToolCall(t, h, bTok.AccessToken, t18ToolMembersBatch, map[string]any{
 		"ids": []string{f.tenantBUserID},
 	}), "VM-14 B token members.batch")
-	if !strings.Contains(bText, f.tenantBUserID) {
-		t.Errorf("VM-14 B token members.batch 应命中 B 的成员 %s：%s", f.tenantBUserID, truncate(bText, 300))
+	bBatch := t18ParseMemberBatch(t, bText, "VM-14 B token members.batch")
+	if len(bBatch.List) != 1 || bBatch.List[0].UserID != f.tenantBUserID {
+		t.Errorf("VM-14 B token members.batch 应命中 B 的成员 %s：%v", f.tenantBUserID, bBatch.List)
 	}
 	t.Logf("VM-14 E2 跨租户 grantID/resourceID → 111003/111076 的部分属 E2（G3）；E1 gate 只验 E1 数据面")
 }
