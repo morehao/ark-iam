@@ -24,6 +24,16 @@
 
 映射到验收 ID 的完整表在验收矩阵中维护。
 
+## 当前验证状态（T11 复跑 @ 集成 HEAD `9017f55`，T6 已合入）
+
+- 主跑：**8 PASS / 2 FAIL / 19 SKIP**（隔离 PG16 + Redis7 + gateway :18101，真实 admin 登录）。
+  - PASS：`TestV1_*`（2）、`TestV11_*` 元数据 4 项、`TestV14_RFC9207_ErrorResponseCarriesIss`（`prompt=none` 中间件 + `invalid_request` 两条路径）、`TestV14_RFC9207_SuccessResponseCarriesIss`（登录→code→换码→ID Token）。
+  - FAIL（**等待 T7/T8/T12/T13，非 T6 缺陷**）：`TestV13_ConsentRouteMounted`、`TestV13_ConsentPreflightAndCrossSiteOriginIsolated` —— `/oauth/resource/consent` 仍 404。
+  - SKIP：资源夹具 env-gated 6 项 + 占位 13 项（T16 解除）。
+- 双 Host 附加：`TestV12_CustomHostIsolation` **PASS**（`MCP_VERIFY_CUSTOM_*`；D Host 的 RFC 8414 返回 404 —— hostresolve 的 D-Host 路径白名单只含 `/v1/auth/`、`/oidc/`、`/v1/tenant/`，不含 `/.well-known/`）。
+- 已知发布阻塞：discovery 已声明 `client_id_metadata_document_supported=true`，但 CIMD 解析未实现（URL `client_id` → 400 unknown client）；T12/T13 接线前不得发布（详见 T11 证据 / 验收矩阵 R8）。
+- 夹具准备：见 `fixtures/README.md`（T16 执行前须等 T7/T8/T12 合入并按实际路由核对）。
+
 ## 运行
 
 ```bash
