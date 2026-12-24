@@ -308,6 +308,15 @@ type OIDC struct {
 	// 照常写入但读取点不生效，行为等价于现状（AC-13）；回滚只需改回 false（秒级）。
 	// 长期残留开关属技术债，仅作上线期临时手段。
 	EnforceAppAccess bool `yaml:"enforceAppAccess"`
+	// ResourceProfileEnabled 是 MCP 资源委托授权（resource_delegated profile）总开关。
+	// **默认 false**：关闭时 /oidc 上资源 profile 的授权/换码/撤销/内省路由与同意动作停止
+	// （带 resource 的授权请求与同意入口返回拒绝，不回落旧 OIDC 签发），旧 OIDC 行为不变；
+	// issuer 级元数据能力（RFC 9207 等）不随本开关撤回。数据保留，重新开启即恢复。
+	ResourceProfileEnabled bool `yaml:"resourceProfileEnabled"`
+	// ResourceConsentAllowedOrigins 是资源同意入口 /oauth/resource/consent 额外允许的跨源
+	// Origin 白名单（完整 origin，如 https://admin.example.com）。留空 = 仅允许同源；
+	// 同意入口不继承 /oidc/* 的动态回显 CORS。
+	ResourceConsentAllowedOrigins []string `yaml:"resourceConsentAllowedOrigins"`
 	// BackChannelLogoutPath 是本应用挂载 back-channel logout 接收端的基础路径
 	// （默认 /oidc/bc-logout）。
 	BackChannelLogoutPath string `yaml:"backChannelLogoutPath"`
