@@ -119,3 +119,19 @@ E2E_BROWSER_CHANNEL=chrome pnpm test:fresh
 ```bash
 make e2e
 ```
+
+## MCP 单 issuer 验收（Go 黑盒，独立模块）
+
+`mcp-auth/` 是「MCP 用户委托授权（单 issuer）」的**纯 HTTP 黑盒验收模块**（Go 标准库、无外部依赖，自带局部
+`go.work`），与上面的 Playwright 浏览器用例互补：覆盖两份 discovery 同一快照、平台 issuer/端点、RFC 8414、
+`authorization_response_iss_parameter_supported` / `client_id_metadata_document_supported`、`/oauth-as` 不存在、
+RFC 9207 成功/错误响应 `iss`、令牌 profile claims 边界、资源同意入口 CORS、自定义域 Host 隔离。
+
+```bash
+cd e2e/mcp-auth
+go test ./...                              # 未设环境变量时全部 HTTP 用例 skip（编译可用）
+MCP_VERIFY_BASE_URL=http://localhost:8100 go test -v ./...   # 连到已启动的 gateway
+```
+
+环境变量、失败优先语义、各文件→验收 ID 映射及 [待核实] 项见 [mcp-auth/README.md](mcp-auth/README.md)。
+真实 MCP 客户端、loopback 实机、多副本/压测与完整同意流需要独立环境，**不能**用本模块的 skip 或单元测试替代。

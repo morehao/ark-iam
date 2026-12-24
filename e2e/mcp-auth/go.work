@@ -1,0 +1,6 @@
+// 本目录是独立的 Go 黑盒验收模块（只依赖标准库），故意不加入仓库根 go.work：
+// 根 go.work 的 use 列表是生产模块集合，验收脚本不应把 e2e 夹具混入其中。
+// 该局部 go.work 让 `cd e2e/mcp-auth && go test ./...` 直接用本模块而不受根 workspace 影响。
+go 1.27.0
+
+use .
