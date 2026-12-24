@@ -24,15 +24,17 @@
 
 映射到验收 ID 的完整表在验收矩阵中维护。
 
-## 当前验证状态（T11 复跑 @ 集成 HEAD `9017f55`，T6 已合入）
+## 当前验证状态（T16 端到端 @ 集成 HEAD `3c429cc`，T1–T15 已合入）
 
-- 主跑：**8 PASS / 2 FAIL / 19 SKIP**（隔离 PG16 + Redis7 + gateway :18101，真实 admin 登录）。
-  - PASS：`TestV1_*`（2）、`TestV11_*` 元数据 4 项、`TestV14_RFC9207_ErrorResponseCarriesIss`（`prompt=none` 中间件 + `invalid_request` 两条路径）、`TestV14_RFC9207_SuccessResponseCarriesIss`（登录→code→换码→ID Token）。
-  - FAIL（**等待 T7/T8/T12/T13，非 T6 缺陷**）：`TestV13_ConsentRouteMounted`、`TestV13_ConsentPreflightAndCrossSiteOriginIsolated` —— `/oauth/resource/consent` 仍 404。
-  - SKIP：资源夹具 env-gated 6 项 + 占位 13 项（T16 解除）。
-- 双 Host 附加：`TestV12_CustomHostIsolation` **PASS**（`MCP_VERIFY_CUSTOM_*`；D Host 的 RFC 8414 返回 404 —— hostresolve 的 D-Host 路径白名单只含 `/v1/auth/`、`/oidc/`、`/v1/tenant/`，不含 `/.well-known/`）。
-- 已知发布阻塞：discovery 已声明 `client_id_metadata_document_supported=true`，但 CIMD 解析未实现（URL `client_id` → 400 unknown client）；T12/T13 接线前不得发布（详见 T11 证据 / 验收矩阵 R8）。
-- 夹具准备：见 `fixtures/README.md`（T16 执行前须等 T7/T8/T12 合入并按实际路由核对）。
+- **无夹具主跑**：**10 PASS / 19 SKIP / 0 FAIL**（exit 0；T11 的 2 个 `TestV13_*` FAIL 已转绿）。
+- **夹具就绪后再跑**：**15 PASS / 16 SKIP / 0 FAIL**（exit 0）——新增 PASS：`TestV4_OpenIDWithResourceRejected`、`TestV4_MultipleOrEmptyResourceRejected`、`TestV3_ResourceAccessTokenClaims`、`TestV4_TokenProfileBoundaryClaims`（资源 subtest）、`TestV11_RFC9207_ResourceProfileErrorResponseCarriesIss`。
+- **真实资源授权链路**（`TestT16_ResourceProfileEndToEnd`，需 `MCP_VERIFY_T16_FLOW=1`）：PASS —— 真实登录→authorize(resource)→302 consent_token→JSON consent→approve→code+iss→token→claims→A→B invalid_target→refresh 轮换→我的授权撤销→refresh invalid_grant→重新同意。
+- **V13 深水**（`TestT16_ConsentTokenIsolationDeep`）：PASS —— 跨站 Origin 403（token 未消费）、重放 403 invalid_consent_token、无会话 403 login_required。
+- **V10 关闭开关**：同 port/issuer 切 `resourceProfileEnabled=false` → 元数据能力不撤回、resource authorize/consent 404 disabled、旧 OIDC 8 PASS、oauth 数据计数不变。
+- **V12 双 Host 深水**：`TestV12_CustomHostIsolation` PASS（D 自定义 issuer/JWKS/oauth-as 404/consent 404/RFC 8414 404）；D Host 带 `resource` → 400（未进入 consent/资源 profile）；D discovery 不声明 CIMD。
+- **仍 SKIP / `[待核实]`**：真实 MCP 客户端、loopback 实机、真实双租户登录（`SingleMembershipTenantSelector` 要求单租户用户；A2 用包级证据）、多副本、压测、CIMD 公网文档、Playwright 浏览器全量、旧 SA token 黑盒夹具。
+- 详细证据（`2026-12-24-mcp-auth-t16-evidence.md` 等在 `.dsh/docs/evidence/`）；夹具步骤见 `fixtures/README.md`。
+- 注意：`3c429cc` 之后 lead 又合入 `73061cc`（同意 approve/deny 审计修复）；T16 证据在 `3c429cc` 采集，未在 `73061cc` 重跑，未覆盖审计断言。核心链路不受影响。
 
 ## 运行
 
@@ -87,6 +89,16 @@ go test -v -run 'TestV1_|TestV11_' ./...
 | `MCP_VERIFY_RESOURCE_ACCESS_TOKEN` | 空 | T16 完整同意→换码产出的资源 access token（claims 断言） |
 | `MCP_VERIFY_LEGACY_SERVICE_ACCOUNT_TOKEN` | 空 | 旧 `client_credentials` 服务账号 token（claims 边界断言） |
 | `MCP_VERIFY_RESOURCE_KID` | 空 | 可选：期望出现在 `/oidc/keys` 的资源签名 `kid` |
+| `MCP_VERIFY_RESOURCE_B` | 空 | 第二个合法资源（A→B code/refresh 拒绝；T16 新增） |
+| `MCP_VERIFY_RESOURCE_REFRESH_TOKEN` | 空 | T16 flow 产出的 refresh token（可选） |
+| `MCP_VERIFY_T16_SETUP` | 空 | `=1` 时运行 `TestT16_SetupFixtures`（夹具创建；仅隔离测试环境） |
+| `MCP_VERIFY_T16_ENV_OUT` | 空 | setup 写出的夹具 env 文件（只放 `.dsh/tmp`） |
+| `MCP_VERIFY_T16_TENANT_USERNAME` / `..._PASSWORD` / `..._TENANT_ID` | 空 | setup 创建的租户 admin（单租户用户）与租户 id |
+| `MCP_VERIFY_T16_FLOW` | 空 | `=1` 时运行 `TestT16_ResourceProfileEndToEnd` 与 `TestT16_ConsentTokenIsolationDeep` |
+| `MCP_VERIFY_T16_FLOW_ENV_OUT` | 空 | flow 写出 token env（供 claims 用例；只放 `.dsh/tmp`） |
+| `MCP_VERIFY_T16_CONSENT_ORIGIN` | `http://localhost:4000` | 同意 POST 的 `Origin`（等于 `frontendLoginURL` origin，自动在同意 CORS 白名单） |
+| `MCP_VERIFY_T16_ADMIN_USERNAME` / `..._ADMIN_PASSWORD` | 空 | 平台 admin（`/install/initialize` 的 admin；仅 setup 用） |
+| `MCP_VERIFY_T16_PG_CONTAINER` | 空 | setup 用 `docker exec psql` seed `iam_domain` 测试行的隔离 PG 容器名 |
 
 `MCP_VERIFY_RESOURCE*` / `*_TOKEN` 的夹具由 T16 准备（资源/scope/订阅/客户端 opt-in/同意流程）。
 T4 不造这些数据、不实现同意闭环；没有夹具的用例保持 skip。
