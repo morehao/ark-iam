@@ -545,6 +545,7 @@ func seedRoleMenus(ctx context.Context, db *gorm.DB, tenant *model.TenantEntity,
 		"dashboard", "tenant-menu", "setting", "tenant", "application",
 		"tenant-application", "oauth-client", "domain", "log", "connector",
 		"department", "tenant-user", "tenant-role", "api-resource",
+		"oauth-trust-domain", "oauth-quota", "oauth-audit", "oauth-revoke",
 	}
 	for _, menuCode := range menuCodes {
 		menu := menus[menuCode]

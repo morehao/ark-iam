@@ -30,8 +30,8 @@ func TestBootstrap_DeletedBuiltinMenuStaysDeleted(t *testing.T) {
 	if _, _, err := seed.Bootstrap(ctx, db, testDefinition(t)); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
-	if got := countRows(t, db, model.TableNameMenu); got != 18 {
-		t.Fatalf("首次引导后菜单数 = %d, want 18", got)
+	if got := countRows(t, db, model.TableNameMenu); got != 27 {
+		t.Fatalf("首次引导后菜单数 = %d, want 27", got)
 	}
 
 	// 模拟控制台删除「菜单管理」：先解除授权绑定，再软删菜单行（与控制台同一路径）。
@@ -66,20 +66,20 @@ func TestBootstrap_DeletedBuiltinMenuStaysDeleted(t *testing.T) {
 			t.Errorf("二次引导后表 %s 行数 = %d, want %d（不得有任何写入）", table, got, want)
 		}
 	}
-	// 被删除的菜单仍是"软删且未被重建"：活跃行少一个、全量行仍是 14。
+	// 被删除的菜单仍是"软删且未被重建"：活跃行少一个、全量行仍是 27。
 	// 注意必须用 Model 查询才能带上软删条件（countRows 走 Table()，不带 DeletedAt 语义）。
 	var activeMenus, allMenus int64
 	if err := db.Model(&model.MenuEntity{}).Count(&activeMenus).Error; err != nil {
 		t.Fatalf("count active menus: %v", err)
 	}
-	if activeMenus != 17 {
-		t.Errorf("活跃菜单数 = %d, want 17（被删除的菜单不得复活）", activeMenus)
+	if activeMenus != 26 {
+		t.Errorf("活跃菜单数 = %d, want 26（被删除的菜单不得复活）", activeMenus)
 	}
 	if err := db.Unscoped().Model(&model.MenuEntity{}).Count(&allMenus).Error; err != nil {
 		t.Fatalf("count all menus: %v", err)
 	}
-	if allMenus != 18 {
-		t.Errorf("全量菜单行数 = %d, want 18（既不复活也不重复建行）", allMenus)
+	if allMenus != 27 {
+		t.Errorf("全量菜单行数 = %d, want 27（既不复活也不重复建行）", allMenus)
 	}
 }
 

@@ -15,4 +15,6 @@ func applicationRouter(rg *gin.RouterGroup, db gormdao.DBGetter) {
 	rg.GET("/applications", applicationCtr.List)
 	rg.GET("/applications/owned", applicationCtr.OwnedList)
 	rg.GET("/applications/:appID/users", applicationCtr.ListUsers)
+	// MCP 用户委托授权管理面（T8）：并入 application 域路由（DomainApplication key 覆盖）。
+	mcpAuthRouter(rg, db)
 }

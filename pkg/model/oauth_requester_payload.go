@@ -12,7 +12,10 @@ import "time"
 type OAuthRequesterPayload struct {
 	// ID 是协议 requester id（= request_id 列，冗余存一份便于回放 oauth2.Request）；
 	// 回放时以行上的 request_id 列为准。
-	ID                string                       `json:"id,omitempty"`
+	ID string `json:"id,omitempty"`
+	// GrantVersion 同意/签发时快照的 grant.version（保留 JSON 键 __ark_grant_version）：
+	// T7/T12 换码、刷新时与当前 grant.version 比较；不一致（撤销/范围变更/重新同意）=> invalid_grant。
+	GrantVersion      int                          `json:"__ark_grant_version,omitempty"`
 	RequestedAt       *time.Time                   `json:"requestedAt,omitempty"`
 	RequestedScopes   ScopeList                    `json:"requestedScopes,omitempty"`
 	GrantedScopes     ScopeList                    `json:"grantedScopes,omitempty"`
