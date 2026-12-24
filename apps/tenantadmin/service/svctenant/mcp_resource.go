@@ -377,12 +377,23 @@ func (svc *mcpResourceSvc) audienceTaken(ctx context.Context, aud string) (bool,
 // tenantHostVerified 判断 host 是否命中本租户已验证/生效的域名（iam_domain 租户作用域）。
 // 读失败按未验证处理（不阻断资源登记；可在后续运营验证补状态）。
 func (svc *mcpResourceSvc) tenantHostVerified(ctx context.Context, host string) bool {
+	if host == "" {
+		return false
+	}
+	// DomainCond.Domain 是 LIKE 模糊匹配（%host%）→ 必须再按 host **精确相等**过滤，
+	// 否则已验证明细子域（如 a.x.example.com）会让更短的父 host（x.example.com）被误判为已验证
+	// （把自己的已验证域名当作证明去登记不属于自己的 host）。大小写不敏感；只接受精确命中
+	// 本租户 verified/tls_ready/active 的域名；子域/父域都不自动通过（fail-closed）。
 	rows, err := dao.NewDomainDao(dao.WithDBGetter(svc.db)).GetListByCond(ctx, &dao.DomainCond{Domain: host})
 	if err != nil {
 		glog.Warnf(ctx, "[svctenantMcpResource.tenantHostVerified] load domains fail, treat unverified, err:%v, host:%s", err, host)
 		return false
 	}
+	want := strings.ToLower(strings.TrimSpace(host))
 	for _, d := range rows {
+		if strings.ToLower(strings.TrimSpace(d.Domain)) != want {
+			continue
+		}
 		switch d.Status {
 		case model.DomainStatusVerified, model.DomainStatusTLSReady, model.DomainStatusActive:
 			return true

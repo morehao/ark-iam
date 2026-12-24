@@ -28,9 +28,12 @@ type ApplicationClientCreateReq struct {
 	AllowedOrigins          []string                        `json:"allowedOrigins"`          // CORS白名单
 	RequirePKCE             model.ClientPKCEPolicy          `json:"requirePKCE"`             // 是否强制PKCE(enable/disable，留空按 disable)
 	RequireAuthTime         model.ClientAuthTimeClaimPolicy `json:"requireAuthTime"`         // 是否需要auth_time声明(enable/disable，留空按 disable)
-	DefaultScopes           []string                        `json:"defaultScopes"`           // 默认权限范围
-	AccessTokenTTL          int64                           `json:"accessTokenTTL"`          // 访问令牌有效期(秒)
-	RefreshTokenTTL         int64                           `json:"refreshTokenTTL"`         // 刷新令牌有效期(秒)
+	// AllowResourceAuthorization 是否允许发起 MCP 资源委托授权（enable/disable，留空按 disable）。
+	// 字段落 iam_application_client.allow_resource_authorization；旧 OIDC flow 不受该列影响。
+	AllowResourceAuthorization model.ClientResourceAuthorizationPolicy `json:"allowResourceAuthorization"`
+	DefaultScopes              []string                                `json:"defaultScopes"`   // 默认权限范围
+	AccessTokenTTL             int64                                   `json:"accessTokenTTL"`  // 访问令牌有效期(秒)
+	RefreshTokenTTL            int64                                   `json:"refreshTokenTTL"` // 刷新令牌有效期(秒)
 	// Operator 由 controller 从鉴权结果填入（json:"-"，客户端不可伪造）。
 	Operator objidentity.Operator
 }
@@ -57,9 +60,11 @@ type ApplicationClientUpdateReq struct {
 	AllowedOrigins          []string                        `json:"allowedOrigins"`          // CORS白名单
 	RequirePKCE             model.ClientPKCEPolicy          `json:"requirePKCE"`             // 是否强制PKCE(enable/disable，留空按 disable)
 	RequireAuthTime         model.ClientAuthTimeClaimPolicy `json:"requireAuthTime"`         // 是否需要auth_time声明(enable/disable，留空按 disable)
-	DefaultScopes           []string                        `json:"defaultScopes"`           // 默认权限范围
-	AccessTokenTTL          int64                           `json:"accessTokenTTL"`          // 访问令牌有效期(秒)
-	RefreshTokenTTL         int64                           `json:"refreshTokenTTL"`         // 刷新令牌有效期(秒)
+	// AllowResourceAuthorization 是否允许发起 MCP 资源委托授权（enable/disable，留空表示不修改）。
+	AllowResourceAuthorization model.ClientResourceAuthorizationPolicy `json:"allowResourceAuthorization"`
+	DefaultScopes              []string                                `json:"defaultScopes"`   // 默认权限范围
+	AccessTokenTTL             int64                                   `json:"accessTokenTTL"`  // 访问令牌有效期(秒)
+	RefreshTokenTTL            int64                                   `json:"refreshTokenTTL"` // 刷新令牌有效期(秒)
 	// Operator 由 controller 从鉴权结果填入（json:"-"，客户端不可伪造）。
 	Operator objidentity.Operator
 }

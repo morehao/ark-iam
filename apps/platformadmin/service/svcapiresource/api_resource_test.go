@@ -12,7 +12,7 @@ import (
 
 func newAPIResourceTestFixture(t *testing.T) (*gorm.DB, *model.ApplicationEntity) {
 	t.Helper()
-	db := testutil.SetupSQLite(t, &model.APIResourceEntity{}, &model.ApplicationEntity{}, &model.AuditLogEntity{})
+	db := testutil.SetupSQLite(t, &model.APIResourceEntity{}, &model.APIResourceScopeEntity{}, &model.ApplicationEntity{}, &model.AuditLogEntity{})
 	app := &model.ApplicationEntity{Code: "app_one", Name: "应用一", Status: model.AppStatusEnable}
 	if err := db.Create(app).Error; err != nil {
 		t.Fatalf("seed app: %v", err)
