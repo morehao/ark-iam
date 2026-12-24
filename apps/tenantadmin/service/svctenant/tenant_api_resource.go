@@ -53,13 +53,15 @@ func (svc *tenantAPIResourceSvc) List(ctx context.Context, req *dtotenant.Tenant
 			continue
 		}
 		list = append(list, dtotenant.TenantAPIResourceItem{
-			ResourceID: res.ResourceID,
-			Name:       res.Name,
-			Audience:   res.Audience,
-			AppID:      res.AppID,
-			AppName:    res.AppName,
-			Status:     res.Status,
-			Builtin:    res.Builtin,
+			ResourceID:         res.ResourceID,
+			Name:               res.Name,
+			Audience:           res.Audience,
+			AppID:              res.AppID,
+			AppName:            res.AppName,
+			Status:             res.Status,
+			Builtin:            res.Builtin,
+			ResourceKind:       res.ResourceKind,
+			VerificationStatus: res.VerificationStatus,
 		})
 	}
 	return &dtotenant.TenantAPIResourceListResp{List: list, Total: int64(len(list))}, nil

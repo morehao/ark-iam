@@ -15,13 +15,15 @@ type TenantAPIResourceListReq struct {
 }
 
 type TenantAPIResourceItem struct {
-	ResourceID string                  `json:"resourceID"` // API 资源ID
-	Name       string                  `json:"name"`       // 资源展示名
-	Audience   string                  `json:"audience"`   // OAuth audience
-	AppID      string                  `json:"appID"`      // 绑定应用ID（空=app-less 内置资源）
-	AppName    string                  `json:"appName"`    // 绑定应用名
-	Status     model.APIResourceStatus `json:"status"`     // 状态
-	Builtin    bool                    `json:"builtin"`    // 是否内置 app-less 资源
+	ResourceID         string                              `json:"resourceID"`         // API 资源ID
+	Name               string                              `json:"name"`               // 资源展示名
+	Audience           string                              `json:"audience"`           // OAuth audience
+	AppID              string                              `json:"appID"`              // 绑定应用ID（空=app-less 内置资源）
+	AppName            string                              `json:"appName"`            // 绑定应用名
+	Status             model.APIResourceStatus             `json:"status"`             // 状态
+	Builtin            bool                                `json:"builtin"`            // 是否内置 app-less 资源
+	ResourceKind       model.APIResourceKind               `json:"resourceKind"`       // 资源种类（api/mcp）
+	VerificationStatus model.APIResourceVerificationStatus `json:"verificationStatus"` // 域名控制权验证状态（pending/verified/failed）
 }
 
 type TenantAPIResourceListResp struct {
