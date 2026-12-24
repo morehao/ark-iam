@@ -216,3 +216,55 @@ func TestVerifierBuilder_NoAudiencesNoResourceProfile(t *testing.T) {
 		t.Error("nil-audience gateway verifierBuilder must NOT accept resource_client_credentials (default legacy only)")
 	}
 }
+
+// TestResourceVerifierBuilder_AcceptedProfilesWiring 覆盖 M6 的组合根侧接线：
+//   - 未声明 accepted（nil）⇒ 默认只接受 resource_delegated → resource_client_credentials token 拒；
+//   - 显式声明 accepted=[resource_delegated, resource_client_credentials] ⇒ 新 profile token 可过
+//     （经真实 sdk/rp ResourceVerifier 验签，且 WithResourceRequiredScopes 仍生效：缺 scope →
+//     contract.ErrMissingScope，不是 profile 错）。
+func TestResourceVerifierBuilder_AcceptedProfilesWiring(t *testing.T) {
+	ks, key := newGWTestKeySource(t)
+	const issuer = "https://issuer.example/oidc"
+	const resource = "https://mcp-a.example.test/mcp/v1/tenant-directory"
+	now := time.Now().Unix()
+	tok := signGWTestToken(t, key, "kid-1", jwt.MapClaims{
+		"iss": issuer, "aud": resource, "sub": "sa:machine-1", "tenant_id": "t1",
+		"user_id": "machine-1", "client_id": "sa_machine-1", "scope": "directory.members:read",
+		"token_profile": string(contract.TokenProfileResourceClientCredentials),
+		"exp":           now + 3600, "iat": now,
+	})
+	ctx := context.Background()
+
+	// 默认（未声明 accepted）→ 只 resource_delegated。
+	base, err := resourceVerifierBuilder(ks, issuer, resource, []string{"directory.members:read"}, nil)
+	if err != nil {
+		t.Fatalf("resourceVerifierBuilder(default): %v", err)
+	}
+	if _, err := base.Verify(ctx, tok); err == nil {
+		t.Error("default resource verifier (no accepted profiles) must reject resource_client_credentials")
+	}
+
+	accepted := []contract.TokenProfile{
+		contract.TokenProfileResourceDelegated, contract.TokenProfileResourceClientCredentials,
+	}
+	v, err := resourceVerifierBuilder(ks, issuer, resource, []string{"directory.members:read"}, accepted)
+	if err != nil {
+		t.Fatalf("resourceVerifierBuilder(accepted both): %v", err)
+	}
+	id, err := v.Verify(ctx, tok)
+	if err != nil {
+		t.Fatalf("accepted both: resource_client_credentials token must pass: %v", err)
+	}
+	if !id.IsMachine {
+		t.Error("accepted both: Identity.IsMachine = false, want true (profile-derived)")
+	}
+
+	// WithResourceRequiredScopes 仍生效：验签通过但缺 scope → contract.ErrMissingScope。
+	v2, err := resourceVerifierBuilder(ks, issuer, resource, []string{"directory.roles:read"}, accepted)
+	if err != nil {
+		t.Fatalf("resourceVerifierBuilder(accepted both, other scope): %v", err)
+	}
+	if _, err := v2.Verify(ctx, tok); !errors.Is(err, contract.ErrMissingScope) {
+		t.Errorf("required scope missing: err=%v, want contract.ErrMissingScope", err)
+	}
+}

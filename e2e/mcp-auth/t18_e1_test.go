@@ -910,11 +910,15 @@ func TestT18_VM03_TokenProfileBoundary(t *testing.T) {
 		t.Logf("VM-03 方向① 跳过：MCP_VERIFY_LEGACY_SERVICE_ACCOUNT_TOKEN 未提供（T16 同缺口）；" +
 			"sdk/rp 单测 TestVerify_ResourceProfileRejectsLegacyTokenShapes / TestResourceVerifier_AcceptsOnlyResourceDelegated 覆盖 profile 拒绝")
 	} else {
-		if _, has := decodeJWT(t, legacy).claims["token_profile"]; has {
-			t.Errorf("旧 SA token 不应带 token_profile")
+		// T7 起服务账号 client_credentials 签发的 access token 统一为
+		// token_profile=resource_client_credentials（旧 legacy token_usage=machine 停发）。
+		// 该 token 未被 R1（默认只接受 resource_delegated）声明接受 → 送到 R1 端点仍 401。
+		// 旧 legacy 形态（无 token_profile）被 ResourceVerifier 拒由 sdk/rp 单测覆盖。
+		if tp := claimString(t, decodeJWT(t, legacy).claims, "token_profile"); tp != "resource_client_credentials" {
+			t.Errorf("服务账号 token token_profile=%q，期望 resource_client_credentials（T7 起统一新 profile）", tp)
 		}
 		legacyRes := t18ToolCall(t, h, legacy, t18ToolMembersGet, map[string]any{"userID": f.tenantAUserID})
-		t18RequireUnauthorized(t, legacyRes, "VM-03 旧 SA token 调 R1 server")
+		t18RequireUnauthorized(t, legacyRes, "VM-03 服务账号 token（resource_client_credentials）调只接受 delegated 的 R1 server")
 	}
 
 	// ② R1 的 resource token 送旧 OIDC 保护端点（/v1/auth/me，legacy 默认验签）→ 401；
@@ -970,13 +974,15 @@ func TestT18_VM04_SameIssuerSameAudKeyBoundary(t *testing.T) {
 		if lk := claimString(t, lp.header, "kid"); lk != kid {
 			t.Errorf("旧 SA token kid=%q，期望与 R1 token 同 key kid=%q", lk, kid)
 		}
-		if _, has := lp.claims["token_profile"]; has {
-			t.Errorf("旧 SA token 不应带 token_profile")
+		// T7 起服务账号 token 统一 token_profile=resource_client_credentials（见 VM-03 注释）：
+		// 同 issuer / 同 aud / 同 key 下，R1 资源仍按 profile 拒绝（只接受 resource_delegated）。
+		if tp := claimString(t, lp.claims, "token_profile"); tp != "resource_client_credentials" {
+			t.Errorf("服务账号 token token_profile=%q，期望 resource_client_credentials", tp)
 		}
 		if gotAud := claimAudience(t, lp.claims); len(gotAud) != 1 || gotAud[0] != f.resource {
-			t.Logf("VM-04 旧 SA token aud=%v（期望 R1 audience；若不同则不能证明同 aud）", gotAud)
+			t.Logf("VM-04 服务账号 token aud=%v（期望 R1 audience；若不同则不能证明同 aud）", gotAud)
 		}
-		t18RequireUnauthorized(t, t18ToolCall(t, h, legacy, t18ToolMembersGet, map[string]any{"userID": f.tenantAUserID}), "VM-04 旧 SA token 调 R1 server")
+		t18RequireUnauthorized(t, t18ToolCall(t, h, legacy, t18ToolMembersGet, map[string]any{"userID": f.tenantAUserID}), "VM-04 服务账号 token 调 R1 server")
 	}
 }
 

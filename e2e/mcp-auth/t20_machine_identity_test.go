@@ -37,7 +37,9 @@ package mcpverify
 // 说明：T6 只落骨架，T12 才按实测改断言/回填结果；当前所有用例在无 env 时 SKIP。
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -215,11 +217,99 @@ func truncateJSON(m map[string]any) string {
 // 说明：T6 只落骨架，T12 真跑时按实现补全 body（当前 setup 未实现 → 显式 skip）。
 func TestT20_SetupFixtures(t *testing.T) {
 	t20RequireSetup(t)
-	// T12 按 .dsh/docs/plans/2026-12-24-mcp-auth-machine-identity-acceptance-matrix.md §5 的 fixture
-	// 步骤实现（建 MCP resource → 服务账号 → credential → scope 授权 → 写 MCP_VERIFY_T20_ENV_OUT）。
-	_ = os.Getenv(envT20EnvOut)
-	_ = exec.Command
-	t.Skip("T6 骨架：T20 fixture 创建待 T12 按验收矩阵 §5 实现（MCP_VERIFY_T20_SETUP=1 才走这里）")
+	h := newHarness(t)
+	// 复用 T18 fixture 的租户 A 与 R1（MCP resource，verified/enable/app-bound，3 个 scope 已建）。
+	tenantAID := mustEnv(t, envT18TenantAID, "T18 fixture：租户 A id")
+	tenantAUsername := mustEnv(t, envT18TenantAUser, "T18 fixture：租户 A admin 用户名")
+	tenantAPassword := mustEnv(t, envT18TenantAPass, "T18 fixture：租户 A admin 口令")
+	resource := mustEnv(t, envT18Resource, "T18 fixture：R1 audience")
+	resourceID := mustEnv(t, envT18ResourceID, "T18 fixture：R1 resourceID")
+	scopeGranted := mustEnv(t, envT18ScopeMembers, "T18 fixture：R1 的 members scope（授给 SA）")
+	scopeUnused := mustEnv(t, envT18ScopeRoles, "T18 fixture：R1 的 roles scope（不授给 SA，负向用）")
+	pgContainer := mustEnv(t, envT16PG, "隔离 PG 容器名（service account credential/scope SQL 夹具用）")
+	envOut := mustEnv(t, envT20EnvOut, "T20 fixture env 输出文件路径（.dsh/tmp/.../t20-fixture.env）")
+
+	hTenant := t18TenantHarness(t, h)
+	tenantToken := t18TenantAdminToken(t, h, tenantAUsername, tenantAPassword, tenantAID)
+
+	// 1) 部门树首个节点（创建 machine user 需 primaryDepartmentID）。
+	rawTree := hTenant.apiOK(http.MethodGet, "/v1/tenant/departments/tree", tenantToken, nil)
+	var tree struct {
+		List []struct {
+			DepartmentID string `json:"departmentID"`
+		} `json:"list"`
+	}
+	if err := json.Unmarshal(rawTree, &tree); err != nil || len(tree.List) == 0 {
+		t.Fatalf("租户 A 部门树为空/不可解析：err=%v raw=%s", err, truncate(string(rawTree), 300))
+	}
+
+	// 2) 服务账号（iam_user.user_type=machine；client_id=sa_<iam_user.id>）。
+	saData := hTenant.apiDataMap(http.MethodPost, "/v1/tenant/machine-users", tenantToken, map[string]any{
+		"name": "MCP T20 Machine Identity SA", "description": "T20 machine identity e2e fixture",
+		"primaryDepartmentID": tree.List[0].DepartmentID,
+	})
+	saUserID := dataString(t, saData, "machineUserID")
+	saClientID := "sa_" + saUserID
+	t.Logf("T20 service account created: %s", saUserID)
+
+	// 3) 凭据 + iam_service_account_scope 授权 + iam_user_application（app 准入）。
+	//    管理 API 的 credentials 创建被 gin ShouldBindUri 对 body required 的校验拦住（T18 已记录的
+	//    同一测试 SQL 夹具例外），故照 T18 的 SQL seed。
+	appOut, appErr := exec.Command("docker", "exec", "-i", pgContainer, "psql", "-U", "postgres", "-d", "iam",
+		"-t", "-A", "-c", fmt.Sprintf("SELECT app_id FROM iam_api_resource WHERE id = '%s';", resourceID)).CombinedOutput()
+	if appErr != nil {
+		t.Fatalf("查 R1 的 app_id 失败：%v\n%s", appErr, string(appOut))
+	}
+	appID := strings.TrimSpace(string(appOut))
+	if appID == "" {
+		t.Fatalf("R1(%s) 的 app_id 为空；T20 需要 app-bound MCP resource（app 准入）", resourceID)
+	}
+
+	saSecret := "t20sa" + letterSuffix(t, 12)
+	credID := newUUID(t)
+	saHash := fmt.Sprintf("%x", sha256.Sum256([]byte(saSecret)))
+	saSQL := fmt.Sprintf(`
+INSERT INTO iam_service_account_credential (id, created_at, updated_at, tenant_id, service_account_id, name, credential_type, secret_hash, secret_prefix, public_key_jwk, key_algorithm, expires_at, created_by, updated_by, deleted_by) VALUES ('%s', now(), now(), '%s', '%s', 't20-sa-cred', 'client_secret', '%s', '%s', '{}', '', now() + interval '1 day', '', '', '');
+INSERT INTO iam_service_account_scope (id, tenant_id, service_account_id, resource_id, scope, created_at, updated_at, created_by, updated_by) VALUES ('%s', '%s', '%s', '%s', '%s', now(), now(), '', '');
+INSERT INTO iam_user_application (id, created_at, updated_at, tenant_id, user_id, app_id, status, source, created_by, updated_by, deleted_by) VALUES ('%s', now(), now(), '%s', '%s', '%s', 'enable', 'manual', '', '', '');
+`, credID, tenantAID, saUserID, saHash, saSecret[:8],
+		newUUID(t), tenantAID, saUserID, resourceID, scopeGranted,
+		newUUID(t), tenantAID, saUserID, appID)
+	if out, err := exec.Command("docker", "exec", "-i", pgContainer, "psql", "-U", "postgres", "-d", "iam", "-c", saSQL).CombinedOutput(); err != nil {
+		t.Fatalf("seed T20 SA fixture fail: %v\n%s", err, string(out))
+	}
+
+	// 4) 最小正例确认（client_secret_post 换 token 200）。
+	form := url.Values{
+		"grant_type": {"client_credentials"}, "client_id": {saClientID}, "client_secret": {saSecret},
+		"resource": {resource}, "scope": {scopeGranted},
+	}
+	saRes := h.request(h.client, http.MethodPost, h.protocol(t20TokenEndpointSuffix), []byte(form.Encode()), map[string]string{
+		"Content-Type": "application/x-www-form-urlencoded",
+	})
+	if saRes.status != http.StatusOK {
+		t.Fatalf("T20 SA token 正例失败：HTTP %d %s", saRes.status, truncate(string(saRes.body), 400))
+	}
+
+	// 5) 写 T20 fixture env（含测试 secret，只写 .dsh/tmp，不入库）。
+	lines := []string{
+		"MCP_VERIFY_T20_TENANT_A_ID=" + tenantAID,
+		"MCP_VERIFY_T20_TENANT_A_USERNAME=" + tenantAUsername,
+		"MCP_VERIFY_T20_TENANT_A_PASSWORD=" + tenantAPassword,
+		"MCP_VERIFY_T20_SA_USER_ID=" + saUserID,
+		"MCP_VERIFY_T20_SA_CLIENT_ID=" + saClientID,
+		"MCP_VERIFY_T20_SA_CLIENT_SECRET=" + saSecret,
+		"MCP_VERIFY_T20_SA_CREDENTIAL_ID=" + credID,
+		"MCP_VERIFY_T20_RESOURCE_ID=" + resourceID,
+		"MCP_VERIFY_T20_RESOURCE=" + resource,
+		"MCP_VERIFY_T20_SCOPE_GRANTED=" + scopeGranted,
+		"MCP_VERIFY_T20_SCOPE_UNUSED=" + scopeUnused,
+		"MCP_VERIFY_T20_MCP_PATH=/mcp/v1/tenant-directory",
+	}
+	if err := os.WriteFile(envOut, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatalf("写 T20 fixture env 失败：%v", err)
+	}
+	t.Logf("T20 fixture env written: %s", envOut)
 }
 
 // ---------------------------------------------------------------------------
@@ -379,6 +469,10 @@ func TestT20_M05_DelegatedBaselineRegression(t *testing.T) {
 //   - 显式声明 AcceptedTokenProfiles=[resource_delegated, resource_client_credentials] 的
 //     fixture resource：resource_client_credentials token 可过 ResourceVerifier；
 //   - WithResourceRequiredScopes 的 403 insufficient_scope 保持（验签通过但缺 scope）。
+//
+// e2e 侧只做「默认不变」的黑盒旁证：现有 3 个 resource 未 opt-in → 服务账号 token 必须 401。
+// 「显式 accepted 后机器 token 可过」的接线由 sdk/rp 单测（T1）与 pkg/appassembly/mcp
+// runtime 单测（T3）+ apps/gateway/app 的 resourceVerifierBuilder 单测（T12 补）覆盖。
 func TestT20_M06_McpRuntimeAcceptedProfiles(t *testing.T) {
 	t20RequireFlow(t)
 	h := newHarness(t)
@@ -387,13 +481,15 @@ func TestT20_M06_McpRuntimeAcceptedProfiles(t *testing.T) {
 	body, status := t20ClientCredentials(t, h, f, f.resource, f.scopeGranted)
 	tok := t20RequireTokenOK(t, body, status, "M06 client_credentials")
 
-	// 显式声明 accepted 的 fixture resource：/mcp/v1 请求应通过验签（tools/list 成功）。
+	// f.mcpPath 是现有 /mcp/v1/tenant-directory：未声明 AcceptedTokenProfiles → 只接受
+	// resource_delegated → resource_client_credentials token 401（不默认放开机器 profile）。
 	res := t18RPCRequest(t, h, tok, f.mcpPath, "tools/list", nil)
-	if res.status != http.StatusOK {
-		t.Fatalf("M06 accepted-profile resource 期望 200，实际 %d：%s", res.status, truncate(string(res.raw), 300))
+	if res.status != http.StatusUnauthorized {
+		t.Fatalf("M06 未 opt-in 的现有 resource 期望 401（默认只接受 resource_delegated），实际 %d：%s",
+			res.status, truncate(string(res.raw), 300))
 	}
-	if res.body == nil || res.body["error"] != nil {
-		t.Fatalf("M06 tools/list JSON-RPC 失败：%s", truncate(string(res.raw), 300))
+	if res.body != nil && res.body["result"] != nil {
+		t.Fatalf("M06 401 响应不得带 JSON-RPC result：%s", truncate(string(res.raw), 300))
 	}
 }
 
@@ -505,7 +601,53 @@ func TestT20_M09_NegativeMatrix(t *testing.T) {
 // 前端断言在 E 的 frontend 测试。无 env → skip。
 func TestT20_M10_FrontendReadFields(t *testing.T) {
 	t20RequireFlow(t)
-	t.Skip("M10 前端断言在 E 的 frontend 测试；e2e 只读旁证 GET .../machine-users/{id}/scopes 三字段待 T12 补")
+	h := newHarness(t)
+	f := t20LoadFixture(t)
+	hTenant := t18TenantHarness(t, h)
+	tenantToken := t18TenantAdminToken(t, h, f.tenantAUsername, f.tenantAPassword, f.tenantAID)
+
+	raw := hTenant.apiOK(http.MethodGet, "/v1/tenant/machine-users/"+f.saUserID+"/scopes", tenantToken, nil)
+	var items []struct {
+		ResourceID         string `json:"resourceID"`
+		ResourceKind       string `json:"resourceKind"`
+		VerificationStatus string `json:"verificationStatus"`
+		ScopeCatalog       []struct {
+			Code   string `json:"code"`
+			Status string `json:"status"`
+		} `json:"scopeCatalog"`
+	}
+	if err := json.Unmarshal(raw, &items); err != nil {
+		t.Fatalf("M10 GET scopes 响应不可解析：%v raw=%s", err, truncate(string(raw), 300))
+	}
+	found := false
+	for _, it := range items {
+		if it.ResourceID != f.resourceID {
+			continue
+		}
+		found = true
+		if it.ResourceKind != "mcp" {
+			t.Errorf("M10 resourceKind=%q，期望 mcp", it.ResourceKind)
+		}
+		if it.VerificationStatus != "verified" {
+			t.Errorf("M10 verificationStatus=%q，期望 verified", it.VerificationStatus)
+		}
+		if len(it.ScopeCatalog) == 0 {
+			t.Errorf("M10 MCP 资源的 scopeCatalog 为空（期望来自 iam_api_resource_scope 的启用目录）")
+		}
+		seen := map[string]bool{}
+		for _, sc := range it.ScopeCatalog {
+			seen[sc.Code] = true
+			if sc.Code == f.scopeGranted && sc.Status != "enable" {
+				t.Errorf("M10 scopeCatalog[%s].status=%q，期望 enable", sc.Code, sc.Status)
+			}
+		}
+		if !seen[f.scopeGranted] {
+			t.Errorf("M10 scopeCatalog 未包含已授 scope %q（catalog=%v）", f.scopeGranted, it.ScopeCatalog)
+		}
+	}
+	if !found {
+		t.Fatalf("M10 GET scopes 未返回 fixture 资源 %s（items=%d）", f.resourceID, len(items))
+	}
 }
 
 // ---------------------------------------------------------------------------
