@@ -155,6 +155,16 @@ func (c *metricsCloser) Close() error {
 }
 
 // verifierBuilder 用 sdk/rp 构造 contract.Verifier（装配层注入，pkg 不 import sdk）。
+//
+// 有 audiences 的调用（console 组按 app 收紧 aud、directory 域用 conf.OIDC.Audiences）
+// 显式接受「legacy + resource_client_credentials」：服务账号 client_credentials token
+// 换为 token_profile=resource_client_credentials 后，OIDCAuth 中间件仍需能验签（M11）。
+// 通用 Verifier 默认只 legacy、不自动接受新 profile，故必须显式写出完整集合。
+//
+// 无 audiences 的调用（auth 自身 /v1/auth/* 业务组：appassembly.authVerifierBuilder
+// 以 audiences=nil 调本函数）不能带上资源 profile——sdk/rp 的 expectedTokenProfiles
+// 要求资源 profile 必须配 WithAudiences（否则每次 Verify 都 ErrVerifierConfig → 全 401）；
+// 该组机器 token 由 machine token boundary 拦。门控与 apps/auth 的 verifierBuilder 一致。
 func verifierBuilder(ks contract.KeySource, issuer string, audiences []string) contract.Verifier {
 	var opts []rp.VerifierOption
 	if issuer != "" {
@@ -162,6 +172,8 @@ func verifierBuilder(ks contract.KeySource, issuer string, audiences []string) c
 	}
 	if len(audiences) > 0 {
 		opts = append(opts, rp.WithAudiences(audiences...))
+		opts = append(opts, rp.WithTokenProfiles(
+			contract.TokenProfileLegacy, contract.TokenProfileResourceClientCredentials))
 	}
 	return rp.NewVerifier(ks, opts...)
 }
