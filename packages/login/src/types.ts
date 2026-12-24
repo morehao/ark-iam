@@ -95,3 +95,67 @@ export interface OIDCLoginConfigResp {
   appLogoURL?: string
   appHomepageURL?: string
 }
+
+// ==================== 资源委托授权 · 同意页（T5 草案） ====================
+// 说明：与 `@ark-iam/types/src/mcpAuth.ts` 的 `ResourceConsent*` DTO 字段同名同形。
+// 按本包既有约定（见文件头），`@ark-iam/login` 是自足模块、不依赖 `@ark-iam/types`，
+// 故在此保留一份结构定义；T15 若收敛为共享类型，需同时调整 package.json 依赖与 lockfile。
+
+/** 同意决定（POST /oauth/resource/consent）：approve-同意 / deny-拒绝。 */
+export type ResourceConsentDecision = 'approve' | 'deny'
+
+/** 同意形态：first-首次同意 / expand-范围变化（新增权限）再确认。 */
+export type ResourceConsentMode = 'first' | 'expand'
+
+/** 授权记录的客户端种类：registered-预注册 / cimd-CIMD 自声明。 */
+export type ResourceConsentClientKind = 'registered' | 'cimd'
+
+/** 同意页 scope 行（请求范围只能来自服务端授权事务）。 */
+export interface ResourceConsentScopeItem {
+  code: string
+  name: string
+  description: string
+  /** 本次授权请求是否请求该 scope；未请求的置灰展示、不参与同意 */
+  requested: boolean
+  /** 既有同意里是否已包含（expand 时标「已授权」） */
+  alreadyGranted: boolean
+}
+
+/** GET /oauth/resource/consent 下发的只读授权事务快照。 */
+export interface ResourceConsentContext {
+  /** 一次性同意令牌：POST 原样回传；绑定会话 / 授权请求 / scope / 过期时间 */
+  consentToken: string
+  clientID: string
+  clientKind: ResourceConsentClientKind
+  clientName: string
+  /** 客户端来源 host（CIMD 文档 host / 预注册来源；仅展示，不可信） */
+  clientSource: string
+  tenantID: string
+  tenantName: string
+  personID: string
+  personName: string
+  personAccount: string
+  resourceID: string
+  resourceName: string
+  /** 规范 URI（audience） */
+  resourceURI: string
+  resourceOwner: string
+  /** 同意页品牌字段（空串 = 回落 IAM 默认） */
+  resourceDescription: string
+  resourceLogoURL: string
+  resourceTermsURL: string
+  resourcePrivacyURL: string
+  scopes: ResourceConsentScopeItem[]
+  mode: ResourceConsentMode
+}
+
+export interface ResourceConsentSubmitReq {
+  consentToken: string
+  /** 页面只能提交同意/拒绝决定；scope 以服务端授权事务为准，不能扩大授权 */
+  decision: ResourceConsentDecision
+}
+
+export interface ResourceConsentSubmitResp {
+  /** 继续授权流程的跳转 URL（成功带 code + iss，拒绝/错误带 OAuth error） */
+  continueURL: string
+}

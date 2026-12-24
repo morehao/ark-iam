@@ -616,3 +616,45 @@ describe('公共客户端不提供密钥入口', () => {
     ).not.toBeInTheDocument()
   })
 })
+
+/**
+ * V2：application_client.allow_resource_authorization（字符串枚举 enable/disable，默认 disable）。
+ * 只有启用且配置满足的预注册客户端才可发起 resource_delegated 授权；不能把 'disable' 当真值。
+ */
+describe('客户端 allow_resource_authorization（资源委托授权开关）', () => {
+  it('详情页显式按 enable 判定：enable → 允许；缺省 → 不允许', async () => {
+    mockGetOAuthClientDetail.mockResolvedValue({ ...detail, allowResourceAuthorization: 'enable' })
+    renderApp(oauthClientDetailPath(clients[0].applicationClientID))
+
+    const enabledRow = (await screen.findByText('允许资源委托授权')).closest('tr') as HTMLElement
+    expect(within(enabledRow).getByText('允许')).toBeInTheDocument()
+  })
+
+  it('详情页缺省（旧后端未回传）按 disable 展示「不允许」', async () => {
+    renderApp(oauthClientDetailPath(clients[0].applicationClientID))
+
+    const row = (await screen.findByText('允许资源委托授权')).closest('tr') as HTMLElement
+    expect(within(row).getByText('不允许')).toBeInTheDocument()
+  })
+
+  it('列表展示资源委托状态（缺省不允许），编辑弹窗回显开关并随更新请求提交', async () => {
+    mockGetOAuthClientDetail.mockResolvedValue({ ...detail, allowResourceAuthorization: 'enable' })
+    renderApp(OAUTH_CLIENT_LIST_PATH)
+
+    expect((await screen.findAllByText('资源委托')).length).toBeGreaterThan(0)
+    expect(screen.getAllByText('不允许').length).toBeGreaterThan(0)
+
+    fireEvent.click(screen.getAllByText('编辑')[0])
+    await screen.findByDisplayValue('http://localhost:4001/auth/callback')
+    const modal = document.querySelector('.ant-modal') as HTMLElement
+    const switches = within(modal).getAllByRole('switch')
+    // 既有断言依赖前两个开关顺序：强制 PKCE / 需要 auth_time；新开关排在后面
+    expect(switches[2]).toHaveAttribute('aria-checked', 'true')
+
+    fireEvent.click(switches[2])
+    fireEvent.click(modal.querySelector('.ant-modal-footer .ant-btn-primary') as HTMLElement)
+    await waitFor(() => expect(mockUpdateOAuthClient).toHaveBeenCalledTimes(1))
+    const payload = mockUpdateOAuthClient.mock.calls[0][0] as Record<string, unknown>
+    expect(payload.allowResourceAuthorization).toBe('disable')
+  })
+})

@@ -1,9 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Alert, Button, Form, Input, Modal, Select, Space, Table, Tag, message } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { EditOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
+import {
+  EditOutlined,
+  PlusOutlined,
+  ReloadOutlined,
+  SafetyCertificateOutlined,
+  SearchOutlined,
+} from '@ant-design/icons'
 import {
   actionColumn,
+  COUNT_COL_WIDTH,
   NAME_COL_WIDTH,
   PageContainer,
   StatCard,
@@ -12,12 +19,23 @@ import {
   StatusSwitch,
   tableScrollX,
   TAG_COL_WIDTH,
+  TEXT_COL_WIDTH,
   textColumn,
   timeColumn,
   tokens,
 } from '@ark-iam/ui'
 import type { PlatformApiResourceItem } from '@ark-iam/types'
-import { createPlatformApiResource, getApplicationPageList, getPlatformApiResourceList, updatePlatformApiResource } from '@ark-iam/api'
+import {
+  createPlatformApiResource,
+  createPlatformApiResourceScope,
+  deletePlatformApiResourceScope,
+  getApplicationPageList,
+  getPlatformApiResourceList,
+  getPlatformApiResourceScopes,
+  updatePlatformApiResource,
+  updatePlatformApiResourceScope,
+} from '@ark-iam/api'
+import { ScopeDrawer } from '../../../mcp/ScopeDrawer'
 
 type ResourceStatus = 'enable' | 'disable'
 
@@ -29,8 +47,10 @@ interface ResourceFormValues {
 }
 
 /**
- * 平台管理 → API 资源（/api-resources）：维护服务账号可请求的 resource audience 目录。
+ * 平台管理 → API 资源（/api-resources）：维护服务账号可请求的 resource audience 目录，
+ * 并提供每个资源的 scope 定义入口（V1 iam_api_resource_scope）。
  * audience 大小写敏感、按字节精确匹配，创建后不可改；新资源必须绑定应用（app-less 仅内置种子可写）。
+ * MCP 资源的日常登记归租户台「自有资源」；本页保留内置资源与平台兜底。
  */
 export default function ApiResourcePage() {
   const [data, setData] = useState<PlatformApiResourceItem[]>([])
@@ -38,6 +58,7 @@ export default function ApiResourcePage() {
   const [total, setTotal] = useState(0)
   const [keyword, setKeyword] = useState('')
   const [statusFilter, setStatusFilter] = useState<ResourceStatus | undefined>()
+  const [scopeTarget, setScopeTarget] = useState<PlatformApiResourceItem | null>(null)
 
   const fetchData = useCallback(async () => {
     setLoading(true)
@@ -141,7 +162,7 @@ export default function ApiResourcePage() {
 
   const columns: ColumnsType<PlatformApiResourceItem> = [
     textColumn<PlatformApiResourceItem>({ title: '名称', dataIndex: 'name', width: NAME_COL_WIDTH }),
-    textColumn<PlatformApiResourceItem>({ title: 'audience', dataIndex: 'audience', width: NAME_COL_WIDTH, monospace: true }),
+    textColumn<PlatformApiResourceItem>({ title: 'audience', dataIndex: 'audience', width: TEXT_COL_WIDTH, monospace: true }),
     {
       title: '绑定应用',
       dataIndex: 'appName',
@@ -149,6 +170,13 @@ export default function ApiResourcePage() {
       width: TAG_COL_WIDTH,
       render: (_: string, record) =>
         record.appName ? <Tag color="blue">{record.appName}</Tag> : <Tag>内置 · 不绑定</Tag>,
+    },
+    {
+      title: 'scope 定义',
+      dataIndex: 'scopeCount',
+      key: 'scopeCount',
+      width: COUNT_COL_WIDTH,
+      render: (v: number | undefined) => <span>{v == null ? '-' : `${v} 个`}</span>,
     },
     {
       title: '状态',
@@ -173,9 +201,10 @@ export default function ApiResourcePage() {
     timeColumn<PlatformApiResourceItem>({ title: '创建时间', dataIndex: 'createdAt' }),
     timeColumn<PlatformApiResourceItem>({ title: '更新时间', dataIndex: 'updatedAt' }),
     actionColumn<PlatformApiResourceItem>({
-      max: 1,
+      max: 2,
       variant: 'icon',
       actions: (record) => [
+        { key: 'scope', label: 'scope', icon: <SafetyCertificateOutlined />, onClick: () => setScopeTarget(record) },
         { key: 'edit', label: '编辑', icon: <EditOutlined />, onClick: () => openEdit(record) },
       ],
     }),
@@ -231,6 +260,13 @@ export default function ApiResourcePage() {
           </Space>
         }
       >
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 14 }}
+          message="scope 定义是资源权限的唯一白名单"
+          description="「scope」入口维护该资源的 scope 定义（code / 展示名 / 描述 / 状态）。MCP 资源的日常登记归租户台「自有资源」；平台台保留内置资源与兜底。停用 scope 会同步收缩已有同意。"
+        />
         <Table<PlatformApiResourceItem>
           rowKey="apiResourceID"
           columns={columns}
@@ -329,6 +365,26 @@ export default function ApiResourcePage() {
           <div style={{ color: tokens.textSecondary, fontSize: 12 }}>audience 与绑定应用创建后不可修改。</div>
         </Form>
       </Modal>
+      <ScopeDrawer
+        open={!!scopeTarget}
+        resourceKey={scopeTarget?.apiResourceID ?? ''}
+        resourceName={scopeTarget?.name ?? ''}
+        resourceAudience={scopeTarget?.audience ?? ''}
+        onClose={() => setScopeTarget(null)}
+        loadScopes={() => getPlatformApiResourceScopes(scopeTarget?.apiResourceID ?? '')}
+        createScope={async (input) => {
+          await createPlatformApiResourceScope({ resourceID: scopeTarget?.apiResourceID ?? '', ...input })
+          await fetchData()
+        }}
+        updateScope={async (input) => {
+          await updatePlatformApiResourceScope({ resourceID: scopeTarget?.apiResourceID ?? '', ...input })
+          await fetchData()
+        }}
+        deleteScope={async (scopeID) => {
+          await deletePlatformApiResourceScope(scopeTarget?.apiResourceID ?? '', scopeID)
+          await fetchData()
+        }}
+      />
     </>
   )
 }
