@@ -82,15 +82,28 @@ func TestPersonID(t *testing.T) {
 }
 
 func TestTokenUsageMachine(t *testing.T) {
-	assert.True(t, (&TokenClaims{TokenUsage: TokenUsageMachine}).IsMachine())
+	// token_usage 不再是 IsMachine 的判据：只有 token_profile=resource_client_credentials 的
+	// 令牌才是机器身份；旧 legacy token_usage=machine 令牌不再被判为 machine。
+	assert.False(t, (&TokenClaims{TokenUsage: TokenUsageMachine}).IsMachine(),
+		"legacy token_usage=machine 不再是机器身份判据")
 	assert.False(t, (&TokenClaims{}).IsMachine())
+	assert.True(t, (&TokenClaims{TokenProfile: TokenProfileResourceClientCredentials}).IsMachine())
+	assert.False(t, (&TokenClaims{TokenProfile: TokenProfileResourceDelegated}).IsMachine())
+	assert.False(t, (&TokenClaims{TokenProfile: TokenProfileLegacy}).IsMachine())
 }
 
 func TestTokenProfile(t *testing.T) {
 	assert.True(t, TokenProfileLegacy.IsValid())
 	assert.True(t, TokenProfileResourceDelegated.IsValid())
-	for _, bad := range []TokenProfile{"", "resource", "delegated", "RESOURCE_DELEGATED"} {
+	assert.True(t, TokenProfileResourceClientCredentials.IsValid())
+	assert.Equal(t, TokenProfile("resource_client_credentials"), TokenProfileResourceClientCredentials,
+		"新 profile 的字面量是契约的一部分")
+	assert.False(t, TokenProfileLegacy.IsResourceProfile())
+	assert.True(t, TokenProfileResourceDelegated.IsResourceProfile())
+	assert.True(t, TokenProfileResourceClientCredentials.IsResourceProfile())
+	for _, bad := range []TokenProfile{"", "resource", "delegated", "RESOURCE_DELEGATED", "resource_client_credential"} {
 		assert.False(t, bad.IsValid(), "未知 profile 必须判非法: %q", bad)
+		assert.False(t, bad.IsResourceProfile())
 	}
 
 	t.Run("missing claim is legacy", func(t *testing.T) {
@@ -104,6 +117,10 @@ func TestTokenProfile(t *testing.T) {
 	t.Run("resource delegated", func(t *testing.T) {
 		assert.Equal(t, TokenProfileResourceDelegated,
 			(&TokenClaims{TokenProfile: TokenProfileResourceDelegated}).EffectiveTokenProfile())
+	})
+	t.Run("resource client credentials", func(t *testing.T) {
+		assert.Equal(t, TokenProfileResourceClientCredentials,
+			(&TokenClaims{TokenProfile: TokenProfileResourceClientCredentials}).EffectiveTokenProfile())
 	})
 	t.Run("unknown passes through for verifier to reject", func(t *testing.T) {
 		unknown := TokenProfile("future_profile")
@@ -236,10 +253,11 @@ func TestTokenClaimsGroupsJSON(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &decoded))
 	assert.Equal(t, []string{"operator", "viewer"}, decoded.Groups)
 
-	// 机器 token 的完整 wire 形态：sub=sa:<id> + groups 可被 TokenClaims 解析。
+	// 机器 token 的完整 wire 形态：sub=sa:<id> + token_profile=resource_client_credentials
+	// + groups 可被 TokenClaims 解析（新契约不写 token_usage）。
 	var machine TokenClaims
 	require.NoError(t, json.Unmarshal([]byte(`{
-		"sub":"sa:user-1","token_usage":"machine","scope":"app.write","groups":["operator"]
+		"sub":"sa:user-1","token_profile":"resource_client_credentials","scope":"app.write","groups":["operator"]
 	}`), &machine))
 	assert.Equal(t, "sa:user-1", machine.Subject)
 	assert.True(t, machine.IsMachine())

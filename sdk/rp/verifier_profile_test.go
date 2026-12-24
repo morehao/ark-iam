@@ -110,7 +110,10 @@ func TestVerify_DefaultPolicyAcceptsOnlyLegacy(t *testing.T) {
 		assert.Equal(t, contract.TokenProfileLegacy, id.TokenProfile)
 		assert.Equal(t, "person-1", id.PersonID)
 	})
-	t.Run("old service account token passes as legacy", func(t *testing.T) {
+	t.Run("old service account token is no longer a machine identity", func(t *testing.T) {
+		// D8：token_usage 不再是判据，IsMachine 由 token_profile 推导。
+		// 旧 legacy 服务账号令牌（token_usage=machine、无 token_profile）既无 person sub、
+		// 也无 resource_client_credentials profile → 既非 person 也非 machine → 被拒。
 		token := legacyAccessToken(t, k, testResourceURI, func(c jwt.MapClaims) {
 			c["sub"] = "sa:machine-user-1"
 			c["token_usage"] = string(contract.TokenUsageMachine)
@@ -118,10 +121,9 @@ func TestVerify_DefaultPolicyAcceptsOnlyLegacy(t *testing.T) {
 			c["user_id"] = "machine-user-1"
 			delete(c, "person_id")
 		})
-		id, err := v.Verify(context.Background(), token)
-		require.NoError(t, err)
-		assert.True(t, id.IsMachine)
-		assert.Equal(t, contract.TokenProfileLegacy, id.TokenProfile)
+		_, err := v.Verify(context.Background(), token)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, contract.ErrMissingClaim)
 	})
 	t.Run("explicit legacy claim passes", func(t *testing.T) {
 		token := legacyAccessToken(t, k, testAudience, func(c jwt.MapClaims) {

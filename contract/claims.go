@@ -37,12 +37,27 @@ const (
 	// 该 profile 的令牌必须使用 RFC 9068 JWT profile（header typ=at+jwt）并满足
 	// tenant_id / user_id（租户成员）/ 自然人 subject / scope 等资源侧必需 claim。
 	TokenProfileResourceDelegated TokenProfile = "resource_delegated"
+	// TokenProfileResourceClientCredentials 是服务账号经 OAuth Client Credentials
+	// （grant_type=client_credentials）签发的资源 access token 的 profile。
+	// 该 profile 的令牌必须使用 RFC 9068 JWT profile（header typ=at+jwt），主体是
+	// 服务账号（sub=sa:<iam_user.id>），带 tenant_id / client_id / scope；
+	// 不写 token_usage、不写 person_id；不要求 token_usage。
+	TokenProfileResourceClientCredentials TokenProfile = "resource_client_credentials"
 )
 
 // IsValid 报告 p 是否为契约已知的 profile。空值表示"未声明"（等价 legacy），
 // 不由本方法判定；调用方应结合 EffectiveTokenProfile 使用。
 func (p TokenProfile) IsValid() bool {
-	return p == TokenProfileLegacy || p == TokenProfileResourceDelegated
+	return p == TokenProfileLegacy || p == TokenProfileResourceDelegated || p == TokenProfileResourceClientCredentials
+}
+
+// IsResourceProfile 报告 p 是否为「资源 access token」的 profile：
+// resource_delegated 或 resource_client_credentials。两种资源 profile 共用
+// typ=at+jwt / iss 精确 / aud 唯一 / scope 非空等资源侧不变量，但主体语义不同
+// （自然人委托 vs 服务账号），验签入口必须以显式 profile 集合选定接受面；
+// legacy（含没有 token_profile claim 的旧令牌）永远不是资源 profile。
+func (p TokenProfile) IsResourceProfile() bool {
+	return p == TokenProfileResourceDelegated || p == TokenProfileResourceClientCredentials
 }
 
 // claim 名常量：签发与校验两侧共用，禁止在任何一侧裸写字面量。
@@ -228,9 +243,14 @@ func (c *TokenClaims) PersonID() string {
 	return pid
 }
 
-// IsMachine 判断该 token 是否为机器凭证签发。
+// IsMachine 判断该 token 是否为机器身份签发（服务账号经 client_credentials）。
+//
+// 判据由已验证的 token_profile 推导：只有 token_profile=resource_client_credentials 的
+// 令牌是机器凭证（token_usage 不再是判据；新 profile 的机器令牌不写 token_usage）。
+// 旧 legacy 服务账号令牌（token_usage=machine）不是此契约下的机器身份——它归 legacy，
+// 资源侧按 ErrTokenProfileMismatch 拒绝，不再进入任何 machine 判定。
 func (c *TokenClaims) IsMachine() bool {
-	return c != nil && c.TokenUsage == TokenUsageMachine
+	return c != nil && c.EffectiveTokenProfile() == TokenProfileResourceClientCredentials
 }
 
 // EffectiveTokenProfile 返回令牌的有效 profile：没有 token_profile claim 的旧令牌

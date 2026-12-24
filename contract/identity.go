@@ -12,12 +12,14 @@ import (
 //   - TenantID：claim tenant_id，租户作用域与审计隔离键
 //   - UserID：claim user_id = user.id，**审计主键**（与 IAM 自身 created_by 口径一致）
 //   - ClientID：aud 命中的本应用 client_id
-//   - IsMachine：token_usage=machine
+//   - IsMachine：由已验证的 TokenProfile == TokenProfileResourceClientCredentials 推导
+//     （token_usage 不再是判据）
 //   - SessionID：sid，用于按会话作废与 back-channel 登出匹配
 //   - Scopes：标准 scope 声明（空格分隔），用于目录 API 等 M2M 权限判定
 //   - Groups：服务账号在 resource.app_id 下的角色 code 去重集合（仅 app-bound 资源）
 //   - TokenProfile：令牌 profile；旧令牌无 token_profile claim 时为 legacy，
-//     MCP 用户委托令牌为 resource_delegated（必须由显式资源入口校验）
+//     MCP 用户委托令牌为 resource_delegated，服务账号 client_credentials 令牌为
+//     resource_client_credentials（必须由显式资源入口校验）
 type Identity struct {
 	PersonID     string
 	TenantID     string
