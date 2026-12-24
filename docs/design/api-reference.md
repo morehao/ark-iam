@@ -87,7 +87,7 @@ flowchart LR
 
 | 通道 | 使用方 | 说明 |
 |---|---|---|
-| `Authorization: Bearer <access_token>` | 登录用户（前端）/ 服务账号（机器）/ 服务端到服务端 | 唯一鉴权通道。OIDC JWT：人令牌 `sub=person:<id>`；**服务账号机器令牌** `sub=sa:<iam_user.id>`、`token_usage=machine`，由 `POST /oidc/oauth/token` 的 `grant_type=client_credentials` 签发（见 §3.4）。私有声明口径见 §2.2 |
+| `Authorization: Bearer <access_token>` | 登录用户（前端）/ 服务账号（机器）/ 服务端到服务端 | 唯一鉴权通道。OIDC JWT：人令牌 `sub=person:<id>`；**服务账号机器令牌** `sub=sa:<iam_user.id>`、`token_profile=resource_client_credentials`，由 `POST /oidc/oauth/token` 的 `grant_type=client_credentials` 签发（见 §3.4）。私有声明口径见 §2.2 |
 
 **不再有第二条鉴权通道**：`x-api-key` 直连（含 `Authorization: Bearer <原始 API Key>`）已删除，旧 API Key 一律 401。
 
@@ -103,14 +103,14 @@ flowchart LR
 
 | 声明 | 含义 |
 |---|---|
-| `sub` | 人令牌为 `person:<personID>`；**服务账号机器令牌（`token_usage=machine`）为 `sa:<iam_user.id>`**（`contract.ServiceAccountSubjectPrefix` / `ParseServiceAccountSubject`） |
+| `sub` | 人令牌为 `person:<personID>`；**服务账号机器令牌（`token_profile=resource_client_credentials`）为 `sa:<iam_user.id>`**（`contract.ServiceAccountSubjectPrefix` / `ParseServiceAccountSubject`） |
 | `user_id` | **审计操作者的唯一口径**。人令牌 = `user.id`（与 IAM 自身 `created_by`/`updated_by` 同口径）；**服务账号机器令牌 = `iam_user.id`（服务账号 id）** |
 | `person_id` | 自然人 ID（与 `sub` 的 `person:` 前缀同源，便于下游无库访问识别主体）；机器令牌无此声明 |
 | `sid` | SSO 中心会话标识，用于按会话作废与 back-channel 登出匹配；机器令牌无此声明 |
 | `tenant_id` | 租户作用域。**不是令牌有效性条件**：签发侧在「自然人 → 租户映射不唯一」时**不写**该 claim，验签照常通过、身份里的租户为空。需要租户作用域的下游接口必须自行判定并返回自己的业务错误码，不得让 `dbclient.ErrTenantScopeMissing` 冒成 500 |
 | `client_id` | 令牌所属客户端；服务账号机器令牌为 **`sa_<iam_user.id>`**（OAuth client 标识，不再是 key prefix） |
-| `token_usage` | `machine` 表示**服务账号机器令牌**（`grant_type=client_credentials` 签发）；缺省为自然人令牌 |
-| `token_profile` | **access token 的签发 profile**（`contract.TokenProfile`）。资源委托 access token 显式携带 `resource_delegated`；旧 OIDC / 服务账号 access token **没有该 claim**（有效值按 `legacy` 处理；旧令牌格式不回填）。显式 `""` 或未知值属于非法 profile（fail-closed） |
+| `token_usage` | **已退出授权判据**（T8）：新契约不写该 claim（`grant_type=client_credentials` 的服务账号 token 以 `token_profile=resource_client_credentials` 标识）；仅旧 legacy 令牌可能携带，`sdk/rp` 不再以它判 `IsMachine` |
+| `token_profile` | **access token 的签发 profile**（`contract.TokenProfile`）。`resource_delegated`（用户委托）/ `resource_client_credentials`（服务账号 client_credentials）显式携带；旧 OIDC access token 没有该 claim（有效值按 `legacy` 处理；旧令牌格式不回填）。显式 `""` 或未知值属于非法 profile（fail-closed） |
 | `scope` | 标准 OAuth scope（空格分隔，RFC 6749 §3.3）；**机器令牌**的 `scope` = 请求的 scope 集合（必须是授权子集；空则省略或为空串）；**资源委托令牌**的 `scope` = 该 grant 的 scopes（含 `offline_access` 时一并出现；至少一个资源 scope）；目录 API / MCP 资源等权限据此判定，接收方必须显式用 `Identity.HasScope` 校验 |
 | `groups` | **服务账号在 `aud` 对应应用内的角色 code 去重集合**（JSON `[]string`，字典序；**仅 app-bound 资源**出现，空集合省略，custom role（code 空）不出现）；下游用 `Identity.HasGroup` / `RequireScopeAndGroup` 校验 |
 
@@ -256,7 +256,7 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 > **private_key_jwt 断言校验（RFC 7523 最小规则）**：只信存储公钥（`kid=credential.id`），断言头 `alg` 必须精确等于存储 `keyAlgorithm`，出现 `jwk`/`jku`/`x5u`/`x5c` 拒绝；校验签名、`iss == sub == client_id`、`aud` 必须等于本次请求 Host 对应的 token endpoint 绝对 URL（精确字符串）、`exp` 晚于当下且不晚于 now+5 分钟、`iat` 若出现不得晚于 now+60s、`jti` 非空 ≤128 字符；通过后单条原子 `SET oidc:client_assertion:<credentialID>:<jti> 1 NX EX <ceil(exp-now)，至少1秒>` 占位，失败或 Redis 错误 fail-closed `invalid_client`，签名失败不得写 `jti`。
 > **状态与吊销窗口**：服务账号/租户状态、凭据状态、resource、scope、应用准入、角色都在**签发时**判定；停用/撤销对**新令牌**立即生效，已签发令牌无状态有效到 `exp`（最多 900 秒），不做每请求 introspection。**管理面仍是业务信封**（HTTP 200 + `pkg/code`），不要与上述 OAuth 端点错误混用。
 >
-> **profile 边界**：`client_credentials` 机器令牌**没有 `token_profile`**（有效 profile = legacy），也不会写 `token_profile=resource_delegated`；即使其 `aud` 等于某个 MCP 资源的 `audience`，**也不能**用于访问 MCP 资源（资源验签入口按 profile 拒绝）。资源 profile 不改变服务账号的 `resource`/scope 规则与 `token_usage=machine` 语义；`client_credentials` 请求永远不会进入资源 profile。
+> **profile 边界**：`client_credentials` 机器令牌自 T7 起统一 `token_profile=resource_client_credentials`（`typ=at+jwt`、`sub=sa:<id>`、无 `token_usage` / `person_id`）；它**不是** `resource_delegated`，默认只接受 `resource_delegated` 的 MCP 资源验签入口仍拒（除非该资源显式 `WithAcceptedTokenProfiles` 声明接受它）。`resource_client_credentials` 走普通 API 时，调用方 `sdk/rp.Verifier` 需显式 `WithTokenProfiles(legacy, resource_client_credentials)`；`client_credentials` 请求永远不会进入资源委托 profile。
 
 ### 3.5 资源委托授权（MCP 用户委托授权，`resource_delegated` profile）
 

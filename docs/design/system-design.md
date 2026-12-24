@@ -832,21 +832,21 @@ sequenceDiagram
 
     RP->>OP: POST /oidc/oauth/token<br/>（code + PKCE verifier）
     OP->>OP: 校验授权码、PKCE、client 认证
-    OP->>OP: 签发 id_token（RS256）+ access_token（RS256，<br/>含 tenant_id/user_id/client_id/token_usage）
+    OP->>OP: 签发 id_token（RS256）+ access_token（RS256，<br/>含 tenant_id/user_id/client_id）
     OP->>RD: 写入 access token 元数据（iam:oidc:at:meta:*）
     OP-->>RP: 令牌
     RP->>API: GET /v1/...（Authorization: Bearer access_token）
     API->>API: OIDC 鉴权中间件：验签（RS256）→<br/>校验 iss/aud → 解析 personID/tenantID
     API->>RD: （可选）SSO 会话活性校验<br/>HasActiveSession（登出即失效）
-    alt 服务账号机器令牌（token_usage=machine，grant_type=client_credentials）
-        API->>API: 跳过 SSO 会话活性校验（token_usage=machine）
+    alt 服务账号机器令牌（token_profile=resource_client_credentials，grant_type=client_credentials）
+        API->>API: 跳过 SSO 会话活性校验（Identity.IsMachine，由已验证 profile 推导）
     end
     API-->>RP: 业务数据
 ```
 
 > **多 issuer 下签发什么**：`iss` 恒为**本次请求的 issuer**（D Host 即该租户 issuer，平台/中央 Host 即配置的静态 issuer）。client 按 `(issuer, code)` 定位；授权码与已消费标记按 issuer 命名空间存取（同为 `issuer` 下的 code 才能兑换）；refresh token 按 `(issuer, token)` 定位且轮换保持 issuer；会话审计写 `(issuer, session_id)`。因此同一个 `client_id` 字符串可以在平台 issuer 与某 D 租户 issuer 下各自存在互不影响的 client 行，令牌也只能在其 issuer 的验签配置下通过校验。
 >
-> **令牌 profile 分流（MCP 资源委托）**：平台 issuer 的 `/oidc/oauth/token` 在验证前按凭证定位 profile——`grant_type=client_credentials` 固定交旧服务账号处理器；其它 grant 按 `code`/`refresh_token` 命中资源 profile 状态表（或已删除 access token 的未验签 `token_profile` 路由判别）→ `oauthas` 适配器，未命中 → 旧 OIDC provider；命中后失败也不回退另一个引擎。资源 profile 的 access token 走 RFC 9068 JWT profile（`typ=at+jwt`、`alg=RS256`、`kid` 复用既有 OIDC active key）、`aud` 恰为唯一资源、带 `token_profile=resource_delegated`、`tenant_id`/`user_id`/`person_id`/`client_id`/`scope`（含 `offline_access` 时）；旧 OIDC 与服务账号令牌不写 `token_profile`（缺省按 legacy）。校验侧默认 legacy 与 MCP 资源显式 `resource_delegated` 的边界见 §7.3 与 [sdk/README.md](../../sdk/README.md)。完整流程与路由规则见 §5.11。
+> **令牌 profile 分流（MCP 资源委托）**：平台 issuer 的 `/oidc/oauth/token` 在验证前按凭证定位 profile——`grant_type=client_credentials` 固定交旧服务账号处理器；其它 grant 按 `code`/`refresh_token` 命中资源 profile 状态表（或已删除 access token 的未验签 `token_profile` 路由判别）→ `oauthas` 适配器，未命中 → 旧 OIDC provider；命中后失败也不回退另一个引擎。资源 profile 的 access token 走 RFC 9068 JWT profile（`typ=at+jwt`、`alg=RS256`、`kid` 复用既有 OIDC active key）、`aud` 恰为唯一资源、带 `token_profile=resource_delegated`、`tenant_id`/`user_id`/`person_id`/`client_id`/`scope`（含 `offline_access` 时）；旧 OIDC 登录令牌不写 `token_profile`（缺省按 legacy）；服务账号 `client_credentials` 令牌自 T7 起统一 `token_profile=resource_client_credentials`（`typ=at+jwt`、`sub=sa:<id>`、无 `token_usage`）。校验侧默认 legacy；MCP 资源显式接受 profile 集合（`resource_delegated` / `resource_client_credentials`）的边界见 §7.3 与 [sdk/README.md](../../sdk/README.md)。完整流程与路由规则见 §5.11。
 >
 > **签发前门禁**：`tenantTokenGate` 读租户行，`!IsActive()`（即非 `active`）一律拒绝签发/轮换（授权码流报 `access_denied`、刷新流报 `invalid_grant`），且发生在令牌落库/下发之前，不存在"先发出去再撤销"的窗口。
 >
@@ -959,8 +959,10 @@ sequenceDiagram
     OP-->>SVC: access_token（exp-iat=900；sub=sa:<id>；aud=resource.audience；scope；groups）<br/>无 refresh_token
 ```
 
-- **统一授权**：`resource` → `iam_api_resource.audience`（必填且唯一、启用）；`scope` 必须是该 SA 对该 resource 的 `iam_service_account_scope` 授权子集（空 scope 合法但只证明身份）；app-bound 资源还须 `application.CheckUsable`（应用启用 ∧ 租户订阅 ∧ `user_application` 准入启用）通过，`groups` = 该 app 的角色 code 去重集合（custom role 不出现）；app-less（`rpapi`、`iam_exchange`）只做 scope 授权。
-- **claims**：`sub=sa:<iam_user.id>`、`client_id=sa_<iam_user.id>`、`tenant_id`、`user_id`、`token_usage=machine`、`aud=resource.audience`、`scope`、`groups`（仅 app-bound）；无 `act` / `sid` / `person_id`（见 §5.4 令牌签发与 `contract.TokenClaims`）。
+- **统一授权（共享 `ResourceAdmission`）**：`resource` → `iam_api_resource.audience`（必填且唯一、启用）；`scope` 必须是该 SA 对该 resource 的 `iam_service_account_scope` 授权子集（空 scope 合法但只证明身份）；app-bound 资源还须 `application.CheckUsable`（应用启用 ∧ 租户订阅 ∧ `user_application` 准入启用）通过，`groups` = 该 app 的角色 code 去重集合（custom role 不出现）；app-less（`rpapi`、`iam_exchange`）只做 scope 授权。
+- **MCP 资源（`resource_kind=mcp`）走与用户委托共用的严格矩阵**（`apps/auth/core/oauthas` 的 `admitResource` + `AdmitForServiceAccount`）：`resource_kind=mcp`、`verification_status=verified`、`app_id`/`owner_tenant_id` 非空、使用租户 active、非归属租户的 `iam_tenant_api_resource` 订阅启用、`application.CheckUsable`（传服务账号 id）、`iam_api_resource_scope` 启用目录 ≥1 resource scope；再加服务账号 active、凭据有效、`iam_service_account_scope` 子集。`resource_kind=api` 的普通服务账号路径授权结果不变。
+- **验证**：服务账号 token 的验签不再看 `token_usage`；`Identity.IsMachine` 由已验证 `token_profile=resource_client_credentials` 推导（`sdk/rp`）。MCP 资源用 `NewResourceVerifier(..., WithAcceptedTokenProfiles(...))` 逐资源显式接受 profile 集合（缺省只 `resource_delegated`）。
+- **claims**：`sub=sa:<iam_user.id>`、`client_id=sa_<iam_user.id>`、`tenant_id`、`user_id`、`token_profile=resource_client_credentials`（header `typ=at+jwt`）、`aud=resource.audience`、`scope`、`groups`（仅 app-bound）；**不写 `token_usage`**、无 `act` / `sid` / `person_id`（见 §5.4 令牌签发与 `contract.TokenClaims`）。
 - **TTL 与吊销窗口**：访问令牌固定 900 秒（`exp-iat=900`）、**无 refresh token**；服务账号/租户状态、凭据、resource、scope、准入、角色在**签发时**每次强制校验 → 停用/撤销对**新令牌**立即生效，已签发令牌无状态有效到 `exp`（最多 900 秒）；不做每请求 introspection。
 - **凭据**：`iam_service_account_credential`（`client_secret` 摘要 / `public_key` 公开 JWK + `key_algorithm`），一 SA 多凭据并存，`expires_at` 必填（缺省 90 天、最大 365 天）、`revoked_at`、`last_used_at`（成功认证节流更新，每凭据 ≤1 次/分钟）；可用性唯一判定 `deleted_at IS NULL ∧ revoked_at IS NULL ∧ expires_at > now`。
 - **`/v1/auth/*` 边界**：`/v1/auth/*` 除 `POST /v1/auth/external/exchange` 外逐条拒绝机器 token（403）；`external/exchange` 要求 `IsMachine && HasScope("external:exchange")` 且 `tenant_id` 等于目标租户（显式 scope 授权，无 API Key 放行分支）。
@@ -1262,7 +1264,7 @@ sequenceDiagram
 | 会话 | SSO Cookie `iam_sso_session` 默认不设 Domain（`oidc.cookieDomain` 留空 = host-only，登录 UI 与协议端点同 origin）；不通过父域 cookie 在自定义域之间共享登录态，各 Host 各自登录、各自会话；SameSite 默认 Lax、生产 Secure；Redis 会话 TTL + 活跃续期；登出撤销会话与刷新令牌 |
 | 域名与 Host | 多 issuer 运行时的 Host→issuer 解析、平台路径白名单、未知 Host 404、client 按 issuer 隔离见下方「7.2 多 issuer 与自定义域名的安全边界」 |
 | 审计 | 登录成功/失败、租户切换、操作动作全量写 `iam_audit_log`；登录写 `iam_user_login_log` |
-| 中间件 | OIDC 鉴权：无 token 401；**单一 Bearer 通道**（服务账号机器 token 同通道，`token_usage=machine` 豁免 SSO 会话活性校验）；`/v1/auth/*` 除 `external/exchange` 外拒机器 token（403） |
+| 中间件 | OIDC 鉴权：无 token 401；**单一 Bearer 通道**（服务账号机器 token 同通道，`Identity.IsMachine`（已验证 `token_profile=resource_client_credentials`）豁免 SSO 会话活性校验）；`/v1/auth/*` 除 `external/exchange` 外拒机器 token（403） |
 | 租户隔离 | 见下方「7.1 租户数据隔离（fail-closed）」 |
 | MCP 资源授权 | 同意入口严格 CORS/一次性令牌/重放校验、CIMD SSRF 与信任域、loopback、`token_profile` 双向隔离、旧 ID Token/access token 已知缺口、审计摘要见下方「7.3 MCP 资源委托授权安全边界」 |
 
@@ -1308,10 +1310,10 @@ sequenceDiagram
 
 **1. 双 profile 的令牌隔离（`token_profile` 双向）**
 
-- 资源 profile 的 access token 固定 `typ=at+jwt`（RFC 9068）与 `token_profile=resource_delegated`，`aud` 恰为唯一资源规范 URI，`iss` 为平台 issuer，`tenant_id`（使用租户）、`user_id`（租户成员 `iam_user.id`）、`person_id`、`client_id`、`scope` 非空；TTL ≤ 900s；签名复用平台 issuer 的 active key/kid。
-- 旧 OIDC access token、ID Token 与服务账号 `client_credentials` token **不携带 `token_profile`**（按 legacy 语义）；服务账号 token 保持 `token_usage=machine`、固定 900s、无 refresh token。
-- `sdk/rp` 的默认 `Verifier` **只接受 legacy**（无 `token_profile`）；看到 `resource_delegated` 等非 legacy profile 即拒绝（`ErrTokenProfileMismatch`/`ErrUnknownTokenProfile`）；MCP 资源必须显式使用 `NewResourceVerifier`（只接受 `resource_delegated`），强制校验 `typ=at+jwt`、`iss`、`aud` 恰等于期望资源、`tenant_id`/`user_id`/`person_id` 非空、必需 `scope`，并拒绝未知/缺失/显式空 `token_profile`。**同 issuer、同 aud、同签名密钥也不能让旧服务账号 token 与新资源 token 互认**——不能只看 `aud`。
-- `client_credentials` 永远走旧服务账号处理器，即使带 `resource`；资源 profile token 不通过 `client_credentials` 获取。
+- 资源 profile 的 access token 固定 `typ=at+jwt`（RFC 9068）；`aud` 恰为唯一资源规范 URI，`iss` 为平台 issuer，`scope` 非空；TTL ≤ 900s；签名复用平台 issuer 的 active key/kid。两个资源 profile：`resource_delegated`（`tenant_id`/`user_id`（租户成员）/`person_id`/`client_id` 非空，`sub=person:`）与 `resource_client_credentials`（`sub=sa:<iam_user.id>` 可解析、`tenant_id`/`client_id` 非空、出现 `person_id` 即拒；**不写 `token_usage`**）。
+- 旧 OIDC 登录 access token / ID Token **不携带 `token_profile`**（按 legacy 语义）；服务账号 `client_credentials` token 自 T7 起统一 `token_profile=resource_client_credentials`（`typ=at+jwt`、`sub=sa:<id>`、`tenant_id`/`client_id` 非空、出现 `person_id` 即拒；**不写 `token_usage`**）、固定 900s、无 refresh token。
+- `sdk/rp` 的默认 `Verifier` **只接受 legacy**（无 `token_profile`）；看到 `resource_client_credentials` 等非 legacy profile 即拒绝（`ErrTokenProfileMismatch`/`ErrUnknownTokenProfile`），普通 API 调用方需显式 `WithTokenProfiles(legacy, resource_client_credentials)`。MCP 资源必须显式使用 `NewResourceVerifier`（缺省只接受 `resource_delegated`；要接服务账号调用须 `WithAcceptedTokenProfiles(resource_delegated, resource_client_credentials)` 逐资源 opt-in），强制校验 `typ=at+jwt`、`iss`、`aud` 恰等于期望资源、`scope` 非空、各 profile 主体形状，并拒绝未知/缺失/显式空 `token_profile`/`legacy`。**同 issuer、同 aud、同签名密钥也不能让服务账号 token 与用户委托 token 互认**——不能只看 `aud`。
+- `client_credentials` 永远走 `ServiceAccountTokenHandler`（即便带 `resource`），其签发的 token 自 T7 起为 `token_profile=resource_client_credentials`；`resource_delegated` 的资源 token 不通过 `client_credentials` 获取。
 - **已知缺口**：旧 access token 与 ID Token 都没有 `token_profile`/用途 claim，单靠默认 legacy 策略无法区分二者；旧资源侧必须配置精确 `aud`，不得把 ID Token 送入 access-token 验签入口。彻底区分需引入 `token_use`（未做，见 §8）。ID Token 的 `aud` 仍是客户端，不能当作资源 token。
 
 **2. 同意入口（`/oauth/resource/consent` 与 login-web `/login/consent`）**

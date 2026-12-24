@@ -411,7 +411,7 @@ flowchart TB
     TOKEN -->|否| 401
     TOKEN -->|是| JWT["本地验签 RS256（按 kid 取公钥）<br>+ 校验 iss/aud/exp"]
     JWT -->|失败| 401
-    JWT -->|成功| SSO{"SSO 会话活性校验<br>（可选，token_usage=machine 豁免）"}
+    JWT -->|成功| SSO{"SSO 会话活性校验<br>（可选，Identity.IsMachine 豁免：已验证 token_profile=resource_client_credentials）"}
     SSO -->|失效| 401
     SSO -->|有效| CTX["注入 rp.Identity<br>（PersonID/UserID/TenantID/Scopes…）"]
     CTX --> NEXT
@@ -525,7 +525,7 @@ func OIDCAuth(verifier *rp.Verifier) gin.HandlerFunc {
 | `UserID` | **租户成员主键 `user.id`**（人令牌）/ 机器主体（机器令牌）。写审计 `created_by`/`updated_by` 的唯一口径 |
 | `TenantID` | 租户作用域，**一律来自令牌**，不接受入参指定 |
 | `ClientID` | 令牌的 `client_id` |
-| `IsMachine` | 是否机器凭证（`token_usage=machine`） |
+| `IsMachine` | 是否机器凭证（由已验证 `token_profile=resource_client_credentials` 推导；`token_usage` 不再是判据） |
 | `SessionID` | SSO 会话标识（`sid`），用于会话粒度登出 |
 | `Scopes` | 标准 `scope` 声明（空格分隔），`HasScope("...")` |
 | `Groups` | 服务账号在 `aud` 对应应用内的角色 code 集合（`[]string`），用 `HasGroup` / `RequireScopeAndGroup` 判定（`ActorID` 已删除） |
@@ -539,7 +539,7 @@ func OIDCAuth(verifier *rp.Verifier) gin.HandlerFunc {
 | `user_id` | ✅ = `user.id` | ✅ = `iam_user.id`（服务账号） | 审计操作者列取值 |
 | `tenant_id` | 映射唯一时 ✅ | ✅（服务账号所属租户） | 租户作用域 |
 | `sid` | 有中心会话时 ✅ | — | 会话标识 |
-| `token_usage` | — | `machine` | 服务账号机器令牌标记（`grant_type=client_credentials` 签发） |
+| `token_profile` | — | `resource_client_credentials` | 服务账号机器令牌 profile（`grant_type=client_credentials` 签发；header `typ=at+jwt`）；新契约**不写 `token_usage`** |
 | `scope` | ✅ | ✅ | 空格分隔；机器令牌只含授权子集（空合法，只证明身份） |
 | `groups` | — | ✅（仅 app-bound 资源） | 该 `aud` 对应应用的角色 code 去重集合（字典序） |
 | `client_id` | `application_client.code` | `sa_<iam_user.id>` | 机器令牌的 OAuth client 标识 |
@@ -602,7 +602,7 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 | `client_id` | `sa_<iam_user.id>` | 本次认证的 OAuth client |
 | `tenant_id` | 服务账号的租户 ID | 租户作用域来源 |
 | `user_id` | `iam_user.id` | 审计操作者口径 |
-| `token_usage` | `machine` | 机器令牌标记（`Identity.IsMachine`） |
+| `token_profile` | `resource_client_credentials` | 机器令牌 profile（`Identity.IsMachine` 由它推导）；**不写 `token_usage`**；header `typ=at+jwt` |
 | `aud` | `api_resource.audience`（单值） | 接收方必须按自己的 audience 严格校验 |
 | `scope` | 请求的 scope 集合（空格分隔） | 只含已授子集；空则省略 |
 | `groups` | 该 `aud` 对应应用内的角色 code 去重集合（字典序） | 仅 app-bound 资源出现；空集合省略；custom role 不出现 |
@@ -844,7 +844,7 @@ flowchart LR
 可以：不开启 `EnableSSOSessionValidation`，仅做 JWT 验签 + iss/aud 校验；登出即时性退化为"access_token 过期后失效"。
 
 **Q5：token 里能拿到什么身份信息？**
-标准声明：`sub`（人登录为 `person:<id>`）、`client_id`、`scope`、`iss`/`aud`/`exp` 等。私有声明：**人登录令牌**含 `tenant_id`、`user_id`（= `user.id`，审计口径）、`person_id`，有中心会话时另含 `sid`；**机器令牌**含 `token_usage=machine`、`user_id`、`sub=sa:<id>`、`client_id=sa_<id>`、`aud`、`scope`、`groups`（app-bound）；**没有 `act`**。以上全部映射到 SDK 的 `rp.Identity`（§5），校验后直接读字段即可。`/oidc/userinfo` 按 scope 返回 `name`/`preferred_username`/`email`/`phone`（**不含头像**）。
+标准声明：`sub`（人登录为 `person:<id>`）、`client_id`、`scope`、`iss`/`aud`/`exp` 等。私有声明：**人登录令牌**含 `tenant_id`、`user_id`（= `user.id`，审计口径）、`person_id`，有中心会话时另含 `sid`；**机器令牌**含 `token_profile=resource_client_credentials`、`user_id`、`sub=sa:<id>`、`client_id=sa_<id>`、`aud`、`scope`、`groups`（app-bound），header `typ=at+jwt`；**不写 `token_usage`、无 `person_id`**。**没有 `act`**。以上全部映射到 SDK 的 `rp.Identity`（§5），校验后直接读字段即可。`/oidc/userinfo` 按 scope 返回 `name`/`preferred_username`/`email`/`phone`（**不含头像**）。
 
 **Q6：前端如何获取用户资料？**
 `GET /v1/auth/userinfo`（`Authorization: Bearer <access_token>`）返回 `personInfo` + `userInfo`（租户内信息）。⚠️ **`/v1/auth/*` 是 OP 自身的业务 API（服务登录前端），不是 RP 的长期契约**——字段与状态码随登录前端演进；RP 的实体类查询请一律用 `/v1/rp/directory/*`（§7）。
@@ -865,7 +865,7 @@ flowchart LR
 按 §3.5 的链路查：① 这个客户端所属的应用有没有给该用户所在租户**订阅**（`tenant_application`，否则租户下没有角色可授）？② 该租户下有没有物化出模板角色（`GET /v1/tenant/roles?appID=…`）？③ 有没有给这个成员**分配角色**（只做准入、不授角色，`groups` 自然为空）？另外 `groups` 只含**本次登录 client 所属应用**的角色编码，其它应用（包括内置 `platform_admin` / `tenant_admin`）的角色不会出现；它在 ID token / `/userinfo`，不在 `access_token`。
 
 **Q12：MCP 资源返回 401，怎么排查？**
-按顺序核对：`iss` 是否等于你构造 `ResourceVerifier` 时的**平台 issuer**（不是租户自定义域 issuer，见 §1.2/§14.1）；`aud` 是否恰好一个且等于你构造时的 `resource`（逐字节比较，不做尾斜杠/大小写归一）；JWT header `typ` 是否 `at+jwt`；`token_profile` 是否 `resource_delegated`（旧 OIDC access token、服务账号 `token_usage=machine` 令牌会被 `ErrTokenProfileMismatch` 拒绝）；`tenant_id`/`user_id`/`scope` 是否非空；`exp/nbf` 是否在容差内；`kid` 是否在平台 issuer 的 `/oidc/keys`（与旧 OIDC 同一把密钥）；`keys` 是否已 `Close()`/刷新失败。401 还可能是 `WWW-Authenticate` 头或 `resource_metadata` 指到了旧 issuer。排查时不要用旧 OIDC 的 `rp.Verifier` 验资源令牌——它默认只接受 legacy（§14.7）。
+按顺序核对：`iss` 是否等于你构造 `ResourceVerifier` 时的**平台 issuer**（不是租户自定义域 issuer，见 §1.2/§14.1）；`aud` 是否恰好一个且等于你构造时的 `resource`（逐字节比较，不做尾斜杠/大小写归一）；JWT header `typ` 是否 `at+jwt`；`token_profile` 是否在该资源显式接受的 profile 集合内（默认仅 `resource_delegated`；服务账号 token 是 `resource_client_credentials`，需资源 `WithAcceptedTokenProfiles` 显式 opt-in 才接受——旧 OIDC access token 会被 `ErrTokenProfileMismatch` 拒绝）；`tenant_id`/`user_id`/`scope` 是否非空；`exp/nbf` 是否在容差内；`kid` 是否在平台 issuer 的 `/oidc/keys`（与旧 OIDC 同一把密钥）；`keys` 是否已 `Close()`/刷新失败。401 还可能是 `WWW-Authenticate` 头或 `resource_metadata` 指到了旧 issuer。排查时不要用旧 OIDC 的 `rp.Verifier` 验资源令牌——它默认只接受 legacy（§14.7）。
 
 **Q13：验签通过但业务返回 403？**
 401 只代表「令牌不可信」；403 是「令牌可信但无权」：① 你配置了 `WithResourceRequiredScopes(...)`，但令牌 `scope` 缺该 scope（`contract.ErrMissingScope`）；② 业务自己的授权判定失败（该用户/租户成员对本资源的业务权限不足、工具级权限不足）；③ 资源服务器把 `aud`=/`tenant_id` 当成了业务归属判断——`tenant_id` 是**使用租户**，资源归属租户在资源目录 `owner_tenant_id`，两者不要混（§14.4）。`user_id` 是租户成员 `iam_user.id`，`person_id` 是自然人主键；审计/对象归属用它们与业务数据关联。

@@ -173,7 +173,7 @@ flowchart TB
 | 令牌 | 载体 | 用途 | 关键点 |
 |---|---|---|---|
 | **ID Token** | JWT | 证明"用户是谁" | 必须校验签名、`iss`、`aud`、`nonce`；有效期短（本系统 10 分钟） |
-| **Access Token** | JWT（本系统为 JWT，RS256） | 访问业务 API 的凭证 | 携带标准声明 `sub`、`client_id`，以及私有声明 `tenant_id`（有中心会话时含 `sid`）；**服务账号机器令牌**另含 `token_usage`/`user_id`/`scope`/`groups`（app-bound）/`aud`；无 `act` |
+| **Access Token** | JWT（本系统为 JWT，RS256） | 访问业务 API 的凭证 | 携带标准声明 `sub`、`client_id`，以及私有声明 `tenant_id`（有中心会话时含 `sid`）；**服务账号机器令牌**另含 `token_profile=resource_client_credentials`/`user_id`/`scope`/`groups`（app-bound）/`aud`（header `typ=at+jwt`，不写 `token_usage`）；无 `act` |
 | **Refresh Token** | 不透明字符串 | 换取新的 Access Token | 库中只存哈希；支持轮换与吊销 |
 | **ID Token 声明（Claims）** | JWT 载荷 | 用户身份信息 | `sub`/`iss`/`aud`/`exp`/`iat`/`amr`/`auth_time`/`sid` 等 |
 
@@ -187,7 +187,7 @@ flowchart TB
 | `tenant_id` | 私有 | 用户当前所在的租户（人登录令牌） |
 | `sid` | 私有 | 中心会话 ID（有 SSO 会话时写入，用于反向通道登出定位） |
 | `user_id` | 私有 | 租户内成员 ID（人令牌）；**服务账号机器令牌 = `iam_user.id`** |
-| `token_usage` | 私有 | 令牌用途 `machine`（**仅服务账号机器令牌**，`grant_type=client_credentials` 签发）；人登录令牌不写该声明 |
+| `token_profile` | 私有 | 签发 profile：`resource_delegated`（MCP 用户委托）/ `resource_client_credentials`（服务账号 `client_credentials` 令牌）；旧 OIDC 登录令牌不写该声明（按 legacy）。`token_usage` 已退出判据、新契约不写 |
 | `groups` | 私有 | 服务账号在 `aud` 对应应用内的角色 code 去重集合（JSON `[]string`，仅 app-bound 资源出现；空集合省略） |
 | `aud` | 标准 | 机器令牌 = `api_resource.audience`（单值）；`exp-iat=900`、无 `refresh_token` |
 
@@ -207,7 +207,7 @@ flowchart TB
 | 令牌 | header `typ` | `token_profile` | `aud` | 主体与必填 claim | 用途与有效期 |
 |---|---|---|---|---|---|
 | 旧 OIDC 用户 access token（legacy） | 非资源 profile 要求 | 无该 claim（等价 `legacy`） | 客户端 `client_id` | `sub=person:<id>`；`tenant_id`/`user_id`（映射唯一时）/`person_id`；有中心会话时 `sid` | 访问旧 RP 业务 API；默认 15 分钟（客户端 `access_token_ttl` 可配） |
-| 服务账号机器令牌（legacy） | 非资源 profile 要求 | 无该 claim | 单个 `api_resource.audience` | `sub=sa:<iam_user.id>`；`token_usage=machine`；`tenant_id`/`user_id`/`scope`/`groups`（app-bound） | M2M / 目录 API；固定 900s、无 refresh |
+| 服务账号机器令牌（`resource_client_credentials`） | `at+jwt`（RFC 9068） | `resource_client_credentials` | 单个 `api_resource.audience` | `sub=sa:<iam_user.id>`；`tenant_id`/`user_id`/`scope`/`groups`（app-bound）；不写 `token_usage`/`person_id` | M2M / 目录 API（普通 API 调用方需显式 `WithTokenProfiles`）/ MCP（资源需 `WithAcceptedTokenProfiles` 显式接受）；固定 900s、无 refresh |
 | MCP 用户委托 access token（`resource_delegated`） | `at+jwt`（RFC 9068） | **`resource_delegated`** | **唯一** = 资源规范 URI（RFC 8707） | `sub=person:<id>`；`tenant_id`（使用租户）；`user_id`（租户成员 `iam_user.id`）；`person_id`；非空 `scope`；`client_id`（预注册 `code` 或 CIMD URL） | 访问 MCP 资源服务器；TTL ≤ 900s（`accessTokenTTL` 钳制），有 refresh（30 天，需 `offline_access`） |
 | ID Token | — | 不适用 | 客户端 `client_id` | `sub`/`amr`/`auth_time`/`sid`/`groups` 等 | **只证明「用户是谁」**，不是 API 凭证；10 分钟 |
 
@@ -514,7 +514,7 @@ sequenceDiagram
 
     SVC->>OP: POST /oidc/oauth/token<br/>（grant_type=client_credentials<br/>client_secret / private_key_jwt）<br/>+ resource（必填，恰好一个）+ scope（可选）
     OP->>OP: 校验凭据 → resource → scope → CheckUsable（app-bound）→ groups
-    OP-->>SVC: access_token（sub=sa:<iam_user.id>、client_id=sa_<id>、<br/>token_usage=machine、aud=resource.audience、scope、groups；exp-iat=900）
+    OP-->>SVC: access_token（sub=sa:<iam_user.id>、client_id=sa_<id>、<br/>token_profile=resource_client_credentials、typ=at+jwt、aud=resource.audience、scope、groups；exp-iat=900）
     SVC->>API: 请求业务接口<br/>（Authorization: Bearer access_token）
     API->>API: 本地验签 + HasScope/HasGroup 授权判定
     API-->>SVC: 业务数据
