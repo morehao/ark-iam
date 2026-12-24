@@ -25,6 +25,15 @@ var (
 	ErrBadIssuer = errors.New("bad issuer")
 	// ErrBadAudience 表示 aud 不匹配本应用。
 	ErrBadAudience = errors.New("bad audience")
+	// ErrTokenProfileMismatch 表示令牌的 token_profile 不在本校验器接受的 profile 集合内
+	// （例如：默认 legacy 校验器收到 resource_delegated 令牌，或 MCP 资源入口收到旧令牌）。
+	ErrTokenProfileMismatch = errors.New("token profile not accepted")
+	// ErrUnknownTokenProfile 表示令牌携带了契约未知的 token_profile 值。
+	// 未知值在任何期望策略下都必须拒绝（fail-closed），不能当作 legacy 放行。
+	ErrUnknownTokenProfile = errors.New("unknown token profile")
+	// ErrBadTokenType 表示 JWT header 的 typ 不满足期望 profile 的要求
+	// （resource_delegated 令牌要求 typ=at+jwt）。
+	ErrBadTokenType = errors.New("bad token type")
 	// ErrMissingClaim 表示缺少必需的 claim（如既非 person 也非 machine 的令牌）。
 	ErrMissingClaim = errors.New("missing required claim")
 	// ErrUnauthorizedHeader 表示令牌头携带了被禁止的密钥分发参数

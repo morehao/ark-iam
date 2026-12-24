@@ -121,6 +121,11 @@ type VerifierBuilder func(keySource contract.KeySource, issuer string, audiences
 // WithVerifierBuilder 注入验签器构造器（与 WithOIDCKeySource / WithOIDCIssuer /
 // WithOIDCAudiences 组合使用：中间件用 keySource+issuer+audiences 构造 verifier）。
 // 若已用 WithVerifier 注入具体实现，则本 builder 不生效（显式实现优先）。
+//
+// 令牌 profile 策略：本中间件只服务既有 OIDC / 服务账号 access token，装配层注入的
+// verifier 必须保持 sdk/rp 的默认 legacy 策略（不传 WithTokenProfile）。新 MCP
+// resource_delegated 令牌会被拒绝并落到 401；MCP 资源侧不要复用本中间件，应使用
+// sdk/rp.NewResourceVerifier 的显式入口校验 profile / typ / 唯一 aud / tenant/member。
 func WithVerifierBuilder(builder VerifierBuilder) AuthOption {
 	return func(c *authConfig) {
 		if builder != nil {

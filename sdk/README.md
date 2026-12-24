@@ -100,10 +100,97 @@ if err := identity.RequireScopeAndGroup("directory.read", "operator"); err != ni
 | `SessionID` | SSO 会话标识（`sid`），用于会话粒度登出 |
 | `Scopes` | 标准 `scope` 声明（空格分隔），`HasScope("...")` |
 | `Groups` | 服务账号在 `resource.app_id` 下的角色 code 去重集合（仅 app-bound 资源），`HasGroup("...")` |
+| `TokenProfile` | 令牌 profile：旧令牌无 `token_profile` claim 时为 `legacy`；MCP 用户委托令牌为 `resource_delegated`（只能经显式资源入口校验） |
 
 **`tenant_id` 不是令牌有效性条件**：签发侧在「自然人 → 租户映射不唯一」时不写该 claim，
 因此验签会照常通过、`Identity.TenantID` 为空。需要租户的接口必须自行判定并返回 **403**，
 不得依赖 `dbclient.ErrTenantScopeMissing` 冒成 500。
+
+### 1.1 令牌 profile 策略（单 issuer：legacy vs `resource_delegated`）
+
+平台 issuer 同时签发既有 OIDC / 服务账号 access token 与 MCP 用户委托 access token。
+两类令牌可能同 `iss`、同 `aud`、同签名密钥，**不能只凭 `aud` 区分**；区分判据是私有
+claim `token_profile`（常量见 `contract.ClaimTokenProfile`）：
+
+| profile | 令牌形态 | 谁签发 |
+|---|---|---|
+| `legacy`（`contract.TokenProfileLegacy`） | 旧令牌没有 `token_profile` claim，或显式 `token_profile=legacy`；header `typ=JWT` | 既有 OIDC / 服务账号（`client_credentials`） |
+| `resource_delegated`（`contract.TokenProfileResourceDelegated`） | 显式 `token_profile=resource_delegated`；header `typ=at+jwt`（RFC 9068）；`aud` 唯一为资源 URI | 新增 MCP 用户委托授权 |
+
+**默认策略：只接受 legacy。** 未传 profile 选项的 `rp.NewVerifier`（以及内置 `pkg/middleware`
+装配的 verifier）不会接受新资源令牌：即使同 issuer / 同 aud / 同签名密钥，看到
+`resource_delegated` 或未知 `token_profile` 会分别返回 `contract.ErrTokenProfileMismatch` /
+`contract.ErrUnknownTokenProfile`（均为 401）。旧令牌默认行为不变（`legacy` 仍按原规则验签）。
+
+#### MCP 资源服务器：使用显式 `ResourceVerifier` 入口
+
+MCP 资源（业务 MCP Server）不要复用默认 legacy 的 Verifier/内置 OIDC 中间件，而是用
+独立入口只接受 `resource_delegated`：
+
+```go
+resourceVerifier, err := rp.NewResourceVerifier(
+    keys,
+    "https://iam.example.com/oidc",           // 平台 issuer（精确匹配 iss）
+    "https://mcp.example.com/orders",          // 本资源的规范 URI（唯一 aud）
+    rp.WithResourceRequiredScopes("orders:read"), // 可选：资源级必配 scope
+)
+if err != nil { /* 启动即失败（配置缺失 / 无法建立校验器），不要放行 */ }
+
+identity, err := resourceVerifier.Verify(ctx, rawToken)
+switch {
+case err == nil:
+    // 令牌可信：TenantID / UserID（租户成员）/ PersonID / Scopes 可用于调用方自己的业务授权。
+case errors.Is(err, contract.ErrMissingScope):
+    // 403 insufficient_scope（缺 WithResourceRequiredScopes 指定的 scope）
+case errors.Is(err, contract.ErrKeySourceUnavailable):
+    // 503
+default:
+    // 401 invalid_token：ErrTokenProfileMismatch / ErrUnknownTokenProfile /
+    // ErrBadTokenType / ErrBadAudience / ErrMissingClaim / ErrExpired / ...
+}
+```
+
+`NewResourceVerifier` 强制校验（缺任何一项即拒绝，旧服务账号 / 旧 access token 无法通过）：
+
+- header `typ=at+jwt`（RFC 9068 允许的 `application/at+jwt` 也接受；`JWT` / 缺失 / 其它值
+  返回 `contract.ErrBadTokenType`）；
+- `iss` 精确等于构造时 issuer；`aud` **恰好一个**且等于构造时 resource URI；
+- `token_profile=resource_delegated`（旧令牌无 claim → `ErrTokenProfileMismatch`）；
+- 自然人的 `sub=person:<person_id>`（`person_id` claim 可选）、非空 `tenant_id`、非空
+  `user_id`（租户成员 `iam_user.id`）、非空 `scope`（缺失返回 `contract.ErrMissingClaim`）；
+- 有效期 `exp` / `nbf`（默认 `DefaultLeeway=30s`，可 `WithResourceLeeway` 覆盖）；
+- 可选 `WithResourceRequiredScopes(...)` 的 scope 前置校验（`contract.ErrMissingScope`）。
+
+调用方仍需自行做**业务授权**（工具级权限、对象归属、租户内角色等）；`ResourceVerifier`
+只回答"令牌是否可信、属于哪个租户成员、被授予哪些 scope"。对单个工具要求的 scope 可直接
+用 `identity.HasScope("...")` 判断。
+
+#### 通用 Verifier 的显式 profile 选项
+
+```go
+// 只接受新资源令牌（同时必须配置 WithIssuer / WithAudiences，否则 fail-closed 返回 ErrVerifierConfig）
+verifier := rp.NewVerifier(keys,
+    rp.WithIssuer("https://iam.example.com/oidc"),
+    rp.WithAudiences("https://mcp.example.com/orders"),
+    rp.WithTokenProfile(contract.TokenProfileResourceDelegated),
+)
+
+// "两种都收"必须显式写出完整集合（默认绝不两种都收）
+both := rp.NewVerifier(keys,
+    rp.WithIssuer("https://iam.example.com/oidc"),
+    rp.WithAudiences("legacy-client-id", "https://mcp.example.com/orders"),
+    rp.WithTokenProfiles(contract.TokenProfileLegacy, contract.TokenProfileResourceDelegated),
+)
+```
+
+任何 profile 策略下，未知 `token_profile` 一律拒绝；`resource_delegated` 令牌无论是否与
+legacy 一起被接受，都执行上述 typ / 唯一 aud / 成员 / scope 校验。
+
+**已知未覆盖（V2 设计登记）**：旧 ID Token 同样没有 `token_profile` 且旧 issuer 使用
+`typ=JWT`，与旧 access token 形态无法由默认 legacy 策略区分；`sdk/rp` 只处理 access
+token，ID Token 应由 OIDC RP 的 ID Token 入口验证。旧资源侧必须配置精确 `aud`，且不得把
+ID Token 送入 access-token 验签入口。彻底区分需另立旧令牌 `token_use` 迁移，本期不改变
+旧令牌格式。
 
 ## 2. Gin 接入（消费方自写，约 20 行）
 

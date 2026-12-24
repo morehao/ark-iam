@@ -16,15 +16,18 @@ import (
 //   - SessionID：sid，用于按会话作废与 back-channel 登出匹配
 //   - Scopes：标准 scope 声明（空格分隔），用于目录 API 等 M2M 权限判定
 //   - Groups：服务账号在 resource.app_id 下的角色 code 去重集合（仅 app-bound 资源）
+//   - TokenProfile：令牌 profile；旧令牌无 token_profile claim 时为 legacy，
+//     MCP 用户委托令牌为 resource_delegated（必须由显式资源入口校验）
 type Identity struct {
-	PersonID  string
-	TenantID  string
-	UserID    string
-	ClientID  string
-	IsMachine bool
-	SessionID string
-	Scopes    []string
-	Groups    []string
+	PersonID     string
+	TenantID     string
+	UserID       string
+	ClientID     string
+	IsMachine    bool
+	SessionID    string
+	Scopes       []string
+	Groups       []string
+	TokenProfile TokenProfile
 }
 
 // HasScope 报告该身份是否携带指定 scope。
