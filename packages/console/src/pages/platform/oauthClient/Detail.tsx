@@ -164,6 +164,10 @@ export default function OAuthClientDetail() {
           {/* requirePKCE/requireAuthTime 是字符串枚举 enable/disable：'disable' 在 JS 里恒真，必须显式判 'enable' */}
           <Descriptions.Item label="强制 PKCE">{detail.requirePKCE === 'enable' ? '是' : '否'}</Descriptions.Item>
           <Descriptions.Item label="需要 auth_time">{detail.requireAuthTime === 'enable' ? '是' : '否'}</Descriptions.Item>
+          {/* V2：allow_resource_authorization 是字符串枚举 enable/disable，必须显式判 'enable' */}
+          <Descriptions.Item label="允许资源委托授权">
+            {detail.allowResourceAuthorization === 'enable' ? '允许' : '不允许'}
+          </Descriptions.Item>
           <Descriptions.Item label="默认 Scopes" span={2}>
             {detail.defaultScopes?.join(', ') || '-'}
           </Descriptions.Item>

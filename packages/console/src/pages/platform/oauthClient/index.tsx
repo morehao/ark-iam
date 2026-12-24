@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Table, Button, Space, Input, InputNumber, Modal, Form, Select, Switch, message } from 'antd'
+import { Table, Button, Space, Input, InputNumber, Modal, Form, Select, Switch, Tag, message } from 'antd'
 import { DeleteOutlined, EditOutlined, MinusCircleOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 import {
@@ -29,7 +29,14 @@ import {
   getOAuthClientPageList,
   updateOAuthClient,
 } from '@ark-iam/api'
-import type { ClientAuthTimeClaimPolicy, ClientPKCEPolicy, GrantType, OAuthClientItem, TokenEndpointAuthMethod } from '@ark-iam/types'
+import type {
+  ClientAuthTimeClaimPolicy,
+  ClientPKCEPolicy,
+  ClientResourceAuthorizationPolicy,
+  GrantType,
+  OAuthClientItem,
+  TokenEndpointAuthMethod,
+} from '@ark-iam/types'
 import { useNavigate } from 'react-router-dom'
 import { oauthClientDetailPath } from '../../../routes'
 
@@ -67,6 +74,8 @@ const CREATE_DEFAULTS = {
   defaultScopes: ['openid', 'profile', 'email'],
   requirePKCE: 'disable' as ClientPKCEPolicy,
   requireAuthTime: 'disable' as ClientAuthTimeClaimPolicy,
+  // V2：application_client.allow_resource_authorization 默认 disable，需显式开启才能发起资源委托授权
+  allowResourceAuthorization: 'disable' as ClientResourceAuthorizationPolicy,
   accessTokenTTL: 900,
   refreshTokenTTL: 2592000,
 }
@@ -199,6 +208,8 @@ export default function OAuthClientList() {
           allowedOrigins: detail.allowedOrigins || [],
           requirePKCE: detail.requirePKCE,
           requireAuthTime: detail.requireAuthTime,
+          // 旧后端/旧详情未回传该字段时按默认 disable 处理（不能用真值判断：'disable' 恒真）
+          allowResourceAuthorization: detail.allowResourceAuthorization ?? 'disable',
           accessTokenTTL: detail.accessTokenTTL,
           refreshTokenTTL: detail.refreshTokenTTL,
         })
@@ -263,6 +274,14 @@ export default function OAuthClientList() {
     textColumn<OAuthClientItem>({ title: '所属应用', dataIndex: 'appName', width: NAME_COL_WIDTH }),
     { title: '来源', dataIndex: 'source', key: 'source', width: TAG_COL_WIDTH, render: (v: string) => <SourceTag value={v} /> },
     { title: '状态', dataIndex: 'status', key: 'status', width: STATUS_COL_WIDTH, render: (v: string) => <EnableTag value={v} /> },
+    {
+      title: '资源委托',
+      dataIndex: 'allowResourceAuthorization',
+      key: 'allowResourceAuthorization',
+      width: STATUS_COL_WIDTH,
+      render: (v: OAuthClientItem['allowResourceAuthorization']) =>
+        v === 'enable' ? <Tag color="success">允许</Tag> : <Tag>不允许</Tag>,
+    },
     timeColumn<OAuthClientItem>({ title: '创建时间', dataIndex: 'createdAt' }),
     timeColumn<OAuthClientItem>({ title: '更新时间', dataIndex: 'updatedAt' }),
     actionColumn<OAuthClientItem>({
@@ -498,6 +517,15 @@ export default function OAuthClientList() {
               <Switch />
             </Form.Item>
           </Space>
+
+          <Form.Item
+            name="allowResourceAuthorization"
+            label="允许资源委托授权"
+            {...ENABLE_FLAG_FORM_PROPS}
+            tooltip="V2：开启后该预注册客户端可发起 resource_delegated（MCP 用户委托）授权；不改变既有 OIDC 行为，关闭则拒绝资源 profile 请求。CIMD 客户端按共享信任规则判定，不受本开关控制。"
+          >
+            <Switch />
+          </Form.Item>
 
           <Space size={24} align="start">
             <Form.Item

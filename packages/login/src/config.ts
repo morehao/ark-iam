@@ -11,6 +11,12 @@
  * 内容仅公开配置（issuer / 各 base / callbackPath / clientId），不含密钥。
  */
 
+/**
+ * 资源委托授权的同意页路径（V2：独立 `/oauth/resource/consent`）。
+ * 不写入 OIDC/OAuth 发现元数据；与旧 `/oidc` 组隔离（独立路由与严格 CORS，由服务端保证）。
+ */
+export const RESOURCE_CONSENT_PATH = '/oauth/resource/consent'
+
 /** 后端 `GET {basePath}/config.json` 下发的运行时配置。 */
 export interface RuntimeConfig {
   /** OIDC issuer 绝对地址（如 http://host/iam/oidc）。 */
@@ -46,8 +52,8 @@ export interface RuntimeConfig {
  * basePath：根挂载时返回 ""（如 `/login` → ""），`/iam/login` → "/iam"。
  */
 export function detectBasePath(pathname: string): string {
-  // 去掉末尾的 /login、/install 及其后的任意子路径，剩下的就是挂载前缀。
-  const m = pathname.match(/^(.*?)\/(?:login|install)(?:\/.*)?$/)
+  // 去掉末尾的 /login、/install、/oauth/resource/consent 及其后的任意子路径，剩下的就是挂载前缀。
+  const m = pathname.match(/^(.*?)\/(?:login|install|oauth\/resource\/consent)(?:\/.*)?$/)
   if (m) return m[1] // 根挂载时这里是 ""（pathname=/login）
   // 兜底：非预期路径（不应发生），按根处理。
   return ''
