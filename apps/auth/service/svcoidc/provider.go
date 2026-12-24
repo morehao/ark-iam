@@ -316,7 +316,11 @@ func SetupOIDCProviderWithDB(db func(ctx context.Context) *gorm.DB) (*OIDCProvid
 		GrantTypeRefreshToken:             true,
 		BackChannelLogoutSupported:        true,
 		BackChannelLogoutSessionSupported: true,
-		SupportedUILocales:                []language.Tag{language.Chinese, language.English},
+		// RFC 9207：由 zitadel/oidc 在成功/错误授权响应中生成 iss，并在现有 OIDC Discovery
+		// 声明 authorization_response_iss_parameter_supported=true。iss 取请求上下文 issuer
+		// （customIssuerFromRequest：oidcctx 的 Host issuer 优先，否则静态 issuer），禁止手写。
+		AuthorizationResponseIssParameterSupported: true,
+		SupportedUILocales:                         []language.Tag{language.Chinese, language.English},
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
