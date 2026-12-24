@@ -12,10 +12,22 @@
  */
 
 /**
- * 资源委托授权的同意页路径（V2：独立 `/oauth/resource/consent`）。
- * 不写入 OIDC/OAuth 发现元数据；与旧 `/oidc` 组隔离（独立路由与严格 CORS，由服务端保证）。
+ * 资源委托授权的**协议/API 入口**（V2 / T7 冻结）：`GET ?consent_token=...` 返回 JSON context，
+ * POST `{consentToken, decision}` 返回 `{continueURL}`。同源 fetch；不写入发现元数据；
+ * 与旧 `/oidc` 组隔离（独立路由与严格 CORS，由服务端保证）。
  */
 export const RESOURCE_CONSENT_PATH = '/oauth/resource/consent'
+
+/**
+ * 同意页的**前端页面路由**（login-web SPA；T15 与 T13 对齐）：
+ * T13 把 `oauthas.Config.ConsentURL` 设为 `frontendLoginURL + '/consent'`（默认
+ * `{origin}/login/consent`），浏览器先落到本页面，再由页面同源 fetch 上面的 API 路径。
+ * 页面路径与 API 路径刻意分离：否则浏览器 GET 会直接命中 JSON 接口、页面无法加载。
+ */
+export const RESOURCE_CONSENT_PAGE_PATH = '/login/consent'
+
+/** T7 冻结的页面 query 参数名：`?consent_token=<一次性令牌>`（GET 同源读取）。 */
+export const RESOURCE_CONSENT_TOKEN_QUERY = 'consent_token'
 
 /** 后端 `GET {basePath}/config.json` 下发的运行时配置。 */
 export interface RuntimeConfig {

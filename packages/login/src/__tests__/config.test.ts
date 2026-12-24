@@ -33,6 +33,10 @@ describe('detectBasePath', () => {
   it('多段前缀 /a/b/oauth/resource/consent => /a/b', () => {
     expect(detectBasePath('/a/b/oauth/resource/consent')).toBe('/a/b')
   })
+  it('同意页页面路由 /login/consent => 空前缀；/iam/login/consent => /iam', () => {
+    expect(detectBasePath('/login/consent')).toBe('')
+    expect(detectBasePath('/iam/login/consent')).toBe('/iam')
+  })
 })
 
 describe('appPath（未初始化时 appBase 为空，退化为无前缀）', () => {

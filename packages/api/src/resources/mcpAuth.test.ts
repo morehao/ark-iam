@@ -1,159 +1,260 @@
-import { beforeEach, describe, expect, it } from 'vitest'
-import {
-  createTenantMcpResource,
-  createTenantMcpResourceScope,
-  deleteTenantMcpResource,
-  getMyOAuthGrants,
-  getOAuthAuditLogs,
-  getOAuthQuota,
-  getOAuthTrustDomains,
-  getPlatformApiResourceScopes,
-  getTenantApiResourceDirectory,
-  getTenantMcpResources,
-  getTenantMcpResourceScopes,
-  getTenantOAuthGrants,
-  revokeMyOAuthGrant,
-  revokePlatformOAuthGrants,
-  revokeTenantOAuthGrantsByResource,
-  subscribeTenantApiResource,
-  updateTenantMcpResourceScope,
-  updateTenantMcpResourceStatus,
-} from './mcpAuth'
-import { resetMcpMockStore } from './mcpAuth.mock'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type {
+  OAuthGrantDetail,
+  OAuthGrantItem,
+  OAuthTrustDomainItem,
+  PageListResp,
+  TenantApiResourceDirectoryItem,
+  TenantMcpResourceItem,
+} from '@ark-iam/types'
 
-/**
- * T5 mock 数据源的行为测试（仅 mock 阶段；T15 接真实 API 后这些用例随 mock 一起移除）。
- * 重点锁住页面依赖的交互语义：撤销、按资源撤销、多租户隔离、停用联动、订阅。
- */
+const reqMock = vi.hoisted(() => ({
+  get: vi.fn(),
+  post: vi.fn(),
+  put: vi.fn(),
+  patch: vi.fn(),
+  delete: vi.fn(),
+}))
+
+vi.mock('../request', () => ({ default: reqMock }))
+
+const api = await import('./mcpAuth')
+const { MCP_AUTH_API_ENDPOINTS } = api
+
 beforeEach(() => {
-  resetMcpMockStore()
+  Object.values(reqMock).forEach((fn) => fn.mockReset())
 })
 
-describe('T5 mock · 授权记录', () => {
-  it('我的授权只返回当前自然人（跨租户）；租户授权记录只返回当前租户', async () => {
-    const mine = await getMyOAuthGrants()
-    expect(mine.total).toBe(6)
-    expect(mine.list.every((g) => g.personID === 'p_linxia')).toBe(true)
-    // 同一资源（订单服务 MCP）在晨星科技 / 星河物流各有一份独立授权
-    expect(new Set(mine.list.map((g) => g.tenantName))).toEqual(new Set(['晨星科技', '星河物流']))
+describe('MCP 管理 API · 端点与请求体（真实 request 客户端）', () => {
+  it('个人中心：列表/详情/撤销走 /auth/me/oauth-grants*，params 原样透传', async () => {
+    const list: PageListResp<OAuthGrantItem> = { list: [], total: 0 }
+    reqMock.get.mockResolvedValueOnce(list)
 
-    const tenant = await getTenantOAuthGrants()
-    expect(tenant.total).toBe(7)
-    expect(tenant.list.every((g) => g.tenantID === 't_chenxing')).toBe(true)
-    expect(tenant.list.some((g) => g.tenantName === '星河物流')).toBe(false)
-  })
-
-  it('撤销我的授权：status=revoked、revokedBy=user、version+1，且不影响其他租户的同一资源授权', async () => {
-    await revokeMyOAuthGrant('g_01')
-    const mine = await getMyOAuthGrants()
-    const g1 = mine.list.find((g) => g.grantID === 'g_01')!
-    expect(g1.status).toBe('revoked')
-    expect(g1.revokedBy).toBe('user')
-    expect(g1.version).toBe(2)
-    // 星河物流的同一资源授权（g_04）保持 active
-    expect(mine.list.find((g) => g.grantID === 'g_04')?.status).toBe('active')
-  })
-
-  it('按资源撤销：只撤销当前租户资源的生效中授权，返回计数', async () => {
-    const resp = await revokeTenantOAuthGrantsByResource('res_orders_mcp')
-    expect(resp.revokedGrants).toBe(2) // 晨星科技 g_01 / g_05（g_06 已撤销）
-    expect(resp.revokedRefreshTokens).toBe(4)
-    const tenant = await getTenantOAuthGrants()
-    expect(tenant.list.filter((g) => g.resourceID === 'res_orders_mcp' && g.status === 'active')).toHaveLength(0)
-    const mine = await getMyOAuthGrants()
-    expect(mine.list.find((g) => g.grantID === 'g_04')?.status).toBe('active') // 星河物流不受影响
-  })
-
-  it('平台兜底撤销：至少一个条件，否则拒绝；命中后 revokedBy=platform', async () => {
-    await expect(revokePlatformOAuthGrants({})).rejects.toThrow(/至少填写一个撤销条件/)
-    const resp = await revokePlatformOAuthGrants({ clientID: 'ide_assistant' })
-    expect(resp.revokedGrants).toBe(1) // g_03（g_08 已撤销）
-    const mine = await getMyOAuthGrants()
-    expect(mine.list.find((g) => g.grantID === 'g_03')?.revokedBy).toBe('platform')
-  })
-})
-
-describe('T5 mock · 租户自有资源与 scope', () => {
-  it('资源列表 / scope 列表；停用 scope 会同步收缩已有同意的 scopes', async () => {
-    const list = await getTenantMcpResources()
-    expect(list.total).toBe(5)
-    const scopes = await getTenantMcpResourceScopes('res_orders_mcp')
-    expect(scopes.list.map((s) => s.code)).toEqual(['orders:read', 'orders:write', 'orders:export'])
-
-    const read = scopes.list.find((s) => s.code === 'orders:read')!
-    await updateTenantMcpResourceScope({
-      resourceID: 'res_orders_mcp',
-      scopeID: read.scopeID,
-      name: read.name,
-      description: read.description,
-      status: 'disable',
+    const resp = await api.getMyOAuthGrants({ status: 'active', tenantID: 't1', resourceID: 'r1', keyword: 'k' })
+    expect(resp).toBe(list)
+    expect(reqMock.get).toHaveBeenCalledWith(MCP_AUTH_API_ENDPOINTS.myGrants, {
+      params: { status: 'active', tenantID: 't1', resourceID: 'r1', keyword: 'k' },
     })
-    const mine = await getMyOAuthGrants()
-    expect(mine.list.find((g) => g.grantID === 'g_01')?.scopes).not.toContain('orders:read')
+
+    reqMock.get.mockResolvedValueOnce({ grantID: 'g1' } as OAuthGrantDetail)
+    await api.getMyOAuthGrantDetail('g1')
+    expect(reqMock.get).toHaveBeenLastCalledWith('/auth/me/oauth-grants/g1')
+
+    reqMock.post.mockResolvedValueOnce({ revokedGrants: 1, revokedRefreshTokens: 2 })
+    const revokeResp = await api.revokeMyOAuthGrant('g1')
+    expect(reqMock.post).toHaveBeenCalledWith('/auth/me/oauth-grants/g1/revoke')
+    expect(revokeResp).toEqual({ revokedGrants: 1, revokedRefreshTokens: 2 })
   })
 
-  it('新增 scope 后 code 唯一；停用资源会把生效中授权标记为 resource 撤销', async () => {
-    await expect(
-      createTenantMcpResourceScope({ resourceID: 'res_orders_mcp', code: 'orders:read', name: '重复', description: '' }),
-    ).rejects.toThrow(/已存在/)
-    const created = await createTenantMcpResourceScope({
-      resourceID: 'res_orders_mcp',
-      code: 'orders:approve',
-      name: '审批订单',
+  it('租户授权记录：列表/详情/按条撤销/按资源撤销（body 仅 resourceID）', async () => {
+    await api.getTenantOAuthGrants({ status: 'revoked', keyword: 'lin' })
+    expect(reqMock.get).toHaveBeenCalledWith('/tenant/oauth-grants', {
+      params: { status: 'revoked', keyword: 'lin' },
+    })
+
+    await api.getTenantOAuthGrantDetail('g2')
+    expect(reqMock.get).toHaveBeenLastCalledWith('/tenant/oauth-grants/g2')
+
+    await api.revokeTenantOAuthGrant('g2')
+    expect(reqMock.post).toHaveBeenCalledWith('/tenant/oauth-grants/g2/revoke')
+
+    reqMock.post.mockResolvedValueOnce({ revokedGrants: 3, revokedRefreshTokens: 6 })
+    const resp = await api.revokeTenantOAuthGrantsByResource('res1')
+    expect(reqMock.post).toHaveBeenLastCalledWith('/tenant/oauth-grants/revoke-by-resource', { resourceID: 'res1' })
+    expect(resp).toEqual({ revokedGrants: 3, revokedRefreshTokens: 6 })
+  })
+
+  it('租户资源目录：空分页取全部；订阅 POST {resourceID}；取消订阅 DELETE 路径参数', async () => {
+    const dir: PageListResp<TenantApiResourceDirectoryItem> = { list: [], total: 0 }
+    reqMock.get.mockResolvedValueOnce(dir)
+    expect(await api.getTenantApiResourceDirectory()).toBe(dir)
+    expect(reqMock.get).toHaveBeenCalledWith('/tenant/api-resource-subscriptions', { params: undefined })
+
+    await api.subscribeTenantApiResource('dir_1')
+    expect(reqMock.post).toHaveBeenCalledWith('/tenant/api-resource-subscriptions', { resourceID: 'dir_1' })
+
+    await api.unsubscribeTenantApiResource('dir_1')
+    expect(reqMock.delete).toHaveBeenCalledWith('/tenant/api-resource-subscriptions/dir_1')
+  })
+
+  it('租户自有资源：列表/创建/更新（ID 只走 path）/状态/删除', async () => {
+    const resources: PageListResp<TenantMcpResourceItem> = { list: [], total: 0 }
+    reqMock.get.mockResolvedValueOnce(resources)
+    expect(await api.getTenantMcpResources()).toBe(resources)
+    expect(reqMock.get).toHaveBeenCalledWith('/tenant/mcp-resources', { params: undefined })
+
+    reqMock.post.mockResolvedValueOnce({ resourceID: 'res_new' })
+    expect(
+      await api.createTenantMcpResource({ name: '资源', audience: 'https://x.example.com/mcp', appID: 'app1' }),
+    ).toEqual({ resourceID: 'res_new' })
+    expect(reqMock.post).toHaveBeenCalledWith('/tenant/mcp-resources', {
+      name: '资源',
+      audience: 'https://x.example.com/mcp',
+      appID: 'app1',
+    })
+
+    await api.updateTenantMcpResource({
+      resourceID: 'res1',
+      name: '改名',
+      description: '说明',
+      logoURL: 'https://x/logo.svg',
+      termsURL: '',
+      privacyURL: '',
+    })
+    expect(reqMock.put).toHaveBeenCalledWith('/tenant/mcp-resources/res1', {
+      name: '改名',
+      description: '说明',
+      logoURL: 'https://x/logo.svg',
+      termsURL: '',
+      privacyURL: '',
+    })
+
+    await api.updateTenantMcpResourceStatus({ resourceID: 'res1', status: 'disable' })
+    expect(reqMock.patch).toHaveBeenCalledWith('/tenant/mcp-resources/res1/status', { status: 'disable' })
+
+    await api.deleteTenantMcpResource('res1')
+    expect(reqMock.delete).toHaveBeenCalledWith('/tenant/mcp-resources/res1')
+  })
+
+  it('租户 scope：列表/创建/编辑（ID 只走 path）/删除', async () => {
+    reqMock.get.mockResolvedValueOnce({ list: [], total: 0 })
+    await api.getTenantMcpResourceScopes('res1')
+    expect(reqMock.get).toHaveBeenCalledWith('/tenant/mcp-resources/res1/scopes')
+
+    reqMock.post.mockResolvedValueOnce({ scopeID: 's_new' })
+    await api.createTenantMcpResourceScope({ resourceID: 'res1', code: 'orders:read', name: '读订单', description: '' })
+    expect(reqMock.post).toHaveBeenCalledWith('/tenant/mcp-resources/res1/scopes', {
+      code: 'orders:read',
+      name: '读订单',
       description: '',
     })
-    expect(created.scopeID).toBeTruthy()
-    expect((await getTenantMcpResourceScopes('res_orders_mcp')).total).toBe(4)
 
-    await updateTenantMcpResourceStatus({ resourceID: 'res_orders_mcp', status: 'disable' })
-    const tenant = await getTenantOAuthGrants()
-    const revoked = tenant.list.filter((g) => g.resourceID === 'res_orders_mcp' && g.revokedBy === 'resource')
-    expect(revoked.length).toBeGreaterThan(0)
-    expect(tenant.list.filter((g) => g.resourceID === 'res_orders_mcp' && g.status === 'active')).toHaveLength(0)
-  })
-
-  it('登记资源后为待验证 + 停用，并校验 audience 唯一；删除资源会撤销其生效中授权', async () => {
-    await expect(
-      createTenantMcpResource({ name: '重复', audience: 'https://orders.example.com/mcp', appID: 'app_orders' }),
-    ).rejects.toThrow(/audience 已存在/)
-
-    const created = await createTenantMcpResource({
-      name: '新资源 MCP',
-      audience: 'https://new.example.com/mcp',
-      appID: 'app_orders',
+    await api.updateTenantMcpResourceScope({
+      resourceID: 'res1',
+      scopeID: 's1',
+      name: '读订单v2',
+      description: '',
+      status: 'disable',
     })
-    const list = await getTenantMcpResources()
-    const item = list.list.find((r) => r.resourceID === created.resourceID)!
-    expect(item.verificationStatus).toBe('pending')
-    expect(item.status).toBe('disable')
+    expect(reqMock.put).toHaveBeenCalledWith('/tenant/mcp-resources/res1/scopes/s1', {
+      name: '读订单v2',
+      description: '',
+      status: 'disable',
+    })
 
-    await deleteTenantMcpResource('res_orders_mcp')
-    const tenant = await getTenantOAuthGrants()
-    expect(tenant.list.some((g) => g.resourceID === 'res_orders_mcp' && g.status === 'active')).toBe(false)
-  })
-})
-
-describe('T5 mock · 租户资源目录与平台治理', () => {
-  it('订阅 / 取消订阅改变订阅状态与订阅数', async () => {
-    let dir = await getTenantApiResourceDirectory()
-    const analytics = dir.list.find((d) => d.resourceID === 'dir_analytics_mcp')!
-    expect(analytics.subscribed).toBe(false)
-
-    await subscribeTenantApiResource('dir_analytics_mcp')
-    dir = await getTenantApiResourceDirectory()
-    const after = dir.list.find((d) => d.resourceID === 'dir_analytics_mcp')!
-    expect(after.subscribed).toBe(true)
-    expect(after.subscriberCount).toBe(analytics.subscriberCount + 1)
+    await api.deleteTenantMcpResourceScope('res1', 's1')
+    expect(reqMock.delete).toHaveBeenCalledWith('/tenant/mcp-resources/res1/scopes/s1')
   })
 
-  it('信任域 / 配额 / 审计 / 平台 API 资源 scope mock 可读', async () => {
-    const domains = await getOAuthTrustDomains()
-    expect(domains.total).toBe(4)
-    const quota = await getOAuthQuota()
-    expect(quota.maxScopesPerResource).toBe(32)
-    const audit = await getOAuthAuditLogs({ actionType: 'deny' })
-    expect(audit.total).toBe(2)
-    expect(audit.list.every((a) => a.actionType === 'deny')).toBe(true)
-    expect((await getPlatformApiResourceScopes('res-x')).total).toBe(0)
+  it('getMcpBindableApps 复用 GET /tenant/applications/owned 并映射 {appID,name}（过滤无 appID 行）', async () => {
+    reqMock.get.mockResolvedValueOnce({
+      list: [
+        { appID: 'app1', code: 'app_one', name: '应用一' },
+        { appID: '', code: 'bad', name: '无 ID' },
+        { appID: 'app2', code: 'app_two', name: '应用二' },
+      ],
+    })
+    expect(await api.getMcpBindableApps()).toEqual({
+      list: [
+        { appID: 'app1', name: '应用一' },
+        { appID: 'app2', name: '应用二' },
+      ],
+    })
+    expect(reqMock.get).toHaveBeenCalledWith('/tenant/applications/owned')
+  })
+
+  it('平台信任域：列表/创建/编辑（保留 verifiedBy，ID 只走 path）/启停', async () => {
+    const domains: PageListResp<OAuthTrustDomainItem> = { list: [], total: 0 }
+    reqMock.get.mockResolvedValueOnce(domains)
+    expect(await api.getOAuthTrustDomains()).toBe(domains)
+
+    reqMock.post.mockResolvedValueOnce({ trustDomainID: 'td_new' })
+    await api.createOAuthTrustDomain({ domain: '*.example.com', purpose: 'resource', note: 'n' })
+    expect(reqMock.post).toHaveBeenCalledWith('/platform/oauth-trust-domains', {
+      domain: '*.example.com',
+      purpose: 'resource',
+      note: 'n',
+    })
+
+    await api.updateOAuthTrustDomain({
+      trustDomainID: 'td1',
+      domain: '*.example.com',
+      purpose: 'resource',
+      verifiedBy: '平台登记',
+      note: '新说明',
+    })
+    expect(reqMock.put).toHaveBeenCalledWith('/platform/oauth-trust-domains/td1', {
+      domain: '*.example.com',
+      purpose: 'resource',
+      verifiedBy: '平台登记',
+      note: '新说明',
+    })
+
+    await api.updateOAuthTrustDomainStatus({ trustDomainID: 'td1', status: 'disable' })
+    expect(reqMock.patch).toHaveBeenCalledWith('/platform/oauth-trust-domains/td1/status', { status: 'disable' })
+  })
+
+  it('平台配额 / 审计 / 兜底撤销 / CIMD 策略', async () => {
+    reqMock.get.mockResolvedValueOnce({ cimdFetchRatePerMinute: 50 })
+    await api.getOAuthQuota()
+    expect(reqMock.get).toHaveBeenCalledWith('/platform/oauth-quota')
+
+    await api.getOAuthAuditLogs({ actionType: 'deny', keyword: 'lin' })
+    expect(reqMock.get).toHaveBeenLastCalledWith('/platform/oauth-audit-logs', {
+      params: { actionType: 'deny', keyword: 'lin' },
+    })
+
+    reqMock.post.mockResolvedValueOnce({ revokedGrants: 2, revokedRefreshTokens: 4 })
+    expect(await api.revokePlatformOAuthGrants({ tenantID: 't1', clientID: 'c1' })).toEqual({
+      revokedGrants: 2,
+      revokedRefreshTokens: 4,
+    })
+    expect(reqMock.post).toHaveBeenCalledWith('/platform/oauth-grants/revoke', { tenantID: 't1', clientID: 'c1' })
+
+    await api.getOAuthCimdPolicies({ keyword: 'chat' })
+    expect(reqMock.get).toHaveBeenLastCalledWith('/platform/oauth-cimd-policies', { params: { keyword: 'chat' } })
+
+    reqMock.post.mockResolvedValueOnce({ policyID: 'p_new' })
+    await api.createOAuthCimdPolicy({ clientID: 'https://x/client.json', applicationClientID: 'ac1' })
+    expect(reqMock.post).toHaveBeenLastCalledWith('/platform/oauth-cimd-policies', {
+      clientID: 'https://x/client.json',
+      applicationClientID: 'ac1',
+    })
+
+    await api.updateOAuthCimdPolicyStatus({ policyID: 'p1', status: 'disable' })
+    expect(reqMock.patch).toHaveBeenLastCalledWith('/platform/oauth-cimd-policies/p1/status', { status: 'disable' })
+
+    await api.deleteOAuthCimdPolicy('p1')
+    expect(reqMock.delete).toHaveBeenLastCalledWith('/platform/oauth-cimd-policies/p1')
+  })
+
+  it('平台 API 资源 scope：列表/创建/编辑/删除（apiResourceID 只走 path）', async () => {
+    reqMock.get.mockResolvedValueOnce({ list: [], total: 0 })
+    await api.getPlatformApiResourceScopes('res1')
+    expect(reqMock.get).toHaveBeenCalledWith('/platform/api-resources/res1/scopes')
+
+    reqMock.post.mockResolvedValueOnce({ scopeID: 's1' })
+    await api.createPlatformApiResourceScope({ resourceID: 'res1', code: 'c', name: 'n', description: '' })
+    expect(reqMock.post).toHaveBeenCalledWith('/platform/api-resources/res1/scopes', {
+      code: 'c',
+      name: 'n',
+      description: '',
+    })
+
+    await api.updatePlatformApiResourceScope({
+      resourceID: 'res1',
+      scopeID: 's1',
+      name: 'n2',
+      description: 'd',
+      status: 'enable',
+    })
+    expect(reqMock.put).toHaveBeenCalledWith('/platform/api-resources/res1/scopes/s1', {
+      name: 'n2',
+      description: 'd',
+      status: 'enable',
+    })
+
+    await api.deletePlatformApiResourceScope('res1', 's1')
+    expect(reqMock.delete).toHaveBeenCalledWith('/platform/api-resources/res1/scopes/s1')
   })
 })

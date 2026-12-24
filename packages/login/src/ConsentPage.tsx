@@ -6,7 +6,9 @@
  * - 页面只展示服务端授权事务快照，只提交 approve / deny 决定，**不能传 scope / client / tenant**；
  * - 文案不体现 MCP 关键字（顶栏「Ark IAM · 授权确认」），复用 `@ark-iam/ui` 的 brand / tokens；
  * - 不依赖路由 / Provider，可独立挂载（login-web 路由或服务端直出均可）；
- * - 同意入口与旧 `/oidc` 的宽 CORS 逻辑隔离由服务端保证（独立路由 + 严格 CORS），本页不做跨域调用。
+ * - 同意入口与旧 `/oidc` 的宽 CORS 逻辑隔离由服务端保证（独立路由 + 严格 CORS），本页不做跨域调用；
+ * - 页面 URL 为 `/login/consent`（T13 将 ConsentURL 指向它），上下文/决定走同源 JSON API
+ *   `/oauth/resource/consent`（?consent_token=）。本页不读取/提交 scope / client / tenant。
  */
 import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -33,9 +35,9 @@ import type {
 const { Title, Paragraph } = Typography
 
 export interface ConsentPageProps {
-  /** 加载同意上下文；默认走 consentApi（T5 为 mock，T15 接真实 API）。测试可注入。 */
+  /** 加载同意上下文；默认走 consentApi（同源 GET `?consent_token=`）。测试可注入。 */
   loadContext?: () => Promise<ResourceConsentContext>
-  /** 提交同意 / 拒绝；默认走 consentApi。测试可注入。 */
+  /** 提交同意 / 拒绝；默认走 consentApi（同源 POST `{consentToken, decision}`）。测试可注入。 */
   submitDecision?: (req: ResourceConsentSubmitReq) => Promise<ResourceConsentSubmitResp>
   /** 拿到 continueURL 后的跳转；默认整页 `window.location.assign`。测试可注入。 */
   onContinue?: (continueURL: string) => void

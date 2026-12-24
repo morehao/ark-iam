@@ -139,7 +139,7 @@ export interface OAuthClientItem {
   tokenEndpointAuthMethod: TokenEndpointAuthMethod
   /**
    * 允许资源委托授权（V2：application_client.allow_resource_authorization）：enable/disable，默认 disable。
-   * T8 后后端列表回传；缺省（旧后端/旧 fixture）按 disable 处理，不得用真值判断。
+   * T8 列表 DTO 尚未回传（lead 协调 C/T14 补）；缺省按 disable 处理，不得用真值判断。
    */
   allowResourceAuthorization?: ClientResourceAuthorizationPolicy
   createdAt?: number
@@ -692,11 +692,11 @@ export interface PlatformApiResourceItem {
   status: ApiResourceStatus
   /** 是否内置（app-less 内置资源，如 rpapi / iam_exchange）。 */
   builtin: boolean
-  /** 资源种类（V1 新增）：api / mcp；缺省按 api 处理（旧后端/旧 fixture）。 */
+  /** 资源种类（V1 新增）：api / mcp；T8 列表 DTO 尚未回传（待 C/T14 补）；缺省未知。 */
   resourceKind?: ApiResourceKind
-  /** 域名控制权验证状态（V1 新增）；缺省未知。 */
+  /** 域名控制权验证状态（V1 新增）；T8 列表 DTO 尚未回传；缺省未知。 */
   verificationStatus?: ResourceVerificationStatus
-  /** 该资源已定义的 scope 数（列表回显；缺省不展示）。 */
+  /** 该资源已定义的 scope 数（列表回显）；T8 列表 DTO 尚未回传（待 C/T14 补），缺省显示 '-'。 */
   scopeCount?: number
   createdAt: number
   updatedAt: number

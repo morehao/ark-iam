@@ -60,8 +60,7 @@ export interface ApiResourceScopeItem {
   description: string
   status: ApiResourceStatus
   createdAt: number
-  /** T8 如列表 DTO 回传 updatedAt 则展示；缺省按 '-' 回退（DESIGN.md R3 要求可编辑主体成对时间列） */
-  updatedAt?: number
+  updatedAt: number
 }
 
 export interface ApiResourceScopeListResp {
@@ -296,7 +295,7 @@ export interface OAuthTrustDomainItem {
   verifiedBy: string
   note: string
   createdAt: number
-  updatedAt?: number
+  updatedAt: number
 }
 
 export interface OAuthTrustDomainCreateReq {
@@ -373,7 +372,7 @@ export interface OAuthCimdPolicyItem {
   status: OAuthCimdPolicyStatus
   createdBy: string
   createdAt: number
-  updatedAt?: number
+  updatedAt: number
 }
 
 export interface OAuthCimdPolicyCreateReq {

@@ -1,10 +1,8 @@
 /**
- * 同意页 T5 mock 数据（仅演示布局与交互；T15 接入 `/oauth/resource/consent` 真实数据后删除）。
- *
- * 覆盖 V2 要求的三种形态：首次同意 / 新增权限再确认 / 错误态（由 consentApi 按 `?demo=` 切换）。
- * 文案与字段对齐 `@ark-iam/types/src/mcpAuth.ts` 的 `ResourceConsentContext`。
+ * 同意页测试夹具（仅测试用；对应的生产 mock `consentMock.ts` 已随 T15 去 mock 删除）。
+ * 字段与 `ResourceConsentContext` / T7 `consentContext` JSON 同形。
  */
-import type { ResourceConsentContext } from './types'
+import type { ResourceConsentContext } from '../types'
 
 const baseClient = {
   clientID: 'https://claude.ai/oauth/mcp-client.json',
@@ -33,8 +31,8 @@ const baseResource = {
 }
 
 /** 首次同意：仅请求 orders:read；orders:write / orders:export 置灰展示为「未请求」。 */
-export const MOCK_CONSENT_FIRST: ResourceConsentContext = {
-  consentToken: 'demo-consent-first',
+export const CONSENT_FIRST: ResourceConsentContext = {
+  consentToken: 'consent-first',
   ...baseClient,
   ...baseSubject,
   ...baseResource,
@@ -47,8 +45,8 @@ export const MOCK_CONSENT_FIRST: ResourceConsentContext = {
 }
 
 /** 新增权限再确认：已授权 orders:read（已授权），新增 orders:write 与 offline_access。 */
-export const MOCK_CONSENT_EXPAND: ResourceConsentContext = {
-  consentToken: 'demo-consent-expand',
+export const CONSENT_EXPAND: ResourceConsentContext = {
+  consentToken: 'consent-expand',
   ...baseClient,
   ...baseSubject,
   ...baseResource,
