@@ -51,15 +51,24 @@ func InitOIDCWithOptions(engine *gin.RouterGroup, ctr *ctroidc.OIDCCtr, opts Iss
 
 	// 平台 issuer 统一元数据快照：服务 /oidc/.well-known/openid-configuration（平台 Host）
 	// 与新增 RFC 8414 路由。自定义域 request issuer 不匹配时继续走既有 provider discovery。
-	snapshot, snapErr := newPlatformMetadataSnapshot(provider)
-	if snapErr != nil {
-		glog.Errorf(context.Background(), "[router.InitOIDC] build platform metadata snapshot fail, err:%v", snapErr)
+	// D 专用实例（dedicatedD=true 或 pinnedTenant 非空）不得构建/使用平台快照（T11 R10）：
+	// 它回退既有 provider discovery（不声明 CIMD）、不注册 RFC8414、不调用资源 profile 路由。
+	platformEligible := platformFacadeEligible(opts.DedicatedD, opts.PinnedTenant)
+	var snapshot *oauthissuer.Snapshot
+	if platformEligible {
+		var snapErr error
+		snapshot, snapErr = newPlatformMetadataSnapshot(provider)
+		if snapErr != nil {
+			glog.Errorf(context.Background(), "[router.InitOIDC] build platform metadata snapshot fail, err:%v", snapErr)
+		}
 	}
 	platformIssuer := ""
-	if snapshot != nil {
-		platformIssuer = snapshot.Issuer()
-	} else if provider != nil {
-		platformIssuer = strings.TrimRight(provider.Issuer(), "/")
+	if platformEligible {
+		if snapshot != nil {
+			platformIssuer = snapshot.Issuer()
+		} else if provider != nil {
+			platformIssuer = strings.TrimRight(provider.Issuer(), "/")
+		}
 	}
 
 	// T13 资源 profile 接入点：只在平台 issuer 请求上、进旧 OIDC handler 之前调用；

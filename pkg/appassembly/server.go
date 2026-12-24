@@ -209,17 +209,27 @@ func (a *App) MountDirectory(engine *gin.Engine) error {
 // mountAuth 装配 auth 域：注入配置与 DB，注册业务路由与协议端点，返回 OP 进程内 KeySource。
 func (a *App) mountAuth(authRG *gin.RouterGroup, engine *gin.RouterGroup, keep map[Domain]bool) {
 	cfg := a.rawConfig()
-	opts := auth.Options{
+	opts := a.authMountOptions(keep)
+	if !opts.CoreAuth && !opts.Install {
+		return // 未选任何 auth 子域
+	}
+	a.keySource = auth.Mount(authRG, engine, a.dbGetter, cfg, opts, a.authVerifierBuilder)
+}
+
+// authMountOptions 构造 auth 子域挂载选项。
+// 关键：DedicatedD / PinnedTenant 必须是 a.cfg 上的**有效值**（FromPkgConfig 已应用
+// IAM_DEDICATED_D / IAM_PINNED_TENANT env 覆盖）；auth/router 用它们判断是否启用平台 issuer
+// 快照 / RFC 8414 / 资源 profile（D 专用实例必须回退旧 OIDC，见 T11 R10）。
+func (a *App) authMountOptions(keep map[Domain]bool) auth.Options {
+	return auth.Options{
 		OnLogoutWorkerStarted: func(stop func()) { a.stopLogoutWorker = stop },
 		CoreAuth:              keep[DomainCoreAuth],
 		Install:               keep[DomainInstall],
 		Connector:             keep[DomainConnector],
 		SelfService:           keep[DomainSelfService],
+		DedicatedD:            a.cfg.DedicatedD,
+		PinnedTenant:          a.cfg.PinnedTenant,
 	}
-	if !opts.CoreAuth && !opts.Install {
-		return // 未选任何 auth 子域
-	}
-	a.keySource = auth.Mount(authRG, engine, a.dbGetter, cfg, opts, a.authVerifierBuilder)
 }
 
 // authVerifierBuilder 是注入 apps/auth 的验签器构造器：在本装配层用 Config.VerifierBuilder

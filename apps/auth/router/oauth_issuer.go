@@ -40,6 +40,19 @@ type ProfileRoutes struct {
 // IssuerOptions 是单 issuer 门面的可选接入项。零值 = 既有 OIDC /oidc 端点行为不变。
 type IssuerOptions struct {
 	ProfileRoutes ProfileRoutes
+	// DedicatedD / PinnedTenant 是本进程 D 专用实例标记的有效值（装配层已应用 env 覆盖）。
+	// 仅「非 D 专用实例」（两者均为零值）才构建/使用平台快照、RFC 8414 与资源 profile 路由；
+	// D 专用实例回退既有 provider discovery（不声明 CIMD），不注册 RFC 8414、不调用 ProfileRoutes。
+	// 见 T11 R10：D 专用实例静态 issuer 就是 D issuer，不能因 issuer 字符串相等而误判为平台。
+	DedicatedD   bool
+	PinnedTenant string
+}
+
+// platformFacadeEligible 报告本进程是否公共 gateway / 平台 issuer 实例（非 D 专用实例）。
+// 判定必须使用含 env 覆盖（IAM_DEDICATED_D / IAM_PINNED_TENANT）的有效值；只看
+// appconfig.Conf.OIDC.DedicatedD 会漏掉 env 覆盖。
+func platformFacadeEligible(dedicatedD bool, pinnedTenant string) bool {
+	return !dedicatedD && strings.TrimSpace(pinnedTenant) == ""
 }
 
 // newPlatformMetadataSnapshot 从既有 provider 的发现描述冻结平台 issuer 统一元数据快照。
