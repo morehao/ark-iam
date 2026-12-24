@@ -379,6 +379,71 @@ func TestVerify_ResourceProfileRequiresIssuerAndAudienceConfig(t *testing.T) {
 	})
 }
 
+// TestVerify_TokenProfilePolicyFailClosed 锁定 profile 期望策略的 fail-closed 边界：
+// WithTokenProfiles() 空集合、未知期望 profile、空字符串期望值都不得"退回默认 legacy"
+// 或放行任何令牌；令牌携带未知/空 profile 时在 legacy 与 resource 入口下都被拒绝。
+func TestVerify_TokenProfilePolicyFailClosed(t *testing.T) {
+	k := newTestKey(t, "kid-1")
+	ks := newKeysFromKeyset(t, k)
+	legacyToken := legacyAccessToken(t, k, testAudience, nil)
+	resourceToken := signResourceToken(t, k, nil)
+	ctx := context.Background()
+
+	badPolicies := []struct {
+		name string
+		opt  VerifierOption
+	}{
+		{name: "empty token profile", opt: WithTokenProfile(contract.TokenProfile(""))},
+		{name: "unknown expected token profile", opt: WithTokenProfile(contract.TokenProfile("bogus"))},
+		{name: "empty profile set", opt: WithTokenProfiles()},
+		{name: "legacy plus unknown expected profile", opt: WithTokenProfiles(contract.TokenProfileLegacy, contract.TokenProfile("bogus"))},
+		{name: "resource plus unknown expected profile", opt: WithTokenProfiles(contract.TokenProfileResourceDelegated, contract.TokenProfile("bogus"))},
+	}
+	for _, tc := range badPolicies {
+		t.Run(tc.name, func(t *testing.T) {
+			v := NewVerifier(ks,
+				WithIssuer(testIssuer),
+				WithAudiences(testAudience, testResourceURI),
+				tc.opt,
+			)
+			for _, token := range []string{legacyToken, resourceToken} {
+				_, err := v.Verify(ctx, token)
+				require.Error(t, err)
+				assert.ErrorIs(t, err, ErrVerifierConfig)
+			}
+		})
+	}
+
+	// 令牌侧显式空字符串 token_profile：与"没有 claim"区分，属于未知 profile（fail-closed），
+	// legacy 默认与 resource 入口都以 ErrUnknownTokenProfile 拒绝（不回退 legacy）。
+	emptyProfileLegacyToken := legacyAccessToken(t, k, testAudience, func(c jwt.MapClaims) {
+		c["token_profile"] = ""
+	})
+	_, err := NewVerifier(ks, WithIssuer(testIssuer), WithAudiences(testAudience)).Verify(ctx, emptyProfileLegacyToken)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, contract.ErrUnknownTokenProfile)
+
+	emptyProfileResourceToken := signResourceToken(t, k, func(c jwt.MapClaims) {
+		c["token_profile"] = ""
+	})
+	_, err = newResourceProfileVerifier(t, k).Verify(ctx, emptyProfileResourceToken)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, contract.ErrUnknownTokenProfile)
+
+	// 令牌侧未知 profile：无论 legacy 默认还是 resource 入口都拒绝（ErrUnknownTokenProfile）。
+	unknownProfileToken := legacyAccessToken(t, k, testAudience, func(c jwt.MapClaims) {
+		c["token_profile"] = "future_profile"
+	})
+	_, err = NewVerifier(ks, WithIssuer(testIssuer), WithAudiences(testAudience)).Verify(ctx, unknownProfileToken)
+	assert.ErrorIs(t, err, contract.ErrUnknownTokenProfile)
+	_, err = NewVerifier(ks,
+		WithIssuer(testIssuer),
+		WithAudiences(testAudience, testResourceURI),
+		WithTokenProfiles(contract.TokenProfileLegacy, contract.TokenProfileResourceDelegated),
+	).Verify(ctx, unknownProfileToken)
+	assert.ErrorIs(t, err, contract.ErrUnknownTokenProfile)
+}
+
 // TestVerify_ExplicitBothProfiles 覆盖"两种都收"必须显式配置：
 // 显式 WithTokenProfiles(legacy, resource_delegated) 时两种令牌都收，但仍各自执行
 // 本 profile 的校验（resource token 的 typ/claims 不被放宽）。

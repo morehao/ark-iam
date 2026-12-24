@@ -110,6 +110,13 @@ func TestTokenProfile(t *testing.T) {
 		assert.Equal(t, unknown, (&TokenClaims{TokenProfile: unknown}).EffectiveTokenProfile())
 		assert.False(t, unknown.IsValid())
 	})
+	t.Run("explicit empty claim is invalid not legacy", func(t *testing.T) {
+		var c TokenClaims
+		require.NoError(t, json.Unmarshal([]byte(`{"sub":"person:p1","token_profile":""}`), &c))
+		assert.Equal(t, TokenProfile(""), c.TokenProfile)
+		assert.Equal(t, TokenProfile(""), c.EffectiveTokenProfile(), "显式空 profile 不得回退为 legacy")
+		assert.False(t, c.EffectiveTokenProfile().IsValid())
+	})
 }
 
 func TestParsePersonSubject(t *testing.T) {
@@ -183,6 +190,31 @@ func TestTokenProfileJSONWireFormat(t *testing.T) {
 	var explicitLegacy TokenClaims
 	require.NoError(t, json.Unmarshal([]byte(`{"token_profile":"legacy"}`), &explicitLegacy))
 	assert.Equal(t, TokenProfileLegacy, explicitLegacy.EffectiveTokenProfile())
+
+	// 显式空字符串与"没有 claim"必须可区分：前者是非法 profile（fail-closed），后者才是旧 legacy。
+	var explicitEmpty TokenClaims
+	require.NoError(t, json.Unmarshal([]byte(`{"token_profile":""}`), &explicitEmpty))
+	assert.False(t, explicitEmpty.EffectiveTokenProfile().IsValid(), "显式空 token_profile 必须判非法")
+	var missing TokenClaims
+	require.NoError(t, json.Unmarshal([]byte(`{"sub":"person:p1"}`), &missing))
+	assert.Equal(t, TokenProfileLegacy, missing.EffectiveTokenProfile())
+	// null 也按显式非法处理（fail-closed），不回退 legacy。
+	var explicitNull TokenClaims
+	require.NoError(t, json.Unmarshal([]byte(`{"token_profile":null}`), &explicitNull))
+	assert.False(t, explicitNull.EffectiveTokenProfile().IsValid(), "token_profile=null 必须判非法")
+
+	// 其它字段仍按默认 JSON 解码（嵌入的 RegisteredClaims 不受自定义 UnmarshalJSON 影响）。
+	var full TokenClaims
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"sub":"person:p1","iss":"http://issuer","aud":["aud-1"],
+		"tenant_id":"t1","user_id":"u1","scope":"orders:read",
+		"token_profile":"resource_delegated"
+	}`), &full))
+	assert.Equal(t, "person:p1", full.Subject)
+	assert.Equal(t, "http://issuer", full.Issuer)
+	assert.Equal(t, jwt.ClaimStrings{"aud-1"}, full.Audience)
+	assert.Equal(t, "t1", full.TenantID)
+	assert.Equal(t, TokenProfileResourceDelegated, full.EffectiveTokenProfile())
 }
 
 // TestTokenHeaderTypConstants 锁定 RFC 9068 的 typ 头取值（资源令牌签发/校验共用）。
