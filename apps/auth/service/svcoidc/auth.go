@@ -60,8 +60,9 @@ func writeAppAccessDeniedAudit(ctx context.Context, personID, clientID, tenantID
 		Result:     model.AuditResultFailure,
 		TargetType: model.AuditTargetTypePerson,
 		TargetID:   personID,
-		ClientID:   clientID,
-		Detail:     fmt.Sprintf("personID:%s, clientID:%s, reason:no app access", personID, clientID),
+		// client_id 列仅 64 字符：CIMD URL 收敛为稳定哈希前缀；完整 URL 保留在 Detail。
+		ClientID: safeAuditClientID(clientID),
+		Detail:   fmt.Sprintf("personID:%s, clientID:%s, reason:no app access", personID, clientID),
 	})
 }
 

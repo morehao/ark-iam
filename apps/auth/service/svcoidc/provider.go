@@ -283,20 +283,33 @@ func SetupOIDCProvider() (*OIDCProvider, error) {
 
 // SetupOIDCProviderWithDB 同 SetupOIDCProvider，但注入数据访问器（可嵌入 IAM 库用；nil 回退全局）。
 func SetupOIDCProviderWithDB(db func(ctx context.Context) *gorm.DB) (*OIDCProvider, error) {
+	return setupOIDCProvider(db)
+}
+
+// SetupOIDCProviderWithDBAndOptions 同 SetupOIDCProviderWithDB，并透传额外的 PersistentStore
+// 选项（如 oidcop.WithCIMDResolver，仅测试注入测试 CA / 回环 CIMD 解析器用）。生产装配
+// 不需要传：NewPersistentStore 会自动构造默认的共享 CIMD 解析器（信任域/缓存/SSRF）。
+func SetupOIDCProviderWithDBAndOptions(db func(ctx context.Context) *gorm.DB, extra ...oidcop.PersistentStoreOption) (*OIDCProvider, error) {
+	return setupOIDCProvider(db, extra...)
+}
+
+func setupOIDCProvider(db func(ctx context.Context) *gorm.DB, extra ...oidcop.PersistentStoreOption) (*OIDCProvider, error) {
 	issuer := resolveIssuer()
 	keys, err := loadSigningKeys()
 	if err != nil {
 		return nil, fmt.Errorf("failed to load OIDC signing key: %w", err)
 	}
 
+	psOpts := []oidcop.PersistentStoreOption{
+		oidcop.WithDB(db),
+		oidcop.WithIssuer(issuer),
+		// 应用准入门禁（默认关）：配置项 oidc.enforceAppAccess 三步上线的第三阶段才打开
+		oidcop.WithAppAccessEnforcement(appconfig.Conf != nil && appconfig.Conf.OIDC.EnforceAppAccess),
+	}
+	psOpts = append(psOpts, extra...)
 	storage := oidcop.NewOIDCStorage(
 		oidcop.NewRedisProtocolStateStore(protocolStateTTLOptions()...),
-		oidcop.NewPersistentStore(
-			oidcop.WithDB(db),
-			oidcop.WithIssuer(issuer),
-			// 应用准入门禁（默认关）：配置项 oidc.enforceAppAccess 三步上线的第三阶段才打开
-			oidcop.WithAppAccessEnforcement(appconfig.Conf != nil && appconfig.Conf.OIDC.EnforceAppAccess),
-		),
+		oidcop.NewPersistentStore(psOpts...),
 		keys.ActiveKey, keys.ActiveKeyID, keys.Published,
 	)
 

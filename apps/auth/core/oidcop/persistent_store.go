@@ -17,6 +17,7 @@ import (
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 
+	"github.com/morehao/ark-iam/apps/auth/core/oauthclient"
 	"github.com/morehao/ark-iam/pkg/core/application"
 	"github.com/morehao/ark-iam/pkg/credential"
 	"github.com/morehao/ark-iam/pkg/dao"
@@ -252,6 +253,9 @@ type persistentStoreOption struct {
 	enforceAppAccess bool
 	// db 注入数据访问器；为 nil 时回退 dbclient.IamDB（兼容旧测试）。
 	db func(ctx context.Context) *gorm.DB
+	// cimdResolver 覆盖旧 OIDC 共享 CIMD 解析器（测试注入测试 CA / 回环客户端）；
+	// 未设置时由 NewPersistentStore 用 cfg.db 构造默认解析器（公网 HTTPS + SSRF 防护）。
+	cimdResolver *oauthclient.Resolver
 }
 
 // PersistentStoreOption 允许调用方为持久化存储注入配置。
@@ -275,6 +279,13 @@ func WithDB(db func(ctx context.Context) *gorm.DB) PersistentStoreOption {
 	return func(o *persistentStoreOption) { o.db = db }
 }
 
+// WithCIMDResolver 注入旧 OIDC 的共享 CIMD 解析器（通常仅测试需要：测试 CA / 回环放行）。
+// 生产不设置时，NewPersistentStore 自动构造默认解析器（复用 oauthclient 的信任域/缓存/
+// SSRF 规则，并绑定同一 DB 访问器）；旧 OIDC 自动按 iam_oauth_cimd_policy 启用 CIMD。
+func WithCIMDResolver(resolver *oauthclient.Resolver) PersistentStoreOption {
+	return func(o *persistentStoreOption) { o.cimdResolver = resolver }
+}
+
 type PersistentStore struct {
 	// enforceAppAccess 见 persistentStoreOption.enforceAppAccess。
 	enforceAppAccess            bool
@@ -293,6 +304,8 @@ type PersistentStore struct {
 	// db 返回用于事务的 DB 句柄（轮换原子性等）。默认全局 iam 库，
 	// 测试可注入独立 SQLite 连接。
 	db func(ctx context.Context) *gorm.DB
+	// cimdResolver 是旧 OIDC 的共享 CIMD 解析器（URL client_id → 文档 + 信任域 + 缓存）。
+	cimdResolver *oauthclient.Resolver
 
 	// rotationMu 保护下面的宽限缓存与在途登记表（见 refreshRotationGraceWindow）。
 	rotationMu       sync.Mutex
@@ -310,7 +323,7 @@ func NewPersistentStore(opts ...PersistentStoreOption) *PersistentStore {
 	if cfg.db != nil {
 		daoOpts = append(daoOpts, dao.WithDBGetter(cfg.db))
 	}
-	return &PersistentStore{
+	ps := &PersistentStore{
 		applicationClientDao: func(o ...dao.DaoOption) *dao.ApplicationClientDao {
 			return dao.NewApplicationClientDao(append(daoOpts, o...)...)
 		},
@@ -333,9 +346,25 @@ func NewPersistentStore(opts ...PersistentStoreOption) *PersistentStore {
 		issuer:           cfg.issuer,
 		enforceAppAccess: cfg.enforceAppAccess,
 		db:               dbOrDefault(cfg.db),
+		cimdResolver:     cfg.cimdResolver,
 		rotationGrace:    make(map[string]refreshGraceEntry),
 		rotationInflight: make(map[string]chan struct{}),
 	}
+	if ps.cimdResolver == nil {
+		// 默认解析器与 PersistentStore 共用同一 DB 访问器；公网 HTTPS + SSRF 防护 + 信任域 +
+		// iam_oauth_cimd_client 缓存均由共享 oauthclient 实现（旧 OIDC 不再另写一套）。
+		ps.cimdResolver = oauthclient.NewResolver(oauthclient.Config{DBGetter: ps.db})
+	}
+	return ps
+}
+
+// extraDaoOpts 返回用于本包新增 DAO（iam_oauth_cimd_policy / iam_application 等）的选项，
+// 与既有 DAO 注入的 db 访问器保持同一实例（嵌入库 / 测试 SQLite）。
+func (s *PersistentStore) extraDaoOpts() []dao.DaoOption {
+	if s.db == nil {
+		return nil
+	}
+	return []dao.DaoOption{dao.WithDBGetter(s.db)}
 }
 
 // 协议层（op.Storage 适配）的租户作用域策略
@@ -372,7 +401,15 @@ func (s *PersistentStore) GetClientByClientID(ctx context.Context, clientID stri
 	ctx = dbclient.CrossTenantContext(ctx)
 	// H4：仅返回启用状态的 client，管理员停用后 authorize/token/client_credentials 立即失效
 	clientEntity, err := s.applicationClientDao().GetByCond(ctx, &dao.ApplicationClientCond{Code: clientID, Issuer: issuer, Status: model.ApplicationClientStatusEnable})
-	if err != nil || clientEntity == nil || clientEntity.ID == "" {
+	if err != nil {
+		return nil, err
+	}
+	if clientEntity == nil || clientEntity.ID == "" {
+		// 注册表未命中：仅当 client_id 是 HTTPS URL 时才尝试旧 OIDC CIMD 策略绑定；
+		// 无 policy / policy 停用 / 绑定 client 停用 / 文档非法 → 一律拒绝（不回退、不放宽）。
+		if oauthclient.IsCIMDClientID(clientID) {
+			return s.getClientByClientIDCIMD(ctx, clientID)
+		}
 		return nil, fmt.Errorf("client not found: %s", clientID)
 	}
 	// 多 issuer：LoginURL 必须回落到 client 自身所属 issuer，而不是进程静态 issuer。
@@ -551,6 +588,18 @@ func (s *PersistentStore) appendRoleGroupClaims(ctx context.Context, userinfo *o
 // 共用同一份口径）；本方法只负责把本 store 装配的 application_client dao（可能绑定调用方事务）
 // 注入进去，不再自带第二份实现。
 func (s *PersistentStore) resolveClientAppID(ctx context.Context, clientID string) (string, error) {
+	// CIMD URL client：先经 iam_oauth_cimd_policy 找到绑定 client，再取其 app_id；
+	// 绑定失效 / 无 policy → 返回 error（调用方 fail-closed，不猜测应用）。
+	if oauthclient.IsCIMDClientID(clientID) {
+		b, err := s.resolveCIMDBinding(ctx, clientID)
+		if err != nil {
+			return "", err
+		}
+		if b == nil {
+			return "", fmt.Errorf("application client not found: %s", clientID)
+		}
+		return b.Effective.AppID, nil
+	}
 	return application.AppIDByClientIDWithDAO(ctx, requestIssuer(ctx), clientID, s.applicationClientDao())
 }
 
@@ -704,7 +753,15 @@ func (s *PersistentStore) CreateAccessToken(ctx context.Context, request op.Toke
 	} else if authReq, ok := request.(*AuthRequest); ok {
 		clientID = authReq.GetClientID()
 		if clientID != "" {
-			if entity, e := s.applicationClientDao().GetByCond(ctx, &dao.ApplicationClientCond{Code: clientID, Issuer: requestIssuer(ctx)}); e == nil && entity != nil {
+			entity, e := s.effectiveClientFor(ctx, clientID)
+			if e != nil {
+				if oauthclient.IsCIMDClientID(clientID) {
+					// CIMD 策略在授权后被停用 / 绑定失效 / 文档非法：拒绝签发（不回落到默认 TTL）。
+					glog.Warnf(ctx, "[PersistentStore.CreateAccessToken] resolve CIMD client policy fail, clientID:%s, err:%v", clientID, e)
+					return "", time.Time{}, e
+				}
+				glog.Warnf(ctx, "[PersistentStore.CreateAccessToken] load client ttl fail, clientID:%s, err:%v", clientID, e)
+			} else if entity != nil {
 				backChannelLogoutURI = entity.BackChannelLogoutURI
 				if entity.AccessTokenTTL > 0 {
 					ttl = time.Duration(entity.AccessTokenTTL) * time.Second
@@ -829,9 +886,10 @@ func (s *PersistentStore) CreateAccessAndRefreshTokens(ctx context.Context, requ
 	var clientRefreshTokenTTL time.Duration
 	backChannelLogoutURI := ""
 	if clientID != "" {
-		clientEntity, clientErr := s.applicationClientDao().GetByCond(ctx, &dao.ApplicationClientCond{Code: clientID, Issuer: requestIssuer(ctx)})
+		// 预注册 client 取绑定行；CIMD URL client 取「policy 绑定 ∩ CIMD 文档」的有效策略。
+		clientEntity, clientErr := s.effectiveClientFor(ctx, clientID)
 		if clientErr != nil {
-			glog.Errorf(ctx, "[PersistentStore.CreateAccessAndRefreshTokens] load application client fail, clientID:%s, err:%v", clientID, clientErr)
+			glog.Errorf(ctx, "[PersistentStore.CreateAccessAndRefreshTokens] resolve effective client fail, clientID:%s, err:%v", clientID, clientErr)
 			return "", "", time.Time{}, clientErr
 		}
 		if clientEntity != nil {
@@ -864,6 +922,9 @@ func (s *PersistentStore) CreateAccessAndRefreshTokens(ctx context.Context, requ
 	if err != nil {
 		return "", "", time.Time{}, fmt.Errorf("generate refresh token: %w", err)
 	}
+	// CIMD URL 客户端：把 URL client_id 自描述地编码进不透明 refresh token 值（入库仍是
+	// 整串 SHA-256 摘要），刷新 / 撤销时据此还原 URL——application_client_id 列装不下 URL。
+	refreshTokenValue = encodeCIMDRefreshTokenValue(refreshTokenValue, clientID)
 
 	refreshTokenHash := credential.HashSecret(refreshTokenValue)
 	refreshEntity := &model.RefreshTokenEntity{
@@ -1005,12 +1066,11 @@ func (s *PersistentStore) TokenRequestByRefreshToken(ctx context.Context, refres
 		return nil, op.ErrInvalidRefreshToken
 	}
 
-	clientID := ""
-	if storedToken.ApplicationClientID != "" {
-		clientEntity, err := s.applicationClientDao().GetByID(ctx, storedToken.ApplicationClientID)
-		if err == nil && clientEntity != nil {
-			clientID = clientEntity.Code
-		}
+	// 客户端身份：预注册 client 取绑定行 code；CIMD URL client 从 refresh token 自描述后缀
+	// 还原并核对 policy 绑定（篡改 / policy 停用 / 绑定失效 → invalid refresh token）。
+	clientID, err := s.resolveEffectiveClientIDForStoredRefresh(ctx, refreshToken, storedToken)
+	if err != nil {
+		return nil, err
 	}
 
 	// H2：还原授权时持久化的 scope / amr / auth_time / session_id，
@@ -1156,8 +1216,20 @@ func (s *PersistentStore) RevokeToken(ctx context.Context, tokenOrTokenID string
 		}
 	}
 	if clientID != "" {
-		if entity, cErr := s.applicationClientDao().GetByCond(ctx, &dao.ApplicationClientCond{Code: clientID, Issuer: requestIssuer(ctx)}); cErr == nil && entity != nil && entity.ID != "" {
-			q = q.Where("application_client_id = ?", entity.ID)
+		filterID := ""
+		if oauthclient.IsCIMDClientID(clientID) {
+			// CIMD URL：绑定 client 主键才是 iam_refresh_token.application_client_id 的取值。
+			if b, bErr := s.resolveCIMDBinding(ctx, clientID); bErr == nil && b != nil {
+				filterID = b.Bound.ID
+			} else {
+				glog.Warnf(ctx, "[PersistentStore.RevokeToken] resolve CIMD binding fail, clientID:%s, err:%v", clientID, bErr)
+				return nil
+			}
+		} else if entity, cErr := s.applicationClientDao().GetByCond(ctx, &dao.ApplicationClientCond{Code: clientID, Issuer: requestIssuer(ctx)}); cErr == nil && entity != nil && entity.ID != "" {
+			filterID = entity.ID
+		}
+		if filterID != "" {
+			q = q.Where("application_client_id = ?", filterID)
 		}
 	}
 	now := time.Now()
@@ -1184,12 +1256,27 @@ func (s *PersistentStore) GetRefreshTokenInfo(ctx context.Context, clientID stri
 	if storedToken.ExpiredAt == nil || !storedToken.ExpiredAt.After(time.Now()) {
 		return "", "", op.ErrInvalidRefreshToken
 	}
-	// RFC 7009 §2.1：token 必须属于发起撤销请求的 client
+	// RFC 7009 §2.1：token 必须属于发起撤销请求的 client。预注册按 code 比较；CIMD URL
+	// 按 enabled policy 绑定的 client 主键比较（绑定失效 / 不匹配一律拒绝）。
+	// 绑定 client 与 URL client 共享同一 application_client_id，因此再用 refresh token 的
+	// 自描述后缀区分二者：带 CIMD 后缀的 token 只能由对应 URL client 撤销；URL client 也
+	// 不能撤销绑定注册 client 的普通 refresh token。
 	if clientID != "" {
-		if entity, cErr := s.applicationClientDao().GetByID(ctx, storedToken.ApplicationClientID); cErr == nil && entity != nil && entity.Code != "" {
-			if entity.Code != clientID {
+		cimdPresent, cimdEmbedded, cimdValid := inspectCIMDRefreshTokenValue(tokenValue)
+		if cimdPresent {
+			if !cimdValid || cimdEmbedded != clientID {
 				return "", "", op.ErrInvalidRefreshToken
 			}
+		} else if oauthclient.IsCIMDClientID(clientID) {
+			return "", "", op.ErrInvalidRefreshToken
+		}
+		matched, matchErr := s.storedClientMatches(ctx, storedToken.ApplicationClientID, clientID)
+		if matchErr != nil {
+			glog.Errorf(ctx, "[PersistentStore.GetRefreshTokenInfo] verify client binding fail, clientID:%s, err:%v", clientID, matchErr)
+			return "", "", op.ErrInvalidRefreshToken
+		}
+		if !matched {
+			return "", "", op.ErrInvalidRefreshToken
 		}
 	}
 	// 返回行 ID（而非空串）：zitadel 撤销流程会用它作为待撤销 token 传给 RevokeToken

@@ -64,6 +64,9 @@ const (
 type Config struct {
 	// DB 覆盖默认 iam 库（测试 / 装配注入）；nil 时使用 dbclient.IamDB(ctx)。
 	DB *gorm.DB
+	// DBGetter 以函数形式注入库（可嵌入 IAM 库的 App.dbGetter）；设置时优先于 DB。
+	// 旧 OIDC 的 PersistentStore 经此复用同一数据访问器。
+	DBGetter func(ctx context.Context) *gorm.DB
 	// HTTPClient 覆盖默认 SSRF 防护 HTTP 客户端。生产环境必须保持默认
 	// （公网 HTTPS、禁重定向、连接已校验地址）。测试可注入带测试 CA 且允许
 	// 回环地址的客户端。
@@ -91,6 +94,7 @@ type Document struct {
 // Resolver 解析 URL client_id 对应的 CIMD 文档（带信任域与 DB 缓存）。
 type Resolver struct {
 	db           *gorm.DB
+	dbGetter     func(ctx context.Context) *gorm.DB
 	httpClient   *http.Client
 	cacheTTL     time.Duration
 	fetchTimeout time.Duration
@@ -104,6 +108,7 @@ type Resolver struct {
 func NewResolver(cfg Config) *Resolver {
 	r := &Resolver{
 		db:           cfg.DB,
+		dbGetter:     cfg.DBGetter,
 		httpClient:   cfg.HTTPClient,
 		cacheTTL:     cfg.CacheTTL,
 		fetchTimeout: cfg.FetchTimeout,
@@ -322,6 +327,9 @@ func (r *Resolver) saveCache(ctx context.Context, clientID, host string, metadat
 }
 
 func (r *Resolver) daoOpts() []dao.DaoOption {
+	if r.dbGetter != nil {
+		return []dao.DaoOption{dao.WithDBGetter(r.dbGetter)}
+	}
 	if r.db == nil {
 		return nil
 	}

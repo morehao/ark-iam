@@ -2,6 +2,8 @@ package svcoidc
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 
 	"github.com/zitadel/oidc/v3/pkg/op"
 
@@ -42,22 +44,39 @@ func (svc *oidcAuthSvc) canUseClientApp(ctx context.Context, clientID string, op
 	if !svc.appAccessEnforced() {
 		return true, nil
 	}
-	appEntity, err := application.GetByClientIDWithDB(svc.db, ctx, requestIssuer(ctx), clientID)
+	if svc.provider == nil || svc.provider.Storage == nil {
+		glog.Warnf(ctx, "[oidcAuthSvc.canUseClientApp] provider unavailable, deny, clientID:%s", clientID)
+		return false, nil
+	}
+	// 与令牌签发门禁 resolveClientAppID 共用同一解析口径：预注册 client 按 code 查绑定应用；
+	// CIMD URL client 经 iam_oauth_cimd_policy 找到绑定 client 取其 app_id（无 policy/停用 → 失败）。
+	appID, err := svc.provider.Storage.ResolveClientAppID(ctx, clientID)
 	if err != nil {
 		glog.Errorf(ctx, "[oidcAuthSvc.canUseClientApp] resolve client app fail, clientID:%s, err:%v", clientID, err)
 		return false, err
 	}
-	if appEntity == nil {
+	if appID == "" {
 		glog.Warnf(ctx, "[oidcAuthSvc.canUseClientApp] client has no bound application, deny, clientID:%s", clientID)
 		return false, nil
 	}
-	usable, err := application.CheckUsable(ctx, option.TenantID, option.UserID, appEntity.ID)
+	usable, err := application.CheckUsable(ctx, option.TenantID, option.UserID, appID)
 	if err != nil {
 		glog.Errorf(ctx, "[oidcAuthSvc.canUseClientApp] check app access fail, clientID:%s, tenantID:%s, userID:%s, appID:%s, err:%v",
-			clientID, option.TenantID, option.UserID, appEntity.ID, err)
+			clientID, option.TenantID, option.UserID, appID, err)
 		return false, err
 	}
 	return usable, nil
+}
+
+// safeAuditClientID 把可能超过 iam_audit_log.client_id varchar(64) 的 client_id（CIMD URL）
+// 收敛成可落库的稳定标识；完整 URL 由调用方保留在 Detail 中供审计追溯。
+// 预注册 client（≤64）原样返回，不改变既有审计值。
+func safeAuditClientID(clientID string) string {
+	if len(clientID) <= 64 {
+		return clientID
+	}
+	sum := sha256.Sum256([]byte(clientID))
+	return "cimd:" + hex.EncodeToString(sum[:])[:32]
 }
 
 // filterTenantsByClientApp 只保留「该成员在本客户端所属应用下已被准入」的租户选项，
