@@ -24,9 +24,10 @@
 
 映射到验收 ID 的完整表在验收矩阵中维护。
 
-## 当前验证状态（T16 端到端 @ 集成 HEAD `3c429cc`，T1–T15 已合入）
+## 当前验证状态（T17 最终复验 @ 集成 HEAD `3928f6a`；T16 主流程 @ `3c429cc`）
 
-- **无夹具主跑**：**10 PASS / 19 SKIP / 0 FAIL**（exit 0；T11 的 2 个 `TestV13_*` FAIL 已转绿）。
+- **T17 最终复验 @3928f6a（含 `73061cc` 同意审计）**：`TestT16_SetupFixtures` / `TestT16_ResourceProfileEndToEnd` / `TestT16_ConsentTokenIsolationDeep` / `TestT17_ConsentAuditLogs` 全部 PASS；夹具后全套 **15 PASS / 18 SKIP / 0 FAIL**；`consent.approve` DB 3 条 + API `actionType=consent` total=3；`TestConsentAuditApproveAndDeny` 单测 PASS。
+- **无夹具主跑（@3c429cc）**：**10 PASS / 19 SKIP / 0 FAIL**（exit 0；T11 的 2 个 `TestV13_*` FAIL 已转绿）。
 - **夹具就绪后再跑**：**15 PASS / 16 SKIP / 0 FAIL**（exit 0）——新增 PASS：`TestV4_OpenIDWithResourceRejected`、`TestV4_MultipleOrEmptyResourceRejected`、`TestV3_ResourceAccessTokenClaims`、`TestV4_TokenProfileBoundaryClaims`（资源 subtest）、`TestV11_RFC9207_ResourceProfileErrorResponseCarriesIss`。
 - **真实资源授权链路**（`TestT16_ResourceProfileEndToEnd`，需 `MCP_VERIFY_T16_FLOW=1`）：PASS —— 真实登录→authorize(resource)→302 consent_token→JSON consent→approve→code+iss→token→claims→A→B invalid_target→refresh 轮换→我的授权撤销→refresh invalid_grant→重新同意。
 - **V13 深水**（`TestT16_ConsentTokenIsolationDeep`）：PASS —— 跨站 Origin 403（token 未消费）、重放 403 invalid_consent_token、无会话 403 login_required。
@@ -89,6 +90,7 @@ go test -v -run 'TestV1_|TestV11_' ./...
 | `MCP_VERIFY_RESOURCE_ACCESS_TOKEN` | 空 | T16 完整同意→换码产出的资源 access token（claims 断言） |
 | `MCP_VERIFY_LEGACY_SERVICE_ACCOUNT_TOKEN` | 空 | 旧 `client_credentials` 服务账号 token（claims 边界断言） |
 | `MCP_VERIFY_RESOURCE_KID` | 空 | 可选：期望出现在 `/oidc/keys` 的资源签名 `kid` |
+| `MCP_VERIFY_T17_AUDIT` | 空 | `=1` 时运行 `TestT17_ConsentAuditLogs`（查 `/v1/platform/oauth-audit-logs?actionType=consent`；需平台 admin env 别名 `MCP_VERIFY_T16_ADMIN_*`） |
 | `MCP_VERIFY_RESOURCE_B` | 空 | 第二个合法资源（A→B code/refresh 拒绝；T16 新增） |
 | `MCP_VERIFY_RESOURCE_REFRESH_TOKEN` | 空 | T16 flow 产出的 refresh token（可选） |
 | `MCP_VERIFY_T16_SETUP` | 空 | `=1` 时运行 `TestT16_SetupFixtures`（夹具创建；仅隔离测试环境） |
