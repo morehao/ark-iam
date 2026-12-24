@@ -18,11 +18,14 @@ import (
 	"github.com/morehao/ark-iam/pkg/appassembly"
 	"github.com/morehao/ark-iam/pkg/appassembly/mcp"
 	"github.com/morehao/ark-iam/pkg/appassembly/mcp/tenantdirectory"
+	"github.com/morehao/ark-iam/pkg/appassembly/mcp/tenantmcpadmin"
+	"github.com/morehao/ark-iam/pkg/appassembly/mcp/tenantoauthgov"
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/hostroutecache"
 	"github.com/morehao/ark-iam/pkg/middleware"
 	"github.com/morehao/ark-iam/pkg/seed"
 	"github.com/morehao/ark-iam/sdk/rp"
+	"github.com/morehao/golib/dbaccess/gormdao"
 	"github.com/morehao/golib/glog"
 )
 
@@ -95,17 +98,26 @@ func Routers(engine *gin.Engine) (io.Closer, error) {
 		_ = application.Close()
 		return nil, fmt.Errorf("[%s] MountDirectory fail: %w", AppName, err)
 	}
-	// /mcp/v1 薄 MCP server（E1 tenant-directory）：独立路由组，不挂 /v1 业务组、不挂
-	// OIDCAuth / RequireAppAccess、不进 OIDC/OAuth discovery；只经 sdk/rp.ResourceVerifier 验签。
-	if err := application.MountMCP(engine, mcp.Resource{
-		Name:  tenantdirectory.ResourceName,
-		Tools: tenantdirectory.Tools(),
-	}); err != nil {
+	// /mcp/v1 薄 MCP server（E1 tenant-directory + E2 tenant-oauth-governance / tenant-mcp-resource-admin）：
+	// 独立路由组，不挂 /v1 业务组、不挂 OIDCAuth / RequireAppAccess、不进 OIDC/OAuth discovery；
+	// 只经 sdk/rp.ResourceVerifier 验签（per-tool required scope 来自各 Tool.Scopes）。
+	if err := application.MountMCP(engine, mcpResources(application.DBGetter())...); err != nil {
 		stopMetrics()
 		_ = application.Close()
 		return nil, fmt.Errorf("[%s] MountMCP fail: %w", AppName, err)
 	}
 	return &metricsCloser{stop: stopMetrics, inner: application}, nil
+}
+
+// mcpResources 返回 /mcp/v1 挂载的全部 MCP resource（设计「MCP 对外清单（最终）」3 个 resource /
+// 15 个工具）：E1 tenant-directory + E2 tenant-oauth-governance、tenant-mcp-resource-admin。
+// db 传 gateway 的 application.DBGetter()（E2 工具直调既有 svctenant service 时需要）。
+func mcpResources(db gormdao.DBGetter) []mcp.Resource {
+	return []mcp.Resource{
+		{Name: tenantdirectory.ResourceName, Tools: tenantdirectory.Tools()},
+		{Name: tenantoauthgov.ResourceName, Tools: tenantoauthgov.Tools(db)},
+		{Name: tenantmcpadmin.ResourceName, Tools: tenantmcpadmin.Tools(db)},
+	}
 }
 
 // startHostResolveMetricsLogger 启动一个后台goroutine，每 60s 打印一次 Host 解析计数器快照。
