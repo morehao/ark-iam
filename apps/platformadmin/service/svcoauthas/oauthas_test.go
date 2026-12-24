@@ -98,6 +98,7 @@ func TestTrustDomainCRUDAndAudit(t *testing.T) {
 	require.Equal(t, "平台登记", got.VerifiedBy)
 	require.Equal(t, "CIMD 来源", got.Note)
 	require.Greater(t, got.CreatedAt, int64(0))
+	require.Greater(t, got.UpdatedAt, int64(0), "信任域 updatedAt 需回传")
 
 	// (domain, purpose) 部分唯一：重复 → Conflict；不同 purpose 允许。
 	_, err = svc.Create(ctx, &dtooauthas.TrustDomainCreateReq{Domain: "*.example.com", Purpose: model.OAuthTrustDomainPurposeCIMD, Operator: op})
@@ -438,6 +439,10 @@ func TestPlatformAPIScopeCRUDAndShrink(t *testing.T) {
 	list, err := svc.List(ctx, &dtooauthas.APIScopeListReq{ResourceID: res.ID, Operator: op})
 	require.NoError(t, err)
 	require.EqualValues(t, 2, list.Total)
+	for _, it := range list.List {
+		require.Greater(t, it.CreatedAt, int64(0))
+		require.Greater(t, it.UpdatedAt, int64(0), "scope updatedAt 需回传")
+	}
 
 	// 停用 write scope：跨租户收缩所有 active grant 并 version+1。
 	require.NoError(t, svc.Update(ctx, &dtooauthas.APIScopeUpdateReq{

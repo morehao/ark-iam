@@ -66,21 +66,54 @@ func (svc *apiResourceSvc) List(ctx context.Context, req *dtoapiresource.APIReso
 	if err != nil {
 		return nil, code.GetError(code.APIResourceListError)
 	}
+	scopeCountByResource, err := svc.scopeCounts(ctx, list)
+	if err != nil {
+		return nil, code.GetError(code.APIResourceListError)
+	}
 	out := make([]dtoapiresource.APIResourceListItem, 0, len(list))
 	for _, v := range list {
 		out = append(out, dtoapiresource.APIResourceListItem{
-			APIResourceID: v.ID,
-			Name:          v.Name,
-			Audience:      v.Audience,
-			AppID:         v.AppID,
-			AppName:       appNameByID[v.AppID],
-			Status:        v.Status,
-			Builtin:       v.AppID == "",
-			CreatedAt:     v.CreatedAt.Unix(),
-			UpdatedAt:     v.UpdatedAt.Unix(),
+			APIResourceID:      v.ID,
+			Name:               v.Name,
+			Audience:           v.Audience,
+			AppID:              v.AppID,
+			AppName:            appNameByID[v.AppID],
+			Status:             v.Status,
+			Builtin:            v.AppID == "",
+			ResourceKind:       v.ResourceKind,
+			VerificationStatus: v.VerificationStatus,
+			ScopeCount:         scopeCountByResource[v.ID],
+			CreatedAt:          v.CreatedAt.Unix(),
+			UpdatedAt:          v.UpdatedAt.Unix(),
 		})
 	}
 	return &dtoapiresource.APIResourceListResp{List: out, Total: int64(len(out))}, nil
+}
+
+// scopeCounts 按 resource_id 统计未删除的 scope 定义数（含停用 scope，对应前端「scope 定义」列）。
+// iam_api_resource_scope 是租户表（tenant_id=资源归属租户）→ 平台列表必须显式跨租户读取，
+// 否则会因缺少/错配作用域 fail-closed 或漏计其他租户资源的 scope。
+func (svc *apiResourceSvc) scopeCounts(ctx context.Context, list model.APIResourceEntityList) (map[string]int, error) {
+	counts := make(map[string]int, len(list))
+	ids := make([]string, 0, len(list))
+	for _, v := range list {
+		if v.ID != "" {
+			ids = append(ids, v.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return counts, nil
+	}
+	scopes, err := dao.NewAPIResourceScopeDao(dao.WithDBGetter(svc.db)).GetListByCond(
+		dbclient.CrossTenantContext(ctx), &dao.APIResourceScopeCond{ResourceIDs: ids})
+	if err != nil {
+		glog.Errorf(ctx, "[svcapiResource.scopeCounts] dao APIResourceScope GetListByCond fail, err:%v", err)
+		return nil, err
+	}
+	for _, sc := range scopes {
+		counts[sc.ResourceID]++
+	}
+	return counts, nil
 }
 
 func (svc *apiResourceSvc) appNames(ctx context.Context, list model.APIResourceEntityList) (map[string]string, error) {
