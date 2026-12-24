@@ -884,10 +884,13 @@ func TestDedicatedDDoesNotUsePlatformFacade(t *testing.T) {
 // TestConsentAllowedOriginsWiredFromConfig 验证 OIDC.ResourceConsentAllowedOrigins 经
 // buildResourceProfileWiring 传给 oauthas.Adapter：白名单 Origin 得到严格 CORS 回显（带凭证），
 // 非白名单 Origin 被 403 拒绝且不回显 ACAO（不继承 /oidc 的动态回显）。
+// T15：FrontendLoginURL 的 origin 自动并入白名单（dev 代理 changeOrigin 下浏览器 Origin 为
+// login-web 的 http://localhost:4000），配置项去重并统一为 scheme://host。
 func TestConsentAllowedOriginsWiredFromConfig(t *testing.T) {
 	env := newProfileEnv(t, profileEnvOptions{
 		ResourceEnabled:       true,
-		ConsentAllowedOrigins: []string{"https://console.example.test"},
+		FrontendLoginURL:      "http://localhost:4000/login/",
+		ConsentAllowedOrigins: []string{"https://console.example.test", "https://CONSOLE.example.test/"},
 	})
 	doWithOrigin := func(origin string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, "http://"+env.host+"/oauth/resource/consent", nil)
@@ -902,7 +905,20 @@ func TestConsentAllowedOriginsWiredFromConfig(t *testing.T) {
 	require.Equal(t, "true", w.Header().Get("Access-Control-Allow-Credentials"))
 	require.NotEqual(t, http.StatusNotFound, w.Code, "同意入口必须已挂载（未带 consent_token 应为 4xx 而非 404）")
 
+	// FrontendLoginURL 的 origin 自动并入白名单（dev changeOrigin：浏览器 Origin=http://localhost:4000）。
+	w = doWithOrigin("http://localhost:4000")
+	require.Equal(t, "http://localhost:4000", w.Header().Get("Access-Control-Allow-Origin"))
+	require.Equal(t, "true", w.Header().Get("Access-Control-Allow-Credentials"))
+
 	w = doWithOrigin("https://evil.example.test")
 	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
 	require.Empty(t, w.Header().Get("Access-Control-Allow-Origin"), "非白名单 Origin 不得回显 ACAO")
+
+	// 去重/规范化：配置项带尾斜杠/大写 + FrontendLoginURL 自动 origin。
+	require.Equal(t, []string{
+		"https://console.example.test",
+		"http://localhost:4000",
+	}, consentAllowedOrigins([]string{"https://console.example.test", "https://CONSOLE.example.test/"}, "http://localhost:4000/login/"))
+	require.Equal(t, []string{"http://localhost:4000"}, consentAllowedOrigins(nil, "http://localhost:4000/login/"))
+	require.Equal(t, []string{"https://only.example.test"}, consentAllowedOrigins([]string{"https://only.example.test"}, ""))
 }

@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -41,7 +42,7 @@ func buildResourceProfileWiring(ctr *ctroidc.OIDCCtr, db gormdao.DBGetter, opts 
 	adapterCfg := oauthas.Config{
 		Enabled:               conf.OIDC.ResourceProfileEnabled,
 		Issuer:                ctr.Provider().Issuer(),
-		ConsentAllowedOrigins: append([]string(nil), conf.OIDC.ResourceConsentAllowedOrigins...),
+		ConsentAllowedOrigins: consentAllowedOrigins(conf.OIDC.ResourceConsentAllowedOrigins, conf.OIDC.FrontendLoginURL),
 	}
 	// T15：浏览器同意页在 login-web 的 /login/consent（JSON API 仍为 /oauth/resource/consent）。
 	// authorize 的 302 必须指向页面而非 JSON API：ConsentURL = FrontendLoginURL（默认
@@ -73,6 +74,38 @@ func buildResourceProfileWiring(ctr *ctroidc.OIDCCtr, db gormdao.DBGetter, opts 
 		panic(fmt.Sprintf("[router] resource profile adapter init fail: %v", err))
 	}
 	return adapter, newResourceProfileRoutes(adapter)
+}
+
+// consentAllowedOrigins 返回同意入口的跨源 Origin 白名单：config 的
+// ResourceConsentAllowedOrigins ∪ FrontendLoginURL 的 origin（去重，统一为 scheme://host 小写）。
+//
+// T15：dev 代理（login-web 4000 → backend）常配置 changeOrigin: true，浏览器带的是 login-web 的
+// Origin（http://localhost:4000），与后端请求 Host 不同源。同意页由 FrontendLoginURL 托管，
+// 因此把它的 origin 自动并入白名单，dev/生产同源页面均可 POST；仍不放开任意 Origin。
+func consentAllowedOrigins(configured []string, frontendLoginURL string) []string {
+	out := make([]string, 0, len(configured)+1)
+	seen := make(map[string]struct{}, len(configured)+1)
+	add := func(raw string) {
+		origin := strings.TrimRight(strings.TrimSpace(raw), "/")
+		if origin == "" {
+			return
+		}
+		u, err := url.Parse(origin)
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			return
+		}
+		origin = strings.ToLower(u.Scheme + "://" + u.Host)
+		if _, dup := seen[origin]; dup {
+			return
+		}
+		seen[origin] = struct{}{}
+		out = append(out, origin)
+	}
+	for _, raw := range configured {
+		add(raw)
+	}
+	add(frontendLoginURL)
+	return out
 }
 
 // newResourceProfileRoutes 把 oauthas.Adapter 的 handler 包装为单 issuer 门面的 ProfileRoutes：
