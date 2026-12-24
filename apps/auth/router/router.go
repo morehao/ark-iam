@@ -87,6 +87,8 @@ func registerRouter(authRG *gin.RouterGroup, protocolEngine *gin.RouterGroup, db
 	if opts.CoreAuth {
 		authRouter(authRG, db)
 		personRouter(authRG, db)
+		// 个人中心「我的授权」：登录身份只可见/撤销本人 grant（对象级过滤在 service 层）。
+		InitOAuthGrant(authRG, db)
 		userSessionRouter(authRG, db)
 		// 外部主体换取入口（服务端 m2m）：需进程内 OP provider 供 op 签发 token。
 		externalExchangeRouter(authRG, db, oidcCtr.Provider())
