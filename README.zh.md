@@ -14,6 +14,7 @@ IAM 后端拆分为 `apps/` 下的四个应用（auth、platformadmin、tenantad
 
 * **清晰的项目结构**: 借鉴 [project-layout](https://github.com/golang-standards/project-layout)，遵循分层架构原则，适合团队协作和长期维护。
 * **前后端分离**: React 前端 + Vite 构建工具。
+* **MCP 用户委托授权（单 issuer）**: 平台 issuer 同时承载 MCP 资源授权——RFC 8414 元数据（`/.well-known/oauth-authorization-server/oidc`，与 OIDC Discovery 同一快照）、RFC 9207 `iss`、PKCE、CIMD URL 客户端（旧 OIDC 需显式策略绑定）、仅资源 profile 的 loopback 重定向，以及资源受众的委托访问令牌（`typ=at+jwt`、`token_profile=resource_delegated`、唯一 `aud` = 资源 URI）；包含同意流程、个人/租户/平台授权管理与审计。默认关闭（`oidc.resourceProfileEnabled`）；MCP 资源服务器须用 `sdk/rp` 的显式 `ResourceVerifier` 入口（`NewResourceVerifier` / `NewResourceVerifierFromJWKS`）验签，默认验签器只接受 legacy 令牌。
 * **通用组件集成**: 后端内置 PostgreSQL、Redis 和 Elasticsearch 示例。
 * **全链路日志**: 基于 `zap` 的自定义日志包 `glog`，支持 PostgreSQL、Redis、ES 和 HTTP 调用的全链路 trace ID 传播。
 * **代码生成工具**: 配套命令行工具 `gocli`，可根据配置生成标准化代码（包括 model、dao、object、dto、code、service、controller、router 各层）。
@@ -45,7 +46,7 @@ ark-iam/
 ├── sdk/                   # RP 侧 SDK 模块（github.com/morehao/ark-iam/sdk）— 唯一 go get 目标（仅 `rp`）
 │   └── rp/                # RP 客户端：验签 / M2M / introspect / revoke / userinfo / 登出 / 目录（实现 contract.Verifier/KeySource）
 ├── examples/              # 最小内嵌 IAM 示例工程
-├── e2e/                   # 端到端测试
+├── e2e/                   # 端到端测试（Playwright；mcp-auth/ = Go HTTP 黑盒套件）
 ├── docs/                  # 文档目录
 ├── config/                # 配置目录
 ├── package.json           # 前端 workspace 根 package（pnpm）
@@ -168,6 +169,15 @@ gocli cutter -d /goProject/yourAppName
 这将在 `/goProject` 下创建一个基于当前模板的新项目 `yourAppName`。
 
 更多用法请参阅 [cutter](https://github.com/morehao/gocli)。
+
+---
+
+## 文档入口
+
+- [设计文档](docs/design/README.md)：架构、API、配置、部署与接入指南；含 MCP 用户委托授权（单 issuer）设计。
+- [MCP 授权黑盒用例（Go）](./e2e/mcp-auth/README.md)：覆盖发现元数据、RFC 9207 `iss`、令牌 profile 边界、同意入口隔离与自定义域隔离的 HTTP 黑盒套件。用例按环境变量启用——未提供所需环境变量时 skip，不视为通过。
+- [SDK README](./sdk/README.md)：RP 侧验签，含 `resource_delegated` 显式入口（`NewResourceVerifier` / `NewResourceVerifierFromJWKS`）与默认 legacy-only 策略。
+- [CHANGELOG](./CHANGELOG.md) · [TODO](./docs/TODO.md)：版本变更与已知缺口 / 后续项。
 
 ---
 
