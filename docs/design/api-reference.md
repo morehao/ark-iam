@@ -344,6 +344,18 @@ curl -X POST https://iam.example.com/oidc/oauth/token \
 - 换码/刷新都会实时核对：grant `status=active` 且 `version` 等于签发时快照、成员 active、订阅/应用准入/资源/scope 当前有效、请求 `resource` 与 grant 绑定资源一致、scope 不超出 grant。grant 被撤销或 `version` 变化（重新同意/scope 收缩/成员挂起/资源停用/取消订阅/管理撤销等）→ 旧 refresh 立即 `invalid_grant`；换码失败不消费授权码、刷新失败不签发新令牌。
 - 撤销后：`iam_oauth_grant.status=revoked`、`version+1`、该 grant 全部 refresh 族 `active=disable`、对应 access token 存根删除（在线撤销/内省立即失效）；已签发 access token 的 JWT 在 `exp` 前仍可被无状态验签（≤900s 上界）。
 
+### 3.6 同进程 MCP server 端点（`/mcp/v1`，gateway）
+
+gateway 装配进程内挂独立 `/mcp/v1` 前缀（不挂 `OIDCAuth` / `RequireAppAccess`、不进 OIDC/OAuth discovery；D 专用实例/自定义域无 `/mcp/` → 404）。每个 resource 一个 `POST` JSON-RPC 2.0 端点（方法 `initialize` / `tools/list` / `tools/call`；成功响应 `result`，`tools/call` 结果为 `result.content[0].text` + `result.isError`）；access token 必须 `token_profile=resource_delegated`、`typ=at+jwt`、`aud` 为 `https://<tenant-verified-host>/mcp/v1/<resource>`。鉴权失败：缺/坏 token → 401 `invalid_token`；缺 scope → 403 `insufficient_scope`（带 `WWW-Authenticate`）。
+
+| resource（端点） | 工具（所需 scope） |
+|---|---|
+| `/mcp/v1/tenant-directory`（4 工具 / 3 scope） | `directory.members.get`、`directory.members.batch` → `directory.members:read`；`directory.departments.tree` → `directory.departments:read`；`directory.roles.list` → `directory.roles:read` |
+| `/mcp/v1/tenant-oauth-governance`（4 工具 / 2 scope） | `oauth_grants.list`、`oauth_grants.get` → `oauth_grants:read`；`oauth_grants.revoke`、`oauth_grants.revoke_by_resource` → `oauth_grants:revoke` |
+| `/mcp/v1/tenant-mcp-resource-admin`（7 工具 / 2 scope） | `mcp_resources.list`、`mcp_resources.get`、`mcp_resources.list_scopes` → `mcp_resources:read`；`mcp_resources.set_status`、`mcp_resources.create_scope`、`mcp_resources.update_scope`、`mcp_resources.delete_scope` → `mcp_resources:manage` |
+
+同进程 handler 只做 `Identity → Operator` 映射 + `dbclient.CurrentTenantContext(ctx, Identity.TenantID)`，直调既有 `pkg/appassembly/directory.DirectorySvc` / `svctenant` service（不经旧 `/v1/rp/directory/*` 的 `RequireDirectoryRead`，不重做准入，不新增权限码/菜单）；`requireSystemAdmin` 等 L2 由既有 service 原样判定（非 admin → 100838）。完整清单与语义见 [system-design.md](system-design.md) §5.11「同进程薄 MCP server（`/mcp/v1`）」。
+
 ---
 
 ## 4. 认证端点（/v1/auth/*）
