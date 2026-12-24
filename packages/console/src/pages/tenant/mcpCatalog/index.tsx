@@ -139,7 +139,7 @@ export default function TenantMcpCatalogPage() {
   return (
     <PageContainer
       title="资源目录"
-      description="其他租户与平台发布的 MCP 资源目录。订阅后，本租户成员可在这些资源上被授权。"
+      description="其他租户与平台发布的 MCP 资源目录。订阅后，本租户成员可在这些资源上被授权。服务账号的授权在 服务账号 → 资源权限，不走用户同意。"
       extra={
         <Space>
           <Button icon={<ReloadOutlined />} onClick={() => void load()}>

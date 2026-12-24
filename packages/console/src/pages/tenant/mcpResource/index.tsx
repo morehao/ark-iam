@@ -194,7 +194,7 @@ export default function TenantMcpResourcesPage() {
     <>
       <PageContainer
         title="自有资源"
-        description="本租户自己的 MCP 资源：登记规范 URI、绑定应用、维护 scope 目录并启停。资源必须绑定本租户应用，URI 的域名控制权会被校验。"
+        description="本租户自己的 MCP 资源：登记规范 URI、绑定应用、维护 scope 目录并启停。资源必须绑定本租户应用，URI 的域名控制权会被校验。服务账号的授权在 服务账号 → 资源权限，不走用户同意。"
         extra={
           <Space>
             <Button icon={<ReloadOutlined />} onClick={() => void load()}>

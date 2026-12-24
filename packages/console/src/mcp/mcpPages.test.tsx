@@ -339,6 +339,7 @@ describe('租户台 · 资源目录（/mcp/catalog）', () => {
 
     expect(await screen.findByText('HR 员工服务 MCP')).toBeTruthy()
     expect(screen.getByText('目录 ≠ 自有资源')).toBeTruthy()
+    expect(screen.getByText(/服务账号的授权在 服务账号 → 资源权限，不走用户同意/)).toBeTruthy()
     const hrRow = screen.getByText('HR 员工服务 MCP').closest('tr') as HTMLElement
     expect(within(hrRow).getByText('已订阅')).toBeTruthy()
 
@@ -359,6 +360,7 @@ describe('租户台 · 自有资源（/mcp/resources）', () => {
 
     expect(await screen.findByText('订单服务 MCP')).toBeTruthy()
     expect(screen.getByText('文档协作 MCP')).toBeTruthy()
+    expect(screen.getByText(/服务账号的授权在 服务账号 → 资源权限，不走用户同意/)).toBeTruthy()
     const docsRow = screen.getByText('文档协作 MCP').closest('tr') as HTMLElement
     expect(within(docsRow).getByText('待验证')).toBeTruthy()
 
