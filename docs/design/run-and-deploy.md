@@ -255,6 +255,32 @@ ORDER BY u.tenant_id, a.code;
 1. 回填行的 `id` 用 `gen_random_uuid()`（v4），与 Go 侧 UUIDv7 不一致；**仅影响按 ID 的排序倾向，无功能影响**。若要求一致，改由一次性 Go 脚本执行。
 2. **不批量开通**。准入的语义是"逐个授权、默认拒绝"，因此回填**只覆盖语句 1（有角色者）+ 语句 2（内置管理员）**，其余成员的准入由租户管理员在控制台按需分配。**这条口径的代价必须显式承担**：开门禁后，原先靠"订阅即全员可用"获得访问的**无角色成员会失去访问**。处置方式是把语句 5 的清单作为**升级告知与运维工单来源**，而**不得**在代码里补默认开通。
 
+#### 2.5.3 MCP 用户委托授权（`resource_delegated` profile）升级、启用与回滚
+
+**Schema（全部由启动时 AutoMigrate 只增，无手工迁移脚本）**
+
+- 新增表（10 张）：`iam_oauth_grant`、`iam_oauth_grant_request`、`iam_oauth_cimd_client`、`iam_oauth_trust_domain`、`iam_oauth_cimd_policy`、`iam_oauth_auth_code`、`iam_oauth_access_token`、`iam_oauth_refresh_token`、`iam_api_resource_scope`、`iam_tenant_api_resource`；对应普通索引/部分唯一索引（含 `iam_uk_oauth_grant`、`iam_uk_oauth_trust_domain`、`iam_uk_oauth_cimd_policy`）由 `AutoMigrateAll` 一并幂等创建。
+- 既有表新增列：`iam_api_resource` 增加 `resource_kind`（`api`/`mcp`，默认 `api`）、`owner_tenant_id`、`description`、`logo_url`、`terms_url`、`privacy_url`、`verification_status`（`pending`/`verified`/`failed`，默认 `pending`）、`verified_at`、`verified_by`；`iam_application_client` 增加 `allow_resource_authorization`（`enable`/`disable`，默认 `disable`）；`iam_audit_log` 增加 `client_id_hash`（`varchar(64)`，CIMD 长 `client_id` 摘要）。
+- 全局表 `iam_oauth_cimd_client` / `iam_oauth_trust_domain` / `iam_oauth_cimd_policy`（及既有 `iam_api_resource`）不参与租户插件过滤，已登记 `tenantScopeSkipTables`。**不写迁移脚本**；需要保全数据时按 §2.5.2 的方式做一次性 SQL，不塞进启动流程。
+- **启动期 seed**：除 §2.6 新增的内置菜单外，本能力不新增启动期内置数据（资源、scope、订阅、信任域、CIMD 策略与客户端 opt-in 都由管理面写入）；已初始化库无需为此补资源数据，L1 之后新增菜单仍按 §2.6 由运维手工补录。
+
+**启用开关（先备数据，后开开关）**
+
+1. 配置 `oidc.resourceProfileEnabled: true`（默认 `false`）并滚动重启承载 OP 的 `auth` / `gateway`；同时确认 Redis 可用、`oidc.keys` 有 active 签名密钥（任一缺失启动期 fail-closed）。若同意页与后端跨源（如 dev 的 login-web :4000 → gateway :8100），把 login-web origin 配进 `oidc.resourceConsentAllowedOrigins`（`oidc.frontendLoginURL` 的 origin 已自动并入，无需重复；严格 CORS 不继承 `corsAllowOrigins`）。
+2. **域名验证**：租户「自有资源」的 `audience` 必须是本租户拥有且已通过验证的域名 host（`iam_domain` 精确命中 `verified` / `tls_ready` / `active`）；资源创建时一次性计算 `verification_status`（命中为 `verified`，否则 `pending`；`pending` 资源不可被订阅、不可签发令牌）。**当前没有单独的资源验证接口或后台回填**，`pending` 不会自动转 `verified`——先完成域名验证，再创建资源；已建 `pending` 资源需删除后重新创建。
+3. **资源、scope 与启用**：租户台「授权管理 → 自有资源」创建 MCP 资源（`POST /v1/tenant/mcp-resources`，需绑定一个租户自有且 `enable` 的应用；`audience` 为 HTTPS URL 且全局唯一、创建后不可改），随后配置资源 scope（`/v1/tenant/mcp-resources/{resourceID}/scopes`）并把资源 `status` 置位 `enable`（`PATCH /v1/tenant/mcp-resources/{resourceID}/status`；新资源默认 `disable`）。资源归属租户自用无需订阅。
+4. **其他租户订阅**：租户台「资源目录」订阅（`POST /v1/tenant/api-resource-subscriptions`）；仅允许订阅他租户的 `enable` + `verified` MCP 资源（自己的资源不可订阅），订阅状态 `enable` 才可用于准入。
+5. **客户端 opt-in**：预注册 OAuth 客户端需把 `allow_resource_authorization` 置为 `enable`（默认 `disable`，OAuth 客户端编辑页/接口），且客户端 `status=enable`、具备 `authorization_code` grant 与已登记 redirect；CIMD（URL `client_id`）不受该列控制。该列不改变旧 OIDC 的 grant/PKCE/redirect 语义，也不影响 `client_credentials`。
+6. **CIMD 信任域**：使用 URL `client_id` 时，平台台「授权治理 → 信任域」登记 `purpose=cimd` + `status=enable` 的域（精确或 `*.example.com`，只匹配子域）；旧 OIDC 的 CIMD 还需「CIMD 旧 OIDC 策略」`iam_oauth_cimd_policy` 的启用绑定（资源 profile 不读该绑定）。
+7. **用户应用准入**：资源 profile 的实时准入固定调用 `application.CheckUsable`（资源绑定 `app` 启用 ∧ 租户订阅该应用启用 ∧ `iam_user_application` 成员准入启用）；目标用户需对资源绑定应用有可用准入（角色授权或控制台授予），否则换码/刷新失败为 `invalid_grant`。
+8. 平台 admin 角色需补录/授权新增菜单（§2.6 的 2026-12-24 清单）；然后按 §2.7 与 §3 的 `e2e/mcp-auth` 步骤核对。
+
+**V10 回滚（关闭 resource profile）**
+
+- 把 `oidc.resourceProfileEnabled` 置回 `false` 并滚动重启 auth/gateway。关闭后平台 issuer 上带 `resource` 的 `/oidc/authorize` 与 `/oauth/resource/consent` 直接拒绝（404 JSON，不回落旧 OIDC）；资源 token 的换码/刷新/撤销/内省不再路由资源 profile；旧 OIDC / 服务账号 / 目录 API 行为不变。
+- **已签发的资源 access token 是离线 JWT，仍会按自身 `exp` 在资源服务器侧有效（TTL ≤ 900s），最晚到 `exp` 失效**；refresh 不再可用。**不要删表/清数据**：`iam_oauth_*` 与 `iam_api_resource*` / `iam_tenant_api_resource` 保留；重新开启开关即恢复路由（已撤销的 grant 不会复活，需用户重新同意）。
+- **依赖升级回退**：仅当 `zitadel/oidc` v3.56.0 升级本身引发旧 OIDC 回归时，才按 v3.47.5 回退 `go.mod/go.sum` 并关闭 RFC 9207 声明（回退 T1 相关改动）；**回退到 v3.47.5 时不得同时保持资源 profile 启用**（本期资源 profile 发布基线为 v3.56.0 + 原生 RFC 9207）；先保持 `resourceProfileEnabled=false` 回到旧 OIDC 基线，再评估修复。
+
 ### 2.6 版本升级时的菜单变更清单
 
 **菜单行归运维**：L1 首次初始化只写入一次内置菜单，之后菜单由「菜单管理」页维护（可新增根菜单/子菜单，可删除任意菜单）。因此**版本升级带来的新菜单不会被自动下发**，升级后需要人工补录。
@@ -275,6 +301,15 @@ make print-builtin-menus
 > **不要复用已下线菜单的 `code`**：首次初始化引导按不可见的 `seed_key` 认行，而 `seed_key` 只在创建时写入、之后不变；且库一旦初始化，引导永久自锁，代码里改了 `code` 既不会改动已有行、也不会补建新行。升级新增菜单请用新的 `code`。
 >
 > **漏补菜单的后果是"导航里看不到"，不是"接口 403"**：菜单不参与 API 鉴权（权限由角色与字段权威决定）。因此漏补只影响可用性，不会造成越权，可以从容补录。
+
+#### 2026-12-24 MCP 用户委托授权：新增内置菜单
+
+MCP 用户委托授权在 `pkg/seed/builtin_menu.go` 新增以下内置菜单（已初始化库不会自动下发，按本节上面的 `make print-builtin-menus` 流程补录；新菜单需为新 `code`，不要复用已下线 code）：
+
+- **平台台（`platform_admin`）**：目录 `grp-oauth`（授权治理，顶级，sort 5）及子菜单 `oauth-trust-domain`（信任域，`/mcp/trust`，sort 1）、`oauth-quota`（配额，`/mcp/quota`，sort 2）、`oauth-audit`（授权审计，`/mcp/audit`，sort 3）、`oauth-revoke`（兜底撤销，`/mcp/revoke`，sort 4）。按 `make print-builtin-menus` 的「授权」清单，把这 4 个叶子授给平台 admin 角色（目录菜单不参与授权）。
+- **租户台（`tenant_admin`）**：目录 `grp-mcp`（授权管理，顶级，sort 7）及子菜单 `mcp-catalog`（资源目录，`/mcp/catalog`，sort 1）、`mcp-resources`（自有资源，`/mcp/resources`，sort 2）、`mcp-grants`（授权记录，`/mcp/grants`，sort 3）。按清单把这 3 个叶子授给租户 admin 角色（`pkg/core/tenant.ProvisionMenuSeedKeys` 已包含三个叶子，新建租户自动带；存量租户需手工补授权）。
+- 个人中心「我的授权」是个人中心里的 Tab（`packages/ui/src/ProfileCenter.tsx`），不是菜单，不需要补录。
+- 菜单只是导航入口，不参与 API 鉴权；漏补只会导致页面导航不可见，不会越权。
 
 #### 2026-12-23 服务账号 P0：存量库补数清单
 
@@ -304,6 +339,9 @@ curl http://localhost:8100/install/status
 # 服务发现
 curl http://localhost:8100/oidc/.well-known/openid-configuration
 
+# RFC 8414 元数据（平台 issuer；与上面的 OIDC Discovery 返回同一份快照，逐字节一致）
+curl http://localhost:8100/.well-known/oauth-authorization-server/oidc
+
 # JWKS
 curl http://localhost:8100/oidc/keys
 
@@ -311,7 +349,12 @@ curl http://localhost:8100/oidc/keys
 curl http://localhost:8100/oidc/healthz
 ```
 
-> Host 解析常开后，每个 Host 的 `/.well-known/openid-configuration` 应返回该 Host 自己的 `issuer`；公共 gateway 的 D Host 返 404，跨 Host 验证步骤见 §5.2。
+核对要点：
+
+- 平台 issuer 的 OIDC Discovery 与 RFC 8414 中 `issuer` 都是平台值，`authorization_endpoint` / `token_endpoint` / `jwks_uri` 等一致，且声明 `authorization_response_iss_parameter_supported: true` 与 `client_id_metadata_document_supported: true`；自定义域 Host 的 `issuer` 是各自 `https://<域名>/oidc`，不声明 CIMD。
+- **不存在 `/oauth-as` 公开路由**：`curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8100/oauth-as/authorize` 应为 `404`（不是 200/302）。
+- 平台 Host 上资源同意入口存在：`curl -s -i 'http://localhost:8100/oauth/resource/consent'`。`resourceProfileEnabled=false` 时为 404 JSON（`resource authorization profile is disabled`）；开启且无 `consent_token` 时为 403 JSON（`consent_token is required`）——**不是 5xx，也不是 SPA HTML**（若返回 HTML，说明反向代理未把 `/oauth/` 转发到 gateway，见 §4）。
+- Host 解析常开后，每个 Host 的 `/.well-known/openid-configuration` 应返回该 Host 自己的 `issuer`；公共 gateway 的 D Host 返 404，跨 Host 验证步骤见 §5.2。
 
 ### 2.8 当前结构的不变式核查（按需，不是迁移）
 
@@ -424,6 +467,27 @@ npx playwright test
 
 覆盖场景：首次登录、SSO 免密、登出即失效、双向 SSO、全局登出（SLO）、Cookie 隔离等（详见 `e2e/README.md`）。
 
+**MCP 单 issuer 黑盒验收（`e2e/mcp-auth`，Go、仅标准库、自带局部 `go.work`）**：
+
+```bash
+cd e2e/mcp-auth
+
+# 无环境变量：纯编译/协议用例全部 skip，退出码 0（skip 不算通过）
+go test ./...
+
+# 连已启动并完成 /install/initialize 的实例（示例：本地 gateway :8100）
+MCP_VERIFY_BASE_URL=http://localhost:8100 \
+MCP_VERIFY_USERNAME=admin MCP_VERIFY_PASSWORD=Admin123 \
+go test -v ./...
+
+# 只跑元数据 / RFC 8414 / 共享 JWKS 等
+go test -v -run 'TestV1_|TestV11_|TestV14_' ./...
+```
+
+主要环境变量（完整表与 skip 语义见 `e2e/mcp-auth/README.md`）：`MCP_VERIFY_BASE_URL`（origin，如 `http://localhost:8100`）、`MCP_VERIFY_ISSUER`（默认 `{BASE_URL}/oidc`）、`MCP_VERIFY_OIDC_CLIENT_ID` / `MCP_VERIFY_OIDC_REDIRECT_URI`、`MCP_VERIFY_USERNAME` / `MCP_VERIFY_PASSWORD`（成功授权流所需）、`MCP_VERIFY_TENANT_ID`、资源夹具 `MCP_VERIFY_RESOURCE*` / `MCP_VERIFY_RESOURCE_ACCESS_TOKEN` / `MCP_VERIFY_LEGACY_SERVICE_ACCOUNT_TOKEN`，以及自定义域 `MCP_VERIFY_CUSTOM_ADDR` / `MCP_VERIFY_CUSTOM_HOST` / `MCP_VERIFY_CUSTOM_ISSUER`。**未设置对应 env 的用例只 skip，不能当作通过**；真实 MCP 客户端、loopback 实机、多副本不在本黑盒模块的证明范围（见 `e2e/mcp-auth/README.md` 的边界说明）。
+
+双 Host / 自定义域编排见 `e2e/dualhost/`（`bash e2e/dualhost/run.sh`）；MCP 自定义域用例用 `MCP_VERIFY_CUSTOM_ADDR` + `MCP_VERIFY_CUSTOM_HOST`（如 `login.acme.test:8201`），参考 `e2e/mcp-auth/README.md` 的 V12 示例。
+
 ---
 
 ## 4. Docker 部署
@@ -446,6 +510,11 @@ make docker-run APP=auth    PORT=8081
 - 签名私钥与加密密钥通过 Secret 挂载，不写入生产镜像；
 - **首次部署额外注入一次性引导令牌**（`BOOTSTRAP_TOKEN`，建议用 Secret 而非明文 env/config），用它在 `/install` 完成初始化后立即移除；`/install` 不要经负载均衡暴露到公网，运维用 SSH 端口转发打开（见 §2.4）；
 - 数据库、Redis 使用托管实例，与容器网络隔离。
+- **反向代理（MCP 资源授权必需，运维事项，不在 deploy 配置中预置）**：若使用仓库自带的 nginx 配置（`deploy/nginx/iam-host.conf` / `deploy/nginx/iam.conf`），平台 Host 目前只反代 `/v1/`、`/oidc/`、`/config.json`、`/install/*`；启用 `resourceProfileEnabled` 前**必须**在平台 issuer 所在 Host 增补转发到 gateway（`127.0.0.1:8100` 或实际上游）：
+  - `location /oauth/`：覆盖同意 JSON API `GET/POST/OPTIONS /oauth/resource/consent`；否则会落到 SPA 兜底返回 HTML / 404。
+  - `location = /.well-known/oauth-authorization-server/oidc`：RFC 8414 元数据位于**域名根**（不在 `/oidc` 下）；若代理不到，MCP 客户端按 RFC 8414 发现会拿到 SPA HTML → 发现失败（OIDC Discovery `/oidc/...` 已被现有 `/oidc/` 覆盖）。
+  - `proxy.inc` 的 Host / `X-Forwarded-*` 透传参数沿用现有 include 即可；同意页 HTML 由 `frontendLoginURL` 对应前端服务提供（login-web `/login/consent`），不需要 gateway 托管静态资源。D 专用实例不承载资源 profile / consent，不需要 `/oauth/` 代理。
+  - 修改后 `nginx -t` 并 reload，按 §2.7 的 `/oauth/resource/consent` 与 RFC 8414 curl 验证（返回 JSON 而非 HTML）。
 
 ---
 
@@ -535,6 +604,8 @@ flowchart LR
 | 平台 / 中央 | `oidc.issuer`（gateway 配置） | 可 http、可含端口，如 `http://localhost:8100/oidc` |
 | D 租户 | `iam_console_binding.issuer`（primary activate 时按 `DeriveIssuer` 写入，与 `iam_tenant.issuer` 一致） | 恒 `https://<归一化域名>/oidc`——**无端口、无 basePath** |
 
+**MCP 资源授权只在公共 / 平台 side**：资源 profile（`resource_delegated`）与资源同意入口只挂在**非 D 专用实例**的平台 issuer 上。D 专用实例（`dedicatedD=true` 或 `pinnedTenant` 非空）不构建平台元数据快照、不注册 RFC 8414、不构造资源 adapter、不挂 `/oauth/resource/consent`、不路由带 `resource` 的资源 profile（即使 D Host 请求带 `resource`，也按自定义域既有 OIDC 处理，不签 MCP 资源 token）；公共 gateway 对 D 类型 Host 仍直接 404。`oidc.resourceProfileEnabled` 只在公共 / 平台实例配置。资源服务器（业务侧）只信任平台 issuer 与 `aud=资源 URI` 的 `resource_delegated` 令牌。
+
 **Cookie 与前端同 origin**：
 
 - `oidc.cookieDomain` 留空时 SSO 会话 Cookie `iam_sso_session` 是 **host-only**：平台 Host 与各 D Host 各持一份会话，不跨 Host 共享。跨站（不同注册域）之间也无法靠 `cookieDomain` 共享，这是浏览器 Cookie 的作用域规则。
@@ -545,8 +616,9 @@ flowchart LR
 | 场景 | 表现 |
 |---|---|
 | 公共 gateway 收到 platform/central Host（enable） | 全部路径放行（含 `/v1/platform/*`、`/v1/rp/*`、`/install/*`） |
+| 公共 gateway 平台 Host：资源授权路径 | `/oauth/resource/consent` 仅在 `resourceProfileEnabled=true` 时提供服务（关闭 404）；`/.well-known/oauth-authorization-server/oidc` 作为平台快照的一部分始终返回，不随开关撤回；旧 OIDC 路径不变 |
 | 公共 gateway 收到 D 类型 Host | **404**（公共不接 D） |
-| D 专用实例收到本租户 D Host（kind=tenant，enable） | `/v1/auth/*`、`/v1/tenant/*`、`/oidc/*`、`/config.json`、健康端点放行；其它（含 `/v1/platform/*`、`/v1/rp/*`、`/install/*`、未知路径）→ **404**（显式允许清单、默认拒绝） |
+| D 专用实例收到本租户 D Host（kind=tenant，enable） | `/v1/auth/*`、`/v1/tenant/*`、`/oidc/*`、`/config.json`、健康端点放行；其它（含 `/v1/platform/*`、`/v1/rp/*`、`/install/*`、`/oauth/*`、`/.well-known/oauth-authorization-server/*`、未知路径）→ **404**（显式允许清单、默认拒绝；D 实例也不注册资源 profile/RFC 8414） |
 | D 专用实例收到他租户 D / platform Host | **404** |
 | active 的 alias 域名（浏览器入口 GET/HEAD） | GET/HEAD → **302** 到 `https://<target primary 域名><原 path+query>`；协议路径（`/oidc/*` 等）不跨 Host → 404；其它方法 → 405 |
 | active primary 域名但其 tenant binding 未 enable | **404**（配置缺失，不回退中央） |
@@ -592,6 +664,12 @@ curl -s http://127.0.0.1:8100/oidc/.well-known/openid-configuration -H 'Host: lo
 # 6) alias 域名：GET 应 302 到目标 primary；POST 应 405
 curl -s -o /dev/null -D - http://127.0.0.1:8100/config.json -H 'Host: alias.acme.example'
 curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8100/config.json -H 'Host: alias.acme.example'
+
+# 7) 资源 profile：平台 Host 有 RFC 8414 与 consent（开关关闭 consent 404、开启无 token 403）；D Host 两者 404
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8100/.well-known/oauth-authorization-server/oidc -H 'Host: iam.example.com'   # 200
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8100/.well-known/oauth-authorization-server/oidc -H 'Host: login.acme.example' # 404（D/自定义域）
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8100/oauth/resource/consent -H 'Host: iam.example.com'                          # 403（开启且缺 consent_token）或 404（关闭）
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8100/oauth/resource/consent -H 'Host: login.acme.example'                      # 404（D/自定义域）
 ```
 
 同一批断言也有自动化回归：
@@ -633,3 +711,14 @@ cd pkg && go test ./appassembly/ -run 'TestResolveConsoleClientID' -v
 | Host 解析异常（D Host 拿到 404 或平台 issuer / alias 302 打不开） | 见 §5.2：先确认请求落在**正确实例**（公共仅 platform/central、D 域须进 pin 实例），再核对 binding 是否 enable、`host` 是否与请求 Host 归一化结果一致（含端口），按 §5.2 的 `curl -H 'Host: …'` 逐项验证 |
 | 未知 Host 返回 404 | 开关开启时的预期行为，且不回退中央 issuer（§5.1）；若期望保留一个兜底入口，请用平台 Host |
 | 平台控制台的登录态在 D Host 上不可用 | SSO Cookie `iam_sso_session` 默认是 host-only，平台 Host 与 D Host 各持一份会话，跨 Host 不共享（§5.1） |
+| MCP 授权请求返回 404 JSON `resource authorization profile is disabled` | `oidc.resourceProfileEnabled=false`（默认）：在承载 OP 的 auth/gateway 打开并滚动重启；确认请求落在**平台 Host**（D 专用实例不路由资源 profile） |
+| MCP 资源接口 401（`invalid_token`） | 用 `sdk/rp` 的 `NewResourceVerifierFromJWKS`/`NewResourceVerifier` 验签：确认 token 是 `token_profile=resource_delegated` 且 header `typ=at+jwt`（旧 access/服务账号 token 无 profile，必拒）；`iss` = 平台 issuer；`aud` 恰为唯一资源 URI；`tenant_id`/`user_id`（租户成员）/ `person:` sub / `scope` 非空；`kid` 在 `/oidc/keys`；未过期。不要用默认 legacy 的 `NewVerifier` 验资源 token（它只接受 legacy） |
+| 资源授权 authorize 返回 `invalid_target` | `resource` 必须恰好一个非空 HTTPS URL，且与已登记 MCP 资源的 `audience` 精确一致（大小写敏感）；资源须 `resource_kind=mcp`、`status=enable`、`verification_status=verified`、绑定应用有效且归属租户一致；缺失/空/重复/多值 `resource` 或 `openid+resource` 也被拒（`invalid_request`/`invalid_target`） |
+| 资源授权 authorize 返回 `unauthorized_client` / `invalid_client` | 预注册客户端须 `status=enable` 且 `allow_resource_authorization=enable`（默认 `disable`）、具备 `authorization_code` 与已登记 redirect；CIMD URL 客户端须命中的 CIMD 信任域且能抓取到合法文档（旧 OIDC 还须 CIMD 策略绑定）；开关关闭或资源 profile 未启用时不要回落旧 OIDC |
+| 换码/刷新返回 `invalid_grant` / 撤销后仍刷新成功 | grant 已撤销或 `version` 变化（成员停用/离职、租户订阅取消、应用准入关闭、资源/scope 停用、用户或平台撤销）；检查 `iam_oauth_grant.status/version`、成员与订阅、`application.CheckUsable`（应用 + 租户应用 + `iam_user_application` 用户准入）、资源/scope 启用；刷新轮换复用检测会撤销整族；换码与刷新都会重新校验，不信任授权时的快照 |
+| authorize 返回 `login_required` / 一直进不了同意页 | 资源 profile 复用既有 `/oidc` 登录会话（SSO cookie）；当前装配未注入资源 profile 的登录跳转 `LoginURL`，无有效会话时返回 RFC 9207 `login_required` 错误而不是 302 登录页——先用既有 `/oidc` 登录（或确保浏览器已有 SSO 会话）再发起资源授权；多租户会话需服务端已选定租户，不能由客户端传 `tenant` 定身份 |
+| authorize 返回 `consent_required` | `prompt=none` 的资源请求不会静默签发：需交互同意，去掉 `prompt=none` 走同意页；同意页地址为 `frontendLoginURL` + `/consent` |
+| 同意页加载 403 / 跨站提交被拒 / 预检无 ACAO | `/oauth/resource/consent` 是独立严格 CORS：同源始终允许；`frontendLoginURL` 的 origin 自动并入；其它来源必须显式写入 `oidc.resourceConsentAllowedOrigins`（完整 `scheme://host`）。它不继承 `/oidc/*` 的 `corsAllowOrigins` 动态回显；`consentToken` 一次性、绑定会话/授权事务/scope，重放或跨站均拒 |
+| `/oauth/resource/consent` 返回 SPA HTML 或 404（其他 `/oidc` 正常） | 生产 nginx 未代理 `/oauth/` 到 gateway（仓库自带 nginx 配置未含该 location，见 §4）；同时补 `location = /.well-known/oauth-authorization-server/oidc` 以让 RFC 8414 发现到达 gateway |
+| CIMD `client_id` 授权报 `invalid_client`/unknown client | 先核对 `iam_oauth_trust_domain` 有 `purpose=cimd` + `status=enable` 的精确域或 `*.` 子域（apex 不匹配通配）；文档须 HTTPS 公网、`client_id` 与请求 URL 完全一致、`token_endpoint_auth_method=none`、S256 PKCE、合法 redirect 与 grant/response 组合；抓取失败/过期缓存不回落；旧 OIDC 还须启用的 `iam_oauth_cimd_policy` 绑定（资源 profile 不需要该绑定） |
+| 平台台「配额」显示 50 次/分钟等但 CIMD 抓取行为没变 | 当前 `oauth.quota` 的 `cimdFetchRatePerMinute` / `cimdMaxDocumentBytes` / `cimdFetchTimeoutSeconds` 仅由 `GET /v1/platform/oauth-quota` 返回展示；实际 `oauthclient.Resolver` 使用代码常量（5s / 5120B / 5min 缓存），未接入按 host 限流；资源/scope 上限（`maxResourcesPerTenant=200` / `maxScopesPerResource=32`）会实际生效（见 `configuration-reference.md` §8.6） |
