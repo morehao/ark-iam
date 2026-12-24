@@ -47,7 +47,10 @@ func InitOIDCWithOptions(engine *gin.RouterGroup, ctr *ctroidc.OIDCCtr, opts Iss
 	oidcHandler := ctr.ProviderHandler()
 	// 服务账号 client_credentials 的独立处理器：token 端点入口分发器按 grant_type 全量接管，
 	// 其它 grant 原样交回 zitadel provider（设计 §关键逻辑「token 端点的执行边界」）。
+	// 共享 resource 准入（oauthas.AdmitForServiceAccount）在此装配点注入：oauthas import
+	// middleware（RequestContext），middleware 不能 import oauthas（import cycle）。
 	serviceAccountTokenHandler := middleware.NewServiceAccountTokenHandler(provider)
+	serviceAccountTokenHandler.SetServiceAccountAdmission(serviceAccountAdmission)
 
 	// 平台 issuer 统一元数据快照：服务 /oidc/.well-known/openid-configuration（平台 Host）
 	// 与新增 RFC 8414 路由。自定义域 request issuer 不匹配时继续走既有 provider discovery。

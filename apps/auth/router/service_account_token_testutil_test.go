@@ -75,6 +75,8 @@ func newSATokenEnv(t *testing.T) *saTokenEnv {
 		&model.ServiceAccountCredentialEntity{},
 		&model.ServiceAccountScopeEntity{},
 		&model.APIResourceEntity{},
+		&model.APIResourceScopeEntity{},
+		&model.TenantAPIResourceEntity{},
 		&model.ApplicationEntity{},
 		&model.TenantApplicationEntity{},
 		&model.UserApplicationEntity{},

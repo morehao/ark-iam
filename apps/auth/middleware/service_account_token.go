@@ -26,7 +26,6 @@ import (
 	appconfig "github.com/morehao/ark-iam/apps/auth/config"
 	"github.com/morehao/ark-iam/apps/auth/core/oidcop"
 	"github.com/morehao/ark-iam/apps/auth/service/svcoidc"
-	"github.com/morehao/ark-iam/pkg/core/application"
 	"github.com/morehao/ark-iam/pkg/credential"
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/model"
@@ -83,20 +82,62 @@ type serviceAccountTokenErrorResponse struct {
 //
 // 它全量接管 /oidc/oauth/token 上 grant_type=client_credentials 的请求（分发器在
 // router/oidc.go），不走 zitadel 的标准 ClientCredentialsExchange（其既不解析
-// client_assertion，也不自带 resource）。签发复用 op.CreateAccessToken 的签名/JWKS/
-// Redis 元数据路径，不自造 JWT 签名。
+// client_assertion，也不自带 resource）。签发走 oidcop.IssueServiceAccountAccessToken
+// （同一签名/JWKS/Redis 元数据路径，header typ=at+jwt，token_profile=resource_client_credentials）。
+//
+// 共享 resource 准入（oauthas.AdmitForServiceAccount）通过 admitServiceAccount 回调注入：
+// oauthas 包 import 本包（RequestContext），本包不能 import oauthas → router 装配点注入。
 type ServiceAccountTokenHandler struct {
 	provider *svcoidc.OIDCProvider
+
+	// admitServiceAccount 是共享 resource 准入的唯一入口（oauthas.AdmitForServiceAccount 的
+	// 回调桥，router 装配点注入）。nil ⇒ fail-closed（不得跳过准入签发）。
+	admitServiceAccount ServiceAccountAdmissionFunc
 
 	lastUsedMu sync.Mutex
 	lastUsedAt map[string]time.Time
 }
+
+// ServiceAccountAdmissionInput 是共享 resource 准入（oauthas.AdmitForServiceAccount）的
+// 入参投影（同名字段一一对应；不入 middleware 依赖 oauthas）。
+type ServiceAccountAdmissionInput struct {
+	TenantID         string
+	ServiceAccountID string
+	ResourceID       string
+	Scopes           []string
+	CredentialID     string
+	Now              time.Time
+}
+
+// ServiceAccountAdmissionOutcome 是共享 resource 准入的结果分类（把 oauthas 的哨兵错误
+// 折算成本包可判定的枚举 —— 本包不能 import oauthas，故不允许对 oauthas.ErrXxx 做 errors.Is）。
+type ServiceAccountAdmissionOutcome int
+
+const (
+	// ServiceAccountAdmitOK 准入通过。
+	ServiceAccountAdmitOK ServiceAccountAdmissionOutcome = iota
+	// ServiceAccountAdmitResourceUnavailable 资源不存在 / 未启用 / 未验证 / 非 mcp → invalid_target。
+	ServiceAccountAdmitResourceUnavailable
+	// ServiceAccountAdmitDenied 租户 / 成员 / 订阅 / 应用准入已失效 → access_denied。
+	ServiceAccountAdmitDenied
+	// ServiceAccountAdmitScopeNotAllowed 请求 scope 不在启用 scope 目录 / 未授 → invalid_scope。
+	ServiceAccountAdmitScopeNotAllowed
+)
+
+// ServiceAccountAdmissionFunc 是共享 resource 准入（oauthas.AdmitForServiceAccount）的回调
+// 类型，由 router 装配点注入。outcome 为 nil-error 情况下的准入分类。
+type ServiceAccountAdmissionFunc func(ctx context.Context, in ServiceAccountAdmissionInput) (ServiceAccountAdmissionOutcome, error)
 
 func NewServiceAccountTokenHandler(provider *svcoidc.OIDCProvider) *ServiceAccountTokenHandler {
 	return &ServiceAccountTokenHandler{
 		provider:   provider,
 		lastUsedAt: make(map[string]time.Time),
 	}
+}
+
+// SetServiceAccountAdmission 设置共享 resource 准入回调（router 装配点调用）。
+func (h *ServiceAccountTokenHandler) SetServiceAccountAdmission(fn ServiceAccountAdmissionFunc) {
+	h.admitServiceAccount = fn
 }
 
 // Handle 处理一次 grant_type=client_credentials 的 token 请求。
@@ -217,31 +258,54 @@ func (h *ServiceAccountTokenHandler) Handle(ctx *gin.Context) {
 		return
 	}
 
-	// scope：单条 SELECT 取该 SA + resource 的全部已授 scope，逐项判定请求子集。
+	// 共享 resource 准入（oauthas.AdmitForServiceAccount，经 router 装配点注入的
+	// admitServiceAccount 回调）——与用户委托的 oauthas.validateAdmission 同一份实现：
+	//   - mcp 资源：严格矩阵（resource_kind=mcp + verification_status=verified + 订阅 +
+	//     app 准入 application.CheckUsable + iam_api_resource_scope 启用目录 ≥1 resource scope，
+	//     再叠加服务账号专属：SA active + 凭据有效 + iam_service_account_scope 子集）；
+	//   - resource_kind=api：现行服务账号路径语义不变（启用 + iam_service_account_scope
+	//     子集 + app 绑定时 CheckUsable），授权结果不变。
 	requestedScopes := parseServiceAccountScopes(r)
-	grantedScopeValues, err := storage.ListServiceAccountScopeValues(tenantCtx, sa.TenantID, sa.ID, resource.ID)
-	if err != nil {
-		glog.Errorf(tenantCtx, "[middleware.ServiceAccountTokenHandler] list scope grants fail, serviceAccountID:%s, resourceID:%s, err:%v", sa.ID, resource.ID, err)
-		h.abort(ctx, http.StatusInternalServerError, oauthErrServerError, oauthDescServerError, "scope_lookup_error", auth.clientID)
+	if h.admitServiceAccount == nil {
+		glog.Errorf(tenantCtx, "[middleware.ServiceAccountTokenHandler] admission func not wired, clientID:%s", auth.clientID)
+		h.abort(ctx, http.StatusInternalServerError, oauthErrServerError, oauthDescServerError, "admission_unavailable", auth.clientID)
 		return
 	}
-	if !isScopeSubset(requestedScopes, grantedScopeValues) {
+	outcome, aErr := h.admitServiceAccount(tenantCtx, ServiceAccountAdmissionInput{
+		TenantID:         sa.TenantID,
+		ServiceAccountID: sa.ID,
+		ResourceID:       resource.ID,
+		Scopes:           requestedScopes,
+		CredentialID:     credentialID,
+		Now:              now,
+	})
+	if aErr != nil {
+		glog.Errorf(tenantCtx, "[middleware.ServiceAccountTokenHandler] shared resource admission fail, serviceAccountID:%s, resourceID:%s, err:%v", sa.ID, resource.ID, aErr)
+		h.abort(ctx, http.StatusInternalServerError, oauthErrServerError, oauthDescServerError, "admission_error", auth.clientID)
+		return
+	}
+	switch outcome {
+	case ServiceAccountAdmitOK:
+		// 准入通过，继续。
+	case ServiceAccountAdmitResourceUnavailable:
+		h.abort(ctx, http.StatusBadRequest, oauthErrInvalidTarget, oauthDescInvalidTarget, "resource_not_admissible", auth.clientID)
+		return
+	case ServiceAccountAdmitScopeNotAllowed:
 		h.abort(ctx, http.StatusBadRequest, oauthErrInvalidScope, oauthDescInvalidScope, "scope_not_granted", auth.clientID)
+		return
+	case ServiceAccountAdmitDenied:
+		h.abort(ctx, http.StatusForbidden, oauthErrAccessDenied, oauthDescAccessDenied, "admission_denied", auth.clientID)
+		return
+	default:
+		glog.Errorf(tenantCtx, "[middleware.ServiceAccountTokenHandler] unknown admission outcome:%d, clientID:%s", outcome, auth.clientID)
+		h.abort(ctx, http.StatusInternalServerError, oauthErrServerError, oauthDescServerError, "admission_error", auth.clientID)
 		return
 	}
 
+	// app-bound 资源的角色 code 集合（groups claim）：共享准入已通过 app 准入
+	// （application.CheckUsable），此处仅取该服务账号在 resource.app_id 下的角色 code。
 	var groups []string
 	if resource.AppID != "" {
-		usable, uerr := applicationCheckUsable(tenantCtx, sa.TenantID, sa.ID, resource.AppID)
-		if uerr != nil {
-			glog.Errorf(tenantCtx, "[middleware.ServiceAccountTokenHandler] check app access fail, serviceAccountID:%s, appID:%s, err:%v", sa.ID, resource.AppID, uerr)
-			h.abort(ctx, http.StatusInternalServerError, oauthErrServerError, oauthDescServerError, "app_access_check_error", auth.clientID)
-			return
-		}
-		if !usable {
-			h.abort(ctx, http.StatusForbidden, oauthErrAccessDenied, oauthDescAccessDenied, "app_access_denied", auth.clientID)
-			return
-		}
 		groups, err = storage.ListServiceAccountGroupCodes(tenantCtx, sa.TenantID, sa.ID, resource.AppID)
 		if err != nil {
 			glog.Errorf(tenantCtx, "[middleware.ServiceAccountTokenHandler] list group codes fail, serviceAccountID:%s, appID:%s, err:%v", sa.ID, resource.AppID, err)
@@ -259,7 +323,7 @@ func (h *ServiceAccountTokenHandler) Handle(ctx *gin.Context) {
 		Groups:   groups,
 	}
 	issueCtx := op.ContextWithIssuer(tenantCtx, requestIssuer)
-	accessToken, _, _, err := op.CreateAccessToken(issueCtx, saReq, op.AccessTokenTypeJWT, h.provider.Provider, newServiceAccountOpClient(auth.clientID), "")
+	accessToken, err := storage.IssueServiceAccountAccessToken(issueCtx, saReq)
 	if err != nil {
 		glog.Errorf(tenantCtx, "[middleware.ServiceAccountTokenHandler] create access token fail, clientID:%s, err:%v", auth.clientID, err)
 		h.abort(ctx, http.StatusInternalServerError, oauthErrServerError, oauthDescServerError, "sign_error", auth.clientID)
@@ -652,25 +716,6 @@ func parseServiceAccountScopes(r *http.Request) []string {
 	return out
 }
 
-// isScopeSubset 判断 requested 是否为 granted 的子集（每个请求 scope 必须已授予）。
-func isScopeSubset(requested, granted []string) bool {
-	allowed := make(map[string]struct{}, len(granted))
-	for _, s := range granted {
-		allowed[s] = struct{}{}
-	}
-	for _, s := range requested {
-		if _, ok := allowed[s]; !ok {
-			return false
-		}
-	}
-	return true
-}
-
-// applicationCheckUsable 是 pkg/core/application.CheckUsable 的薄引用点（同一唯一实现）。
-func applicationCheckUsable(ctx context.Context, tenantID, userID, appID string) (bool, error) {
-	return application.CheckUsable(ctx, tenantID, userID, appID)
-}
-
 // ---------------------------------------------------------------------------
 // last_used_at 节流
 // ---------------------------------------------------------------------------
@@ -725,45 +770,3 @@ func (h *ServiceAccountTokenHandler) writeJSON(ctx *gin.Context, status int, bod
 		_, _ = ctx.Writer.Write(data)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// serviceAccountOpClient：只用于签名的 op.Client 适配
-// ---------------------------------------------------------------------------
-
-type serviceAccountOpClient struct {
-	clientID string
-}
-
-var (
-	_ op.Client            = (*serviceAccountOpClient)(nil)
-	_ op.AccessTokenClient = (*serviceAccountOpClient)(nil)
-)
-
-func newServiceAccountOpClient(clientID string) *serviceAccountOpClient {
-	return &serviceAccountOpClient{clientID: clientID}
-}
-
-func (c *serviceAccountOpClient) GetID() string                       { return c.clientID }
-func (c *serviceAccountOpClient) RedirectURIs() []string              { return nil }
-func (c *serviceAccountOpClient) PostLogoutRedirectURIs() []string    { return nil }
-func (c *serviceAccountOpClient) ApplicationType() op.ApplicationType { return op.ApplicationTypeWeb }
-func (c *serviceAccountOpClient) AuthMethod() oidc.AuthMethod         { return oidc.AuthMethodBasic }
-func (c *serviceAccountOpClient) ResponseTypes() []oidc.ResponseType  { return nil }
-func (c *serviceAccountOpClient) GrantTypes() []oidc.GrantType {
-	return []oidc.GrantType{oidc.GrantTypeClientCredentials}
-}
-func (c *serviceAccountOpClient) LoginURL(string) string { return "" }
-func (c *serviceAccountOpClient) AccessTokenType() op.AccessTokenType {
-	return op.AccessTokenTypeJWT
-}
-func (c *serviceAccountOpClient) IDTokenLifetime() time.Duration { return 0 }
-func (c *serviceAccountOpClient) DevMode() bool                  { return false }
-func (c *serviceAccountOpClient) RestrictAdditionalIdTokenScopes() func(scopes []string) []string {
-	return func(scopes []string) []string { return scopes }
-}
-func (c *serviceAccountOpClient) RestrictAdditionalAccessTokenScopes() func(scopes []string) []string {
-	return func(scopes []string) []string { return scopes }
-}
-func (c *serviceAccountOpClient) IsScopeAllowed(string) bool           { return true }
-func (c *serviceAccountOpClient) IDTokenUserinfoClaimsAssertion() bool { return false }
-func (c *serviceAccountOpClient) ClockSkew() time.Duration             { return 0 }

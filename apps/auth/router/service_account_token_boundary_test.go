@@ -39,7 +39,13 @@ func newAuthBoundaryEngine(t *testing.T, env *saTokenEnv) *gin.Engine {
 			},
 		},
 		func(ks contract.KeySource, issuer string) contract.Verifier {
-			return rp.NewVerifier(ks, rp.WithIssuer(issuer))
+			// 与 apps/auth/app/app.go 的 verifierBuilder 同步：显式接受 legacy +
+			// resource_client_credentials（服务账号 token 的新 profile）。
+			// sdk/rp 要求资源 profile 必须配 WithAudiences（否则 ErrVerifierConfig），
+			// 这里带上本测试的两个 resource audience（rpapi / iam_exchange）。
+			return rp.NewVerifier(ks, rp.WithIssuer(issuer),
+				rp.WithAudiences("rpapi", "iam_exchange"),
+				rp.WithTokenProfiles(contract.TokenProfileLegacy, contract.TokenProfileResourceClientCredentials))
 		},
 	)
 	return engine
