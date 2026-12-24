@@ -1,0 +1,159 @@
+package rp
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/morehao/ark-iam/contract"
+)
+
+// ResourceVerifier 是 MCP 资源服务器（业务侧）显式使用的令牌校验入口。
+//
+// 与通用 Verifier 的默认 legacy 策略不同，它只接受
+// token_profile=resource_delegated 的 MCP 用户委托 access token，并强制：
+//   - JWT header typ=at+jwt（RFC 9068）；
+//   - iss 精确等于构造时给定的 issuer（平台 issuer）；
+//   - aud 唯一且精确等于构造时给定的 resource（规范 URI）；
+//   - 非空 tenant_id、非空 user_id（租户成员 iam_user.id）、自然人 subject、非空 scope；
+//   - 有效期（exp/nbf，含 DefaultLeeway）。
+//
+// 旧 OIDC access token / 服务账号（client_credentials）token 即使同 issuer、同 aud、
+// 同签名密钥也因缺少 token_profile=resource_delegated 被拒绝；其它 profile 的 token
+// 同样被拒绝。需要同时接受多种 profile 的通用场景请直接用 Verifier + WithTokenProfiles。
+//
+// 边界：本入口只回答"令牌是否可信、属于哪个租户成员、被授予哪些 scope"，不代替调用方
+// 做业务授权（工具级权限、对象归属、租户内角色等）；WithResourceRequiredScopes 只做
+// 资源级 scope 前置校验（缺失返回包裹 contract.ErrMissingScope 的错误，调用方映射为
+// 403 insufficient_scope）。
+type ResourceVerifier struct {
+	verifier       *Verifier
+	requiredScopes []string
+}
+
+// *ResourceVerifier 实现 contract.Verifier，可注入按接口取验签器的中间件/适配层。
+var _ contract.Verifier = (*ResourceVerifier)(nil)
+
+// ResourceVerifierOption 配置 ResourceVerifier。
+type ResourceVerifierOption func(*resourceVerifierConfig)
+
+type resourceVerifierConfig struct {
+	leeway         time.Duration
+	algorithms     []string
+	requiredScopes []string
+	now            func() time.Time
+}
+
+// WithResourceLeeway 设置时钟容差（exp/nbf）；默认 DefaultLeeway（30s）。
+func WithResourceLeeway(d time.Duration) ResourceVerifierOption {
+	return func(c *resourceVerifierConfig) {
+		if d >= 0 {
+			c.leeway = d
+		}
+	}
+}
+
+// WithResourceAlgorithms 设置允许的签名算法白名单；默认仅 RS256。
+func WithResourceAlgorithms(algs ...string) ResourceVerifierOption {
+	return func(c *resourceVerifierConfig) {
+		if len(algs) > 0 {
+			c.algorithms = append([]string(nil), algs...)
+		}
+	}
+}
+
+// WithResourceRequiredScopes 设置访问该 MCP 资源必须同时具备的 scope。
+// 缺失时 Verify 返回包裹 contract.ErrMissingScope 的错误（授权判定，调用方按 403
+// insufficient_scope 映射；不是 401）。
+func WithResourceRequiredScopes(scopes ...string) ResourceVerifierOption {
+	return func(c *resourceVerifierConfig) {
+		for _, scope := range scopes {
+			if s := strings.TrimSpace(scope); s != "" {
+				c.requiredScopes = append(c.requiredScopes, s)
+			}
+		}
+	}
+}
+
+func withResourceNow(f func() time.Time) ResourceVerifierOption {
+	return func(c *resourceVerifierConfig) {
+		if f != nil {
+			c.now = f
+		}
+	}
+}
+
+// NewResourceVerifier 构造 MCP 资源侧校验器。issuer 与 resource 必填（分别对应令牌
+// 的 iss 与唯一 aud），缺失或未注入 KeySource 时返回 ErrVerifierConfig（fail-closed，
+// 避免"起来了却漏掉 iss/aud 收紧"）。
+func NewResourceVerifier(ks KeySource, issuer, resource string, opts ...ResourceVerifierOption) (*ResourceVerifier, error) {
+	if ks == nil {
+		return nil, fmt.Errorf("%w: resource verifier requires a key source", ErrVerifierConfig)
+	}
+	if strings.TrimSpace(issuer) == "" {
+		return nil, fmt.Errorf("%w: resource verifier requires an issuer", ErrVerifierConfig)
+	}
+	if strings.TrimSpace(resource) == "" {
+		return nil, fmt.Errorf("%w: resource verifier requires a resource audience", ErrVerifierConfig)
+	}
+	cfg := &resourceVerifierConfig{
+		leeway:     DefaultLeeway,
+		algorithms: []string{jwt.SigningMethodRS256.Alg()},
+		now:        time.Now,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(cfg)
+		}
+	}
+	inner := NewVerifier(ks,
+		WithKeySource(ks),
+		WithIssuer(issuer),
+		WithAudiences(resource),
+		WithTokenProfile(contract.TokenProfileResourceDelegated),
+		WithLeeway(cfg.leeway),
+		WithAlgorithms(cfg.algorithms...),
+		withVerifierNow(cfg.now),
+	)
+	return &ResourceVerifier{
+		verifier:       inner,
+		requiredScopes: cfg.requiredScopes,
+	}, nil
+}
+
+// Verify 校验 MCP 资源请求的 access token。
+//
+// 失败时除通用 sentinel 外，可能返回：
+//   - contract.ErrTokenProfileMismatch：旧 access/service token 或其它非 resource_delegated 令牌；
+//   - contract.ErrUnknownTokenProfile：未知 token_profile；
+//   - contract.ErrBadTokenType：typ 不是 at+jwt；
+//   - contract.ErrBadAudience：aud 不唯一或不等于本资源；
+//   - contract.ErrMissingClaim：缺少 tenant_id/user_id/自然人 subject/scope；
+//   - contract.ErrMissingScope：已配置的必配 scope 缺失（按授权失败 403 处理）。
+func (rv *ResourceVerifier) Verify(ctx context.Context, rawToken string) (*Identity, error) {
+	if rv == nil || rv.verifier == nil {
+		return nil, fmt.Errorf("%w: resource verifier is not initialized", ErrVerifierConfig)
+	}
+	identity, err := rv.verifier.Verify(ctx, rawToken)
+	if err != nil {
+		return nil, err
+	}
+	if identity.TokenProfile != contract.TokenProfileResourceDelegated {
+		return nil, fmt.Errorf("%w: resource verifier only accepts %s tokens", contract.ErrTokenProfileMismatch, contract.TokenProfileResourceDelegated)
+	}
+	if len(rv.requiredScopes) > 0 {
+		missing := make([]string, 0, len(rv.requiredScopes))
+		for _, scope := range rv.requiredScopes {
+			if !identity.HasScope(scope) {
+				missing = append(missing, scope)
+			}
+		}
+		if len(missing) > 0 {
+			return nil, fmt.Errorf("%w: %s", contract.ErrMissingScope, strings.Join(missing, " "))
+		}
+	}
+	return identity, nil
+}

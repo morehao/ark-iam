@@ -27,6 +27,11 @@ type Verifier interface {
 	// Verify 校验原始令牌串并返回身份。
 	// 失败时返回的错误可用 errors.Is 与 contract 的 sentinel 错误比较
 	// （ErrExpired/ErrBadSignature/ErrBadIssuer/ErrBadAudience/ErrUnknownKid/
-	// ErrUnsupportedAlg/ErrMalformedToken/ErrMissingClaim/ErrUnauthorizedHeader）。
+	// ErrUnsupportedAlg/ErrMalformedToken/ErrMissingClaim/ErrUnauthorizedHeader/
+	// ErrTokenProfileMismatch/ErrUnknownTokenProfile/ErrBadTokenType）。
+	//
+	// 实现必须应用显式的期望 token profile 策略：未配置时只接受 legacy
+	// （无 token_profile 或显式 legacy）；resource_delegated 需要显式配置，
+	// 且必须校验 typ=at+jwt、唯一 aud 与 tenant/member 等资源必需 claim。
 	Verify(ctx context.Context, rawToken string) (*Identity, error)
 }
