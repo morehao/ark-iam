@@ -6,16 +6,18 @@ package app
 
 import (
 	"context"
-	"sync"
-	"time"
 	"crypto/rsa"
 	"fmt"
 	"io"
+	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	gwconfig "github.com/morehao/ark-iam/apps/gateway/config"
 	"github.com/morehao/ark-iam/contract"
 	"github.com/morehao/ark-iam/pkg/appassembly"
+	"github.com/morehao/ark-iam/pkg/appassembly/mcp"
+	"github.com/morehao/ark-iam/pkg/appassembly/mcp/tenantdirectory"
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/hostroutecache"
 	"github.com/morehao/ark-iam/pkg/middleware"
@@ -47,6 +49,7 @@ func Routers(engine *gin.Engine) (io.Closer, error) {
 
 	cfg := appassembly.FromPkgConfig(gwconfig.Conf, nil /* 全量 */, "", "")
 	cfg.VerifierBuilder = verifierBuilder
+	cfg.ResourceVerifierBuilder = resourceVerifierBuilder
 	cfg.KeysFromURL = keysFromURL
 	cfg.KeysFromSet = keysFromSet
 
@@ -91,6 +94,16 @@ func Routers(engine *gin.Engine) (io.Closer, error) {
 		stopMetrics()
 		_ = application.Close()
 		return nil, fmt.Errorf("[%s] MountDirectory fail: %w", AppName, err)
+	}
+	// /mcp/v1 薄 MCP server（E1 tenant-directory）：独立路由组，不挂 /v1 业务组、不挂
+	// OIDCAuth / RequireAppAccess、不进 OIDC/OAuth discovery；只经 sdk/rp.ResourceVerifier 验签。
+	if err := application.MountMCP(engine, mcp.Resource{
+		Name:  tenantdirectory.ResourceName,
+		Tools: tenantdirectory.Tools(),
+	}); err != nil {
+		stopMetrics()
+		_ = application.Close()
+		return nil, fmt.Errorf("[%s] MountMCP fail: %w", AppName, err)
 	}
 	return &metricsCloser{stop: stopMetrics, inner: application}, nil
 }
@@ -139,6 +152,19 @@ func verifierBuilder(ks contract.KeySource, issuer string, audiences []string) c
 		opts = append(opts, rp.WithAudiences(audiences...))
 	}
 	return rp.NewVerifier(ks, opts...)
+}
+
+// resourceVerifierBuilder 用 sdk/rp 构造 MCP resource 专用验签器（装配层注入，pkg 不 import sdk）。
+//
+// 只接受 token_profile=resource_delegated 的令牌（唯一 aud == resource、typ=at+jwt、必填 claim）；
+// requiredScopes 经 WithResourceRequiredScopes 绑进 verifier：缺任一 → contract.ErrMissingScope
+// （MCP runtime 映射为 403 insufficient_scope，不是 401）。
+func resourceVerifierBuilder(ks contract.KeySource, issuer, resource string, requiredScopes []string) (contract.Verifier, error) {
+	opts := make([]rp.ResourceVerifierOption, 0, 1)
+	if len(requiredScopes) > 0 {
+		opts = append(opts, rp.WithResourceRequiredScopes(requiredScopes...))
+	}
+	return rp.NewResourceVerifier(ks, issuer, resource, opts...)
 }
 
 // keysFromURL 用 sdk/rp 从远程 JWKS URL 构造 KeySource。

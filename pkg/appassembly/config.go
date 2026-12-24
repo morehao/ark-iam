@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/morehao/ark-iam/pkg/appassembly/mcp"
 	pkconfig "github.com/morehao/ark-iam/pkg/config"
 	"github.com/morehao/ark-iam/pkg/middleware"
 	"github.com/morehao/ark-iam/pkg/oidckit"
@@ -14,6 +15,17 @@ import (
 // sdk/rp 的具体实现由调用方（apps/*/app.go 组合根）注入，pkg/appassembly 本身不 import
 // sdk，从而维持「pkg 不依赖 sdk」的单向依赖（验签经 contract.Verifier 接口注入）。
 type VerifierBuilder = middleware.VerifierBuilder
+
+// ResourceVerifierBuilder 构造 MCP resource 的验签器（/mcp/v1 路由组专用的 contract.Verifier）。
+//
+// 与 VerifierBuilder 的语义刻意不同：MCP resource 入口只接受 token_profile=resource_delegated
+// 的令牌（唯一 aud == resource），由组合根用 sdk/rp.NewResourceVerifier(ks, issuer, resource,
+// rp.WithResourceRequiredScopes(requiredScopes...)) 实现（缺 scope → contract.ErrMissingScope）。
+// pkg/appassembly 不 import sdk，故以函数类型注入。
+//
+// 入参 resource 是候选 audience URI（iam_api_resource.audience），requiredScopes 是本次
+// tools/call 对应工具要求的 resource scope。类型别名指向 mcp.ResourceVerifierBuilder（单一真源）。
+type ResourceVerifierBuilder = mcp.ResourceVerifierBuilder
 
 // KeysFromURLFunc / KeysFromSetFunc 是远程 KeySource 构造器（真源 pkg/oidckit）。
 // 由调用方注入 sdk/rp 的实现，避免 pkg/appassembly import sdk。
@@ -90,6 +102,9 @@ type Config struct {
 	// VerifierBuilder 构造 access token 验签器（contract.Verifier）。nil 时依赖验签的路由
 	// 将 fail-closed（中间件对任何 token 返回 401），绝不裸放行。
 	VerifierBuilder VerifierBuilder
+	// ResourceVerifierBuilder 构造 MCP resource 验签器（/mcp/v1 路由组用）。nil 时 MountMCP
+	// fail-closed（返回错误、不挂裸路由）。与上面的 VerifierBuilder 语义独立，不要混用。
+	ResourceVerifierBuilder ResourceVerifierBuilder
 	// KeysFromURL 由远程 JWKS URL 构造 KeySource（独立部署的 platform/tenant 进程远程验签用）。
 	KeysFromURL KeysFromURLFunc
 	// KeysFromSet 由本地公钥快照构造 KeySource（同进程/本地密钥场景）。

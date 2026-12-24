@@ -339,6 +339,9 @@ var protocolPathPrefixes = []string{
 	"/.well-known/",
 	"/oauth/",
 	"/oidc",
+	// /mcp/ 是 MCP 协议面（/mcp/v1/*）的独立前缀：不可 alias 302（不跨 Host 搬运协议态）。
+	// 注意 dHostAllowedPrefixes 里**没有** /mcp/，D Host 访问按 fail-closed 得 404。
+	"/mcp/",
 }
 
 // extractPath 从 RequestURI 取 path（去掉 query）。
