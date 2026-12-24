@@ -511,6 +511,11 @@ func (a *Adapter) ConsentPost(c *gin.Context) {
 
 	// deny：不写 grant；清掉授权事务，返回带 OAuth 错误（access_denied/state/iss）的继续 URL。
 	if req.Decision == "deny" {
+		a.writeConsentAudit(ctx, nil, model.AuditActionConsentDeny, tx, "", 0, map[string]any{
+			"resourceID": tx.ResourceID,
+			"clientKind": tx.ClientKind,
+			"decision":   "deny",
+		})
 		_ = a.deleteAuthRequestTx(ctx, tx.RequestID)
 		ar, aErr := a.buildAuthorizeRequest(tx, client)
 		if aErr != nil {

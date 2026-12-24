@@ -439,6 +439,15 @@ func (a *Adapter) approveConsent(ctx context.Context, tx *authRequestTx) (int, e
 	if err := ensureGrantRequestDB(tctx, db, grant, tx.RequestID); err != nil {
 		return 0, err
 	}
+	// 同意审计（与 grant 写入同一事务；失败 best-effort，不阻断同意）。
+	a.writeConsentAudit(tctx, db, model.AuditActionConsentApprove, tx, grantID, version, map[string]any{
+		"grantID":        grantID,
+		"resourceID":     tx.ResourceID,
+		"clientKind":     tx.ClientKind,
+		"scopes":         union,
+		"consentVersion": version,
+		"mode":           consentModeLabel(found),
+	})
 
 	if err := a.store.Commit(txctx); err != nil {
 		return 0, err
