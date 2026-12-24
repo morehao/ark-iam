@@ -50,11 +50,16 @@ const (
 
 type oidcIssEnv struct {
 	t      *testing.T
+	db     *gorm.DB
 	engine *gin.Engine
 	ctr    *ctroidc.OIDCCtr
 }
 
 func newOIDCIssEnv(t *testing.T) *oidcIssEnv {
+	return newOIDCIssEnvWithOptions(t, IssuerOptions{})
+}
+
+func newOIDCIssEnvWithOptions(t *testing.T, opts IssuerOptions) *oidcIssEnv {
 	t.Helper()
 
 	oldConf := appconfig.Conf
@@ -103,9 +108,9 @@ func newOIDCIssEnv(t *testing.T) *oidcIssEnv {
 		}
 		ctx.Next()
 	})
-	InitOIDC(engine.Group("/"), ctr)
+	InitOIDCWithOptions(engine.Group("/"), ctr, opts)
 
-	return &oidcIssEnv{t: t, engine: engine, ctr: ctr}
+	return &oidcIssEnv{t: t, db: db, engine: engine, ctr: ctr}
 }
 
 func seedIssClient(t *testing.T, db *gorm.DB, id, code, issuer, redirectURI string) {

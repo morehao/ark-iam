@@ -8,6 +8,7 @@ import (
 	"github.com/morehao/ark-iam/apps/auth/core/oidcop"
 	"github.com/morehao/ark-iam/apps/auth/service/svcoidc"
 	pkgmiddleware "github.com/morehao/ark-iam/pkg/middleware"
+	"github.com/morehao/ark-iam/pkg/oidcctx"
 	"github.com/morehao/ark-iam/pkg/sso"
 	"github.com/morehao/golib/biz/gcontext/gincontext"
 )
@@ -71,13 +72,32 @@ func CarryOIDCHints(ctx *gin.Context) {
 // OIDCSilentAuth 组装 /authorize 的静默登录中间件（L1）：
 // prompt=none 静默登录失败跳回 redirect_uri 前，校验其确为该 client 注册的回调地址，
 // 杜绝利用未注册 redirect_uri 构造开放重定向。
+//
+// RFC 9207：该错误 302 由中间件短路、不经过 provider，必须按请求 issuer 补 iss
+// （oidcctx 的 Host issuer 优先，未命中回落静态平台 issuer），与 provider 的授权响应一致。
 func OIDCSilentAuth(provider *svcoidc.OIDCProvider, ssoSessionCookieName string) gin.HandlerFunc {
 	ssoStore := sso.NewSSOSessionStore()
+	staticIssuer := ""
+	if provider != nil {
+		staticIssuer = provider.Issuer()
+	}
 	return pkgmiddleware.SilentSSORequired(ssoSessionCookieName,
 		pkgmiddleware.WithSessionValidator(func(ctx *gin.Context, sessionID string) error {
 			_, err := ssoStore.ValidateSession(ctx, sessionID)
 			return err
 		}),
 		pkgmiddleware.WithRedirectURIVerifier(provider.RedirectURIVerifier()),
+		pkgmiddleware.WithAuthorizationResponseIssuer(func(ctx *gin.Context) string {
+			return silentAuthResponseIssuer(ctx, staticIssuer)
+		}),
 	)
+}
+
+// silentAuthResponseIssuer 解析 prompt=none 错误授权响应的 RFC 9207 iss：
+// 请求上下文中的 Host issuer（hostresolve 写入 pkg/oidcctx）优先；未命中回落静态平台 issuer。
+func silentAuthResponseIssuer(ctx *gin.Context, staticIssuer string) string {
+	if v, ok := oidcctx.IssuerFromContext(ctx.Request.Context()); ok && v != "" {
+		return v
+	}
+	return staticIssuer
 }

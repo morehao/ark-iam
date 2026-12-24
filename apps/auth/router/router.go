@@ -29,6 +29,11 @@ type Options struct {
 	Connector bool
 	// SelfService 挂多租户自助（joinTenant/me-tenants/registerPerson/createTenant，可关）。
 	SelfService bool
+
+	// IssuerProfileRoutes 是单 issuer 门面下资源 profile 的端点接入点（T13 接线用）。
+	// 零值 = 不接线，全部请求走既有 OIDC handler；接线后仅平台 issuer 请求进入资源 profile，
+	// 自定义域 Host 仍走既有 OIDC 路径。
+	IssuerProfileRoutes ProfileRoutes
 }
 
 // Register 装配 auth 域全部路由，返回本进程 OP 的进程内 KeySource（contract.KeySource，
@@ -88,7 +93,7 @@ func registerRouter(authRG *gin.RouterGroup, protocolEngine *gin.RouterGroup, db
 		if opts.Connector {
 			connectorRouter(authRG, db)
 		}
-		InitOIDC(protocolEngine, oidcCtr)
+		InitOIDCWithOptions(protocolEngine, oidcCtr, IssuerOptions{ProfileRoutes: opts.IssuerProfileRoutes})
 	}
 	if opts.Install {
 		installRouter(protocolEngine, ctrinstall.NewInstallCtr(db))

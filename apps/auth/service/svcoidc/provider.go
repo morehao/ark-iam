@@ -425,8 +425,17 @@ func (p *OIDCProvider) RedirectURIVerifier() func(ctx context.Context, clientID,
 		if clientID == "" || redirectURI == "" {
 			return false
 		}
-		// client_id 全局唯一，且本校验发生在「租户确定之前」的授权请求入口：
-		// 必须显式声明「全租户」作用域，跨租户可见性不能来自缺失作用域。
+		// 多 issuer：(issuer, code) 才唯一。本校验发生在 provider 的 IssuerFromRequest 拦截器
+		// 之前（prompt=none 由中间件短路），必须按请求 issuer 显式补齐 op ctx：
+		// oidcctx 的 Host issuer 优先，未命中回落静态 issuer；否则会按空 issuer 跨域匹配
+		// 同名 client（自定义域 prompt=none 可能借平台 client 的 redirect_uri 跳转）。
+		issuer := p.issuer
+		if v, ok := oidcctx.IssuerFromContext(ctx); ok && v != "" {
+			issuer = v
+		}
+		ctx = op.ContextWithIssuer(ctx, issuer)
+		// 本校验发生在「租户确定之前」的授权请求入口：必须显式声明「全租户」作用域，
+		// 跨租户可见性不能来自缺失作用域。
 		client, err := storage.GetClientByClientID(dbclient.CrossTenantContext(ctx), clientID)
 		if err != nil {
 			return false
