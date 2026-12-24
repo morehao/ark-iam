@@ -16,6 +16,8 @@ import (
 	h "authelia.com/provider/oauth2/handler/oauth2"
 	"github.com/gin-gonic/gin"
 
+	authmiddleware "github.com/morehao/ark-iam/apps/auth/middleware"
+
 	"github.com/morehao/ark-iam/pkg/dao"
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/model"
@@ -147,7 +149,7 @@ func cloneValues(v url.Values) url.Values {
 // 仅当客户端可解析且 redirect_uri 通过严格匹配时才 302（Authelia 负责 state/iss）；
 // 否则直接 JSON 错误（不向未登记地址重定向）。
 func (a *Adapter) writeAuthorizePreflightError(c *gin.Context, q url.Values, fallbackClient *resourceClient, err error) {
-	ctx := c.Request.Context()
+	ctx := authmiddleware.RequestContext(c)
 	var ar *o.AuthorizeRequest
 	client := fallbackClient
 	if client == nil {
@@ -193,7 +195,7 @@ func (a *Adapter) Authorize(c *gin.Context) {
 		writeDisabled(c)
 		return
 	}
-	ctx := c.Request.Context()
+	ctx := authmiddleware.RequestContext(c)
 	if c.Request.Method != http.MethodGet {
 		a.writeAuthorizePreflightError(c, c.Request.URL.Query(), nil, o.ErrInvalidRequest.WithHint("authorize endpoint accepts GET only"))
 		return
@@ -364,7 +366,7 @@ func (a *Adapter) ConsentGet(c *gin.Context) {
 		writeDisabled(c)
 		return
 	}
-	ctx := c.Request.Context()
+	ctx := authmiddleware.RequestContext(c)
 	token := c.Query("consent_token")
 	if token == "" {
 		token = c.Query("consentToken")
@@ -437,7 +439,7 @@ func (a *Adapter) ConsentPost(c *gin.Context) {
 		writeDisabled(c)
 		return
 	}
-	ctx := c.Request.Context()
+	ctx := authmiddleware.RequestContext(c)
 	// Origin 是主判定（同源或显式白名单）；仅当 Origin 缺失时才用 Sec-Fetch-Site 兜底：
 	// 无 Origin 且跨站 → 拒。显式白名单 Origin 即使 Sec-Fetch-Site=cross-site 也允许
 	// （管理员显式配置的受信来源）。SameSite 只作纵深，不作唯一依据。
@@ -635,7 +637,7 @@ func (a *Adapter) Token(c *gin.Context) {
 		writeDisabled(c)
 		return
 	}
-	ctx := c.Request.Context()
+	ctx := authmiddleware.RequestContext(c)
 	if err := c.Request.ParseForm(); err != nil {
 		a.provider.WriteAccessError(ctx, c.Writer, nil, o.ErrInvalidRequest.WithHint("invalid form body"))
 		return
@@ -805,7 +807,7 @@ func (a *Adapter) Revoke(c *gin.Context) {
 		writeDisabled(c)
 		return
 	}
-	ctx := c.Request.Context()
+	ctx := authmiddleware.RequestContext(c)
 	err := a.provider.NewRevocationRequest(ctx, c.Request)
 	a.provider.WriteRevocationResponse(ctx, c.Writer, err)
 }
@@ -817,7 +819,7 @@ func (a *Adapter) Introspect(c *gin.Context) {
 		writeDisabled(c)
 		return
 	}
-	ctx := c.Request.Context()
+	ctx := authmiddleware.RequestContext(c)
 	resp, err := a.provider.NewIntrospectionRequest(ctx, c.Request, &h.JWTSession{})
 	if err != nil {
 		a.provider.WriteIntrospectionError(ctx, c.Writer, c.Request, err)
