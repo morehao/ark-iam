@@ -20,9 +20,15 @@ type SSOValidator func(ctx *gin.Context, sessionID string) error
 // 返回 false 时中间件拒绝跳转（返回 400），防止开放重定向（L1）。
 type RedirectURIVerifier func(ctx context.Context, clientID, redirectURI string) bool
 
+// AuthorizationResponseIssuer 解析 prompt=none 授权错误响应要附带的 RFC 9207 iss。
+// 返回空串表示不附带 iss（不注入该 option 时保持旧行为）。
+type AuthorizationResponseIssuer func(ctx *gin.Context) string
+
 type silentSSOConfig struct {
 	validate          SSOValidator
 	verifyRedirectURI RedirectURIVerifier
+	// authorizationResponseIssuer 为 nil 或返回空串时，错误 302 不带 iss（旧行为）。
+	authorizationResponseIssuer AuthorizationResponseIssuer
 }
 
 // SilentSSOOption 配置 SilentSSORequired。与 AuthOption 同形：只能由本包的
@@ -42,6 +48,15 @@ func WithSessionValidator(v SSOValidator) SilentSSOOption {
 func WithRedirectURIVerifier(v RedirectURIVerifier) SilentSSOOption {
 	return func(c *silentSSOConfig) {
 		c.verifyRedirectURI = v
+	}
+}
+
+// WithAuthorizationResponseIssuer 注入 RFC 9207 iss 解析器。
+// 设置后，prompt=none 静默登录失败的错误 302 在保留 error/state 的同时附带 iss；
+// 不设置时响应与旧行为逐字节一致（不带 iss）。
+func WithAuthorizationResponseIssuer(v AuthorizationResponseIssuer) SilentSSOOption {
+	return func(c *silentSSOConfig) {
+		c.authorizationResponseIssuer = v
 	}
 }
 
@@ -84,6 +99,14 @@ func SilentSSORequired(ssoCookieName string, opts ...SilentSSOOption) gin.Handle
 		q.Set("error", oidcErrorLoginRequired)
 		if state != "" {
 			q.Set("state", state)
+		}
+		// RFC 9207：prompt=none 无会话的错误 302 由本中间件短路，不经过 provider，
+		// 因此这里必须与 provider 的授权响应一致地带上 iss（否则声明了
+		// authorization_response_iss_parameter_supported 却漏掉一类授权错误响应）。
+		if cfg.authorizationResponseIssuer != nil {
+			if iss := cfg.authorizationResponseIssuer(ctx); iss != "" {
+				q.Set("iss", iss)
+			}
 		}
 		u.RawQuery = q.Encode()
 		ctx.Redirect(http.StatusFound, u.String())
