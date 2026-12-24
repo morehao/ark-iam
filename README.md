@@ -14,6 +14,7 @@ The IAM backend is split into four apps under `apps/` (auth, platformadmin, tena
 
 * **Clear Project Structure**: Inspired by [project-layout](https://github.com/golang-standards/project-layout), follows layered architecture principles, organized for team collaboration and long-term maintenance.
 * **Frontend-Backend Separation**: React frontend with Vite build tool.
+* **MCP User-Delegated Authorization (Single Issuer)**: the platform issuer also serves MCP resource authorization — RFC 8414 metadata (`/.well-known/oauth-authorization-server/oidc`, the same snapshot as OIDC Discovery), RFC 9207 `iss`, PKCE, CIMD URL clients (legacy OIDC needs an explicit policy binding), loopback redirects for the resource profile only, and resource-scoped delegated access tokens (`typ=at+jwt`, `token_profile=resource_delegated`, single `aud` = resource URI). Includes the consent flow, user/tenant/platform grant management and audit. Disabled by default (`oidc.resourceProfileEnabled`); MCP resource servers verify tokens with the explicit `sdk/rp` `ResourceVerifier` entry (`NewResourceVerifier` / `NewResourceVerifierFromJWKS`), while the default verifier accepts legacy tokens only.
 * **Common Component Integration**: Backend includes built-in examples for PostgreSQL, Redis, and Elasticsearch.
 * **Full Link Logging**: Provides a custom logging package `glog` based on `zap`, supporting full trace ID propagation across PostgreSQL, Redis, ES, and HTTP calls.
 * **Code Generation Tool**: Comes with a command-line tool `gocli` that can generate standardized code (including model, dao, object, dto, code, service, controller, router layers) based on config.
@@ -45,7 +46,7 @@ ark-iam/
 ├── sdk/                   # RP-side SDK module (github.com/morehao/ark-iam/sdk) — the single go get target (only `rp`)
 │   └── rp/                # RP client: verify / M2M / introspect / revoke / userinfo / logout / directory (implements contract.Verifier/KeySource)
 ├── examples/              # Minimal embeddable-IAM example project
-├── e2e/                   # End-to-end tests
+├── e2e/                   # End-to-end tests (Playwright; mcp-auth/ = Go HTTP black-box suite)
 ├── docs/                  # Documentation
 ├── config/                # Configuration
 ├── package.json           # Frontend workspace root package (pnpm)
@@ -168,6 +169,15 @@ gocli cutter -d /goProject/yourAppName
 This will scaffold a new project named `yourAppName` under `/goProject` based on the current template.
 
 See [cutter](https://github.com/morehao/gocli) for more usage details.
+
+---
+
+## Documentation
+
+- [Design docs](docs/design/README.md) — architecture, API, configuration, deployment and integration guide; includes the MCP user-delegated authorization (single issuer) design.
+- [MCP authorization e2e](./e2e/mcp-auth/README.md) — Go HTTP black-box suite for discovery metadata, RFC 9207 `iss`, token-profile boundaries, consent isolation and custom-host isolation. Cases are environment-gated: without the required env vars they skip instead of passing.
+- [SDK README](./sdk/README.md) — RP-side verification, including the explicit `resource_delegated` entry points (`NewResourceVerifier` / `NewResourceVerifierFromJWKS`) and the default legacy-only policy.
+- [CHANGELOG](./CHANGELOG.md) · [TODO](./docs/TODO.md) — release history and known gaps / follow-ups.
 
 ---
 
