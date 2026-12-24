@@ -75,6 +75,7 @@ const CREATE_DEFAULTS = {
   requirePKCE: 'disable' as ClientPKCEPolicy,
   requireAuthTime: 'disable' as ClientAuthTimeClaimPolicy,
   // V2：application_client.allow_resource_authorization 默认 disable，需显式开启才能发起资源委托授权
+  // （T8 的 client DTO 尚未回传/接收该字段，lead 已协调 C/T14 补齐；前端先 optional 兼容读取+提交）
   allowResourceAuthorization: 'disable' as ClientResourceAuthorizationPolicy,
   accessTokenTTL: 900,
   refreshTokenTTL: 2592000,

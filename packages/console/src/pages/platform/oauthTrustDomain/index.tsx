@@ -109,6 +109,8 @@ export default function PlatformOAuthTrustDomainPage() {
           trustDomainID: editing.trustDomainID,
           domain,
           purpose: values.purpose,
+          // 编辑弹窗不改「验证方式」；后端 Update 会把空串写回，故必须回传现值（T8 的 PATCH 只覆盖全部字段）
+          verifiedBy: editing.verifiedBy,
           note: values.note ?? '',
         })
         message.success('信任域已更新')

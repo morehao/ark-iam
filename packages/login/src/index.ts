@@ -19,13 +19,17 @@ export type { LoginPageProps } from './LoginPage'
 export { ConsentPage } from './ConsentPage'
 export type { ConsentPageProps } from './ConsentPage'
 export {
+  ConsentApiError,
   RESOURCE_CONSENT_ENDPOINT,
   getResourceConsentContext,
+  readConsentToken,
   submitResourceConsent,
 } from './consentApi'
 
 export {
+  RESOURCE_CONSENT_PAGE_PATH,
   RESOURCE_CONSENT_PATH,
+  RESOURCE_CONSENT_TOKEN_QUERY,
   ensureRuntimeConfig,
   loadRuntimeConfig,
   setAppBase,

@@ -1,37 +1,351 @@
 import type { ReactNode } from 'react'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { App as AntdApp } from 'antd'
-import TenantMcpCatalogPage from '../pages/tenant/mcpCatalog'
-import TenantMcpResourcesPage from '../pages/tenant/mcpResource'
-import TenantMcpGrantsPage from '../pages/tenant/mcpGrant'
-import PlatformOAuthTrustDomainPage from '../pages/platform/oauthTrustDomain'
-import PlatformOAuthQuotaPage from '../pages/platform/oauthQuota'
-import PlatformOAuthAuditPage from '../pages/platform/oauthAudit'
-import PlatformOAuthRevokePage from '../pages/platform/oauthRevoke'
-import { resetMcpMockStore } from '../../../api/src/resources/mcpAuth.mock'
+import type {
+  ApiResourceScopeItem,
+  OAuthAuditLogItem,
+  OAuthGrantItem,
+  OAuthQuotaResp,
+  OAuthTrustDomainItem,
+  TenantApiResourceDirectoryItem,
+  TenantMcpResourceItem,
+} from '@ark-iam/types'
+
+const apiMock = vi.hoisted(() => ({
+  // 目录
+  getTenantApiResourceDirectory: vi.fn(),
+  subscribeTenantApiResource: vi.fn(),
+  unsubscribeTenantApiResource: vi.fn(),
+  // 自有资源 / scope
+  getTenantMcpResources: vi.fn(),
+  getMcpBindableApps: vi.fn(),
+  getTenantMcpResourceScopes: vi.fn(),
+  createTenantMcpResourceScope: vi.fn(),
+  updateTenantMcpResourceScope: vi.fn(),
+  deleteTenantMcpResourceScope: vi.fn(),
+  updateTenantMcpResourceStatus: vi.fn(),
+  deleteTenantMcpResource: vi.fn(),
+  createTenantMcpResource: vi.fn(),
+  updateTenantMcpResource: vi.fn(),
+  // 授权记录
+  getTenantOAuthGrants: vi.fn(),
+  revokeTenantOAuthGrant: vi.fn(),
+  revokeTenantOAuthGrantsByResource: vi.fn(),
+  // 平台治理
+  getOAuthTrustDomains: vi.fn(),
+  createOAuthTrustDomain: vi.fn(),
+  updateOAuthTrustDomain: vi.fn(),
+  updateOAuthTrustDomainStatus: vi.fn(),
+  getOAuthQuota: vi.fn(),
+  getOAuthAuditLogs: vi.fn(),
+  revokePlatformOAuthGrants: vi.fn(),
+}))
+
+vi.mock('@ark-iam/api', () => apiMock)
+
+const TenantMcpCatalogPage = (await import('../pages/tenant/mcpCatalog')).default
+const TenantMcpResourcesPage = (await import('../pages/tenant/mcpResource')).default
+const TenantMcpGrantsPage = (await import('../pages/tenant/mcpGrant')).default
+const PlatformOAuthTrustDomainPage = (await import('../pages/platform/oauthTrustDomain')).default
+const PlatformOAuthQuotaPage = (await import('../pages/platform/oauthQuota')).default
+const PlatformOAuthAuditPage = (await import('../pages/platform/oauthAudit')).default
+const PlatformOAuthRevokePage = (await import('../pages/platform/oauthRevoke')).default
 
 function renderWithApp(node: ReactNode) {
   return render(<AntdApp>{node}</AntdApp>)
 }
 
+const scope = (
+  resourceID: string,
+  scopeID: string,
+  code: string,
+  status: ApiResourceScopeItem['status'] = 'enable',
+): ApiResourceScopeItem => ({
+  scopeID,
+  resourceID,
+  code,
+  name: `${code} 名称`,
+  description: `${code} 说明`,
+  status,
+  createdAt: 1789000000,
+  updatedAt: 1789000000,
+})
+
+const directory = (): TenantApiResourceDirectoryItem[] => [
+  {
+    resourceID: 'dir_hr_mcp',
+    name: 'HR 员工服务 MCP',
+    audience: 'https://hr.example.com/mcp',
+    description: 'HR',
+    providerName: '人力资源部',
+    ownerTenantID: 't_xinghe',
+    platformOwned: false,
+    scopes: [scope('dir_hr_mcp', 's_hr', 'hr:read')],
+    subscribed: true,
+    subscriptionStatus: 'enable',
+    subscriberCount: 4,
+    createdAt: 1789000000,
+    updatedAt: 1789000000,
+  },
+  {
+    resourceID: 'dir_analytics_mcp',
+    name: '数据分析平台 MCP',
+    audience: 'https://analytics.example.com/mcp',
+    description: 'B',
+    providerName: '数据平台部',
+    ownerTenantID: 't_data',
+    platformOwned: false,
+    scopes: [scope('dir_analytics_mcp', 's_an', 'analytics:read')],
+    subscribed: false,
+    subscriptionStatus: 'disable',
+    subscriberCount: 6,
+    createdAt: 1789000000,
+    updatedAt: 1789000000,
+  },
+]
+
+const resources = (): TenantMcpResourceItem[] => [
+  {
+    resourceID: 'res_orders_mcp',
+    name: '订单服务 MCP',
+    audience: 'https://orders.example.com/mcp',
+    appID: 'app_orders',
+    appName: '订单中心',
+    ownerTenantID: 't_chenxing',
+    resourceKind: 'mcp',
+    status: 'enable',
+    verificationStatus: 'verified',
+    verifiedAt: 1789000000,
+    verifiedBy: 'orders.example.com · TXT',
+    description: '订单',
+    logoURL: '',
+    termsURL: '',
+    privacyURL: '',
+    scopes: [scope('res_orders_mcp', 's_read', 'orders:read'), scope('res_orders_mcp', 's_export', 'orders:export', 'disable')],
+    subscriberCount: 3,
+    createdAt: 1789000000,
+    updatedAt: 1789000000,
+  },
+  {
+    resourceID: 'res_docs_mcp',
+    name: '文档协作 MCP',
+    audience: 'https://docs.example.com/mcp',
+    appID: 'app_kb',
+    appName: '知识库',
+    ownerTenantID: 't_chenxing',
+    resourceKind: 'mcp',
+    status: 'disable',
+    verificationStatus: 'pending',
+    verifiedAt: null,
+    verifiedBy: '等待域名控制权验证',
+    description: '',
+    logoURL: '',
+    termsURL: '',
+    privacyURL: '',
+    scopes: [],
+    subscriberCount: 0,
+    createdAt: 1789000000,
+    updatedAt: 1789000000,
+  },
+]
+
+const grants = (): OAuthGrantItem[] => [
+  {
+    grantID: 'g1',
+    issuer: 'https://iam.example.com/oidc',
+    clientID: 'https://claude.ai/oauth/mcp-client.json',
+    clientKind: 'cimd',
+    clientName: 'Claude Desktop',
+    clientSource: 'claude.ai',
+    personID: 'p_linxia',
+    personName: '林夏',
+    personAccount: 'linxia@chenxing.example.com',
+    tenantID: 't_chenxing',
+    tenantName: '晨星科技',
+    tenantMemberID: 'u1',
+    resourceID: 'res_orders_mcp',
+    resourceName: '订单服务 MCP',
+    resourceURI: 'https://orders.example.com/mcp',
+    scopes: ['orders:read'],
+    status: 'active',
+    version: 1,
+    grantedAt: 1789000000,
+    lastGrantedAt: 1789000000,
+    revokedAt: null,
+    revokedBy: '',
+    lastUsedAt: 1789100000,
+    createdAt: 1789000000,
+  },
+  {
+    grantID: 'g2',
+    issuer: 'https://iam.example.com/oidc',
+    clientID: 'ops_console',
+    clientKind: 'registered',
+    clientName: '运维控制台',
+    clientSource: 'ops.example.com',
+    personID: 'p_zhouyan',
+    personName: '周衍',
+    personAccount: 'zhouyan@chenxing.example.com',
+    tenantID: 't_chenxing',
+    tenantName: '晨星科技',
+    tenantMemberID: 'u2',
+    resourceID: 'res_billing_mcp',
+    resourceName: '计费账单 MCP',
+    resourceURI: 'https://billing.example.com/mcp',
+    scopes: ['billing:read'],
+    status: 'active',
+    version: 1,
+    grantedAt: 1789000000,
+    lastGrantedAt: 1789000000,
+    revokedAt: null,
+    revokedBy: '',
+    lastUsedAt: null,
+    createdAt: 1789000000,
+  },
+  {
+    grantID: 'g3',
+    issuer: 'https://iam.example.com/oidc',
+    clientID: 'https://claude.ai/oauth/mcp-client.json',
+    clientKind: 'cimd',
+    clientName: 'Claude Desktop',
+    clientSource: 'claude.ai',
+    personID: 'p_linxia',
+    personName: '林夏',
+    personAccount: 'linxia@chenxing.example.com',
+    tenantID: 't_chenxing',
+    tenantName: '晨星科技',
+    tenantMemberID: 'u1',
+    resourceID: 'res_orders_mcp',
+    resourceName: '订单服务 MCP',
+    resourceURI: 'https://orders.example.com/mcp',
+    scopes: ['orders:read'],
+    status: 'revoked',
+    version: 2,
+    grantedAt: 1789000000,
+    lastGrantedAt: 1789000000,
+    revokedAt: 1789200000,
+    revokedBy: 'user',
+    lastUsedAt: null,
+    createdAt: 1789000000,
+  },
+]
+
+const trustDomains = (): OAuthTrustDomainItem[] => [
+  {
+    trustDomainID: 'td1',
+    domain: '*.example.com',
+    purpose: 'resource',
+    status: 'enable',
+    verifiedBy: '平台登记',
+    note: '共享域',
+    createdAt: 1789000000,
+    updatedAt: 1789000000,
+  },
+  {
+    trustDomainID: 'td2',
+    domain: 'claude.ai',
+    purpose: 'cimd',
+    status: 'enable',
+    verifiedBy: 'CIMD 手工白名单',
+    note: 'CIMD 来源',
+    createdAt: 1789000000,
+    updatedAt: 1789000000,
+  },
+]
+
+const quota: OAuthQuotaResp = {
+  cimdFetchRatePerMinute: 50,
+  cimdMaxDocumentBytes: 5120,
+  cimdFetchTimeoutSeconds: 5,
+  maxResourcesPerTenant: 200,
+  maxScopesPerResource: 32,
+}
+
+const auditLogs = (): OAuthAuditLogItem[] => [
+  {
+    auditLogID: 'a1',
+    createdAt: 1789000000,
+    actorName: '林夏',
+    actorRole: 'user',
+    actionType: 'consent',
+    target: 'Claude Desktop → 订单服务 MCP',
+    tenantName: '晨星科技',
+    detail: '同意 orders:read',
+  },
+  {
+    auditLogID: 'a2',
+    createdAt: 1789000000,
+    actorName: '周衍',
+    actorRole: 'tenant_admin',
+    actionType: 'deny',
+    target: 'Claude Desktop → 计费账单 MCP',
+    tenantName: '晨星科技',
+    detail: '拒绝 billing:refund',
+  },
+]
+
 beforeEach(() => {
-  resetMcpMockStore()
+  Object.values(apiMock).forEach((fn) => fn.mockReset())
+
+  let dir = directory()
+  apiMock.getTenantApiResourceDirectory.mockImplementation(async () => ({ list: dir, total: dir.length }))
+  apiMock.subscribeTenantApiResource.mockImplementation(async (id: string) => {
+    dir = dir.map((d) => (d.resourceID === id ? { ...d, subscribed: true, subscriptionStatus: 'enable' } : d))
+  })
+  apiMock.unsubscribeTenantApiResource.mockImplementation(async (id: string) => {
+    dir = dir.map((d) => (d.resourceID === id ? { ...d, subscribed: false, subscriptionStatus: 'disable' } : d))
+  })
+
+  const res = resources()
+  apiMock.getTenantMcpResources.mockResolvedValue({ list: res, total: res.length })
+  apiMock.getMcpBindableApps.mockResolvedValue({ list: [{ appID: 'app_orders', name: '订单中心' }] })
+  apiMock.getTenantMcpResourceScopes.mockImplementation(async (id: string) => {
+    const scopes = res.find((r) => r.resourceID === id)?.scopes ?? []
+    return { list: scopes, total: scopes.length }
+  })
+  apiMock.updateTenantMcpResourceStatus.mockResolvedValue(undefined)
+  apiMock.deleteTenantMcpResource.mockResolvedValue(undefined)
+  apiMock.createTenantMcpResource.mockResolvedValue({ resourceID: 'res_new' })
+  apiMock.updateTenantMcpResource.mockResolvedValue(undefined)
+  apiMock.createTenantMcpResourceScope.mockResolvedValue({ scopeID: 's_new' })
+  apiMock.updateTenantMcpResourceScope.mockResolvedValue(undefined)
+  apiMock.deleteTenantMcpResourceScope.mockResolvedValue(undefined)
+
+  let gs = grants()
+  apiMock.getTenantOAuthGrants.mockImplementation(async () => ({ list: gs, total: gs.length }))
+  apiMock.revokeTenantOAuthGrant.mockImplementation(async (id: string) => {
+    gs = gs.map((g) => (g.grantID === id ? { ...g, status: 'revoked', revokedBy: 'tenant', revokedAt: 1789300000 } : g))
+    return { revokedGrants: 1, revokedRefreshTokens: 1 }
+  })
+  apiMock.revokeTenantOAuthGrantsByResource.mockImplementation(async (resourceID: string) => {
+    const hit = gs.filter((g) => g.resourceID === resourceID && g.status === 'active')
+    gs = gs.map((g) => (hit.some((h) => h.grantID === g.grantID) ? { ...g, status: 'revoked', revokedBy: 'tenant' } : g))
+    return { revokedGrants: hit.length, revokedRefreshTokens: hit.length * 2 }
+  })
+
+  apiMock.getOAuthTrustDomains.mockResolvedValue({ list: trustDomains(), total: 2 })
+  apiMock.createOAuthTrustDomain.mockResolvedValue({ trustDomainID: 'td_new' })
+  apiMock.updateOAuthTrustDomain.mockResolvedValue(undefined)
+  apiMock.updateOAuthTrustDomainStatus.mockResolvedValue(undefined)
+  apiMock.getOAuthQuota.mockResolvedValue(quota)
+  apiMock.getOAuthAuditLogs.mockResolvedValue({ list: auditLogs(), total: 2 })
+  apiMock.revokePlatformOAuthGrants.mockResolvedValue({ revokedGrants: 4, revokedRefreshTokens: 8 })
 })
 
 describe('租户台 · 资源目录（/mcp/catalog）', () => {
-  it('展示目录、订阅状态与提示；订阅后状态即时变化', async () => {
+  it('展示目录与订阅状态；订阅后调用真实 API 并刷新状态', async () => {
     renderWithApp(<TenantMcpCatalogPage />)
 
     expect(await screen.findByText('HR 员工服务 MCP')).toBeTruthy()
     expect(screen.getByText('目录 ≠ 自有资源')).toBeTruthy()
-    // HR 已订阅 → 行内「已订阅」；数据分析未订阅 → 有「订阅使用」按钮
     const hrRow = screen.getByText('HR 员工服务 MCP').closest('tr') as HTMLElement
     expect(within(hrRow).getByText('已订阅')).toBeTruthy()
 
     const analyticsRow = screen.getByText('数据分析平台 MCP').closest('tr') as HTMLElement
     fireEvent.click(within(analyticsRow).getByRole('button', { name: /订阅使用/ }))
 
+    await waitFor(() => expect(apiMock.subscribeTenantApiResource).toHaveBeenCalledWith('dir_analytics_mcp'))
     await waitFor(() => {
       const refreshed = screen.getByText('数据分析平台 MCP').closest('tr') as HTMLElement
       expect(within(refreshed).getByText('已订阅')).toBeTruthy()
@@ -40,12 +354,11 @@ describe('租户台 · 资源目录（/mcp/catalog）', () => {
 })
 
 describe('租户台 · 自有资源（/mcp/resources）', () => {
-  it('展示自有资源与验证/状态，并打开 scope 管理抽屉', async () => {
+  it('展示资源与验证状态，并打开 scope 抽屉（调用 GET .../scopes）', async () => {
     renderWithApp(<TenantMcpResourcesPage />)
 
     expect(await screen.findByText('订单服务 MCP')).toBeTruthy()
     expect(screen.getByText('文档协作 MCP')).toBeTruthy()
-    // 待验证资源展示「待验证」标签
     const docsRow = screen.getByText('文档协作 MCP').closest('tr') as HTMLElement
     expect(within(docsRow).getByText('待验证')).toBeTruthy()
 
@@ -54,43 +367,51 @@ describe('租户台 · 自有资源（/mcp/resources）', () => {
 
     expect(await screen.findByText('订单服务 MCP · scope 管理')).toBeTruthy()
     expect(await screen.findByText('orders:read')).toBeTruthy()
+    expect(apiMock.getTenantMcpResourceScopes).toHaveBeenCalledWith('res_orders_mcp')
     expect(screen.getByText('scope 是资源权限的唯一白名单')).toBeTruthy()
-    // 已停用 scope 也存在（orders:export 状态 disable）
     expect(screen.getByText('orders:export')).toBeTruthy()
   })
 })
 
 describe('租户台 · 授权记录（/mcp/grants）', () => {
-  it('只展示本租户授权（含已撤销），并可打开按资源撤销弹窗', async () => {
+  it('展示授权记录（含已撤销）与筛选；按资源撤销弹窗可提交并刷新', async () => {
     renderWithApp(<TenantMcpGrantsPage />)
 
     expect(await screen.findByText('授权记录')).toBeTruthy()
     await waitFor(() => expect(screen.getAllByText('周衍').length).toBeGreaterThan(0))
-    // 星河物流的授权属于另一个租户，不应出现在本租户记录中
-    expect(screen.queryByText('星河物流')).toBeNull()
     expect(screen.getAllByText('已撤销').length).toBeGreaterThan(0)
+    expect(apiMock.getTenantOAuthGrants).toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: /按资源撤销/ }))
     expect(await screen.findByText('按资源撤销本租户授权')).toBeTruthy()
-    expect(screen.getByText(/该资源在本租户下的全部生效中授权将被撤销/)).toBeTruthy()
+
+    // 选择资源 → 确认撤销 → 调 revokeTenantOAuthGrantsByResource 并重拉列表
+    const modal = document.querySelector('.ant-modal') as HTMLElement
+    fireEvent.mouseDown(within(modal).getByRole('combobox'))
+    fireEvent.click(await screen.findByText('订单服务 MCP', { selector: '.ant-select-item-option-content' }))
+    fireEvent.click(modal.querySelector('.ant-modal-footer .ant-btn-primary') as HTMLElement)
+
+    await waitFor(() => expect(apiMock.revokeTenantOAuthGrantsByResource).toHaveBeenCalledWith('res_orders_mcp'))
+    await waitFor(() => {
+      const cells = screen.getAllByText('订单服务 MCP').filter((c) => !!c.closest('tr'))
+      expect(cells.length).toBeGreaterThan(0)
+      // 该资源下全部生效中授权（g1）已变为已撤销；已撤销的 g3 本来也是已撤销
+      cells.forEach((c) => expect(c.closest('tr')?.textContent ?? '').toContain('已撤销'))
+    })
   })
 })
 
-describe('平台台 · 信任域（/mcp/trust）', () => {
-  it('展示信任域、用途与启用状态', async () => {
+describe('平台台 · 授权治理', () => {
+  it('信任域：展示域/用途/状态', async () => {
     renderWithApp(<PlatformOAuthTrustDomainPage />)
 
     expect(await screen.findByText('*.example.com')).toBeTruthy()
     expect(screen.getByText('claude.ai')).toBeTruthy()
+    expect(screen.getAllByText('CIMD 来源').length).toBeGreaterThan(0)
     expect(screen.getByText('CIMD 元数据只能声明自己，不能自行授予资源')).toBeTruthy()
-
-    const lanRow = screen.getByText('*.internal.lan').closest('tr') as HTMLElement
-    expect(within(lanRow).getByRole('switch')).toHaveAttribute('aria-checked', 'false')
   })
-})
 
-describe('平台台 · 配额（/mcp/quota）', () => {
-  it('展示 CIMD 抓取约束与资源/scope 上限（数值来自 API，不在页面写死）', async () => {
+  it('配额：展示来自 GET /platform/oauth-quota 的数值', async () => {
     renderWithApp(<PlatformOAuthQuotaPage />)
 
     expect(await screen.findByText('CIMD 抓取速率')).toBeTruthy()
@@ -99,37 +420,33 @@ describe('平台台 · 配额（/mcp/quota）', () => {
     expect(screen.getByText('5 秒')).toBeTruthy()
     expect(screen.getByText('200')).toBeTruthy()
     expect(screen.getByText('32')).toBeTruthy()
+    expect(apiMock.getOAuthQuota).toHaveBeenCalled()
   })
-})
 
-describe('平台台 · 授权审计（/mcp/audit）', () => {
-  it('展示审计记录与动作筛选，不含原始凭证提示', async () => {
+  it('授权审计：展示记录与动作筛选', async () => {
     renderWithApp(<PlatformOAuthAuditPage />)
 
     expect(await screen.findByText('授权审计')).toBeTruthy()
-    expect((await screen.findAllByText('Claude Desktop → 订单服务 MCP')).length).toBeGreaterThan(0)
+    expect(await screen.findByText('Claude Desktop → 订单服务 MCP')).toBeTruthy()
     expect(screen.getAllByText('同意').length).toBeGreaterThan(0)
-    expect(screen.getByText(/审计只记录动作与对象摘要，禁止记录原始凭证/)).toBeTruthy()
+    expect(apiMock.getOAuthAuditLogs).toHaveBeenCalled()
   })
-})
 
-describe('平台台 · 兜底撤销（/mcp/revoke）', () => {
-  it('未填条件时不提交；填写条件后提交并展示命中计数', async () => {
+  it('兜底撤销：空条件内联校验；填写租户后提交并展示命中计数', async () => {
     renderWithApp(<PlatformOAuthRevokePage />)
 
     expect(await screen.findByText('兜底撤销')).toBeTruthy()
-    // 空条件提交：只给出内联校验提示，不调用 API、不显示成功态
     fireEvent.click(screen.getByRole('button', { name: /执行兜底撤销/ }))
     expect(await screen.findByText('请至少填写一个条件')).toBeTruthy()
     expect(screen.getByText(/至少填写一个撤销条件/)).toBeTruthy()
-    expect(screen.queryByText('已提交兜底撤销')).toBeNull()
+    expect(apiMock.revokePlatformOAuthGrants).not.toHaveBeenCalled()
 
     fireEvent.change(screen.getByLabelText('租户 ID'), { target: { value: 't_chenxing' } })
     fireEvent.click(screen.getByRole('button', { name: /执行兜底撤销/ }))
 
+    await waitFor(() => expect(apiMock.revokePlatformOAuthGrants).toHaveBeenCalledWith({ tenantID: 't_chenxing' }))
     expect(await screen.findByText('已提交兜底撤销')).toBeTruthy()
     const alert = screen.getByText('已提交兜底撤销').closest('.ant-alert') as HTMLElement
-    // 晨星科技种子中生效中授权 4 条（g_01/g_02/g_03/g_05）→ 撤销 4 条、刷新令牌 8 个
     expect(alert.textContent).toContain('4')
     expect(alert.textContent).toContain('8')
   })

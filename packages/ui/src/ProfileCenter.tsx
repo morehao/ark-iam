@@ -50,7 +50,7 @@ export function ProfileCenter({ open, onClose }: Props) {
   const [form] = Form.useForm()
 
   // 个人中心 →「我的授权」（V1 A5）：按租户展示客户端 / 资源 / 权限 / 时间，逐条撤销。
-  // 数据来源：@ark-iam/api 的 getMyOAuthGrants / revokeMyOAuthGrant（T5 为 mock，T15 接真实 API）。
+  // 数据来源：@ark-iam/api 的 getMyOAuthGrants / revokeMyOAuthGrant（T15 已接 T8 真实 API）。
   const [tab, setTab] = useState('info')
   const [grants, setGrants] = useState<OAuthGrantItem[]>([])
   const [grantsLoading, setGrantsLoading] = useState(false)

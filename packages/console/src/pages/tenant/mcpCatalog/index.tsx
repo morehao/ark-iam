@@ -70,7 +70,7 @@ export default function TenantMcpCatalogPage() {
         message.success('已订阅，本租户成员可在同意流程中授权该资源')
       } else {
         await unsubscribeTenantApiResource(record.resourceID)
-        message.success('已取消订阅')
+        message.success('已取消订阅，本租户在该资源下的授权已同步撤销')
       }
       await load()
     } catch {
@@ -128,7 +128,8 @@ export default function TenantMcpCatalogPage() {
           icon: <MinusCircleOutlined />,
           danger: true,
           hidden: !d.subscribed,
-          confirm: '取消订阅后，本租户成员不能再对该资源发起新的授权（已有授权不会自动撤销）。确认取消订阅？',
+          confirm:
+            '取消订阅后，本租户成员不能再对该资源发起新的授权，且本租户在该资源下的全部生效中授权会同时被撤销（刷新令牌立即失效，访问令牌最迟在有效期到期时失效）。确认取消订阅？',
           onClick: () => void handleSubscribe(d, false),
         },
       ],
