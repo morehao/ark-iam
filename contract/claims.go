@@ -7,6 +7,7 @@
 package contract
 
 import (
+	"encoding/json"
 	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -131,7 +132,10 @@ type TokenClaims struct {
 	// TokenProfile 是 access token 的签发 profile（token_profile）。
 	// 旧令牌不携带该 claim（为空），空值按 legacy 处理；resource_delegated 令牌必须显式携带。
 	TokenProfile TokenProfile `json:"token_profile,omitempty"`
-	TenantID     string       `json:"tenant_id,omitempty"`
+	// tokenProfileExplicit 记录 wire 上是否显式出现 token_profile（含空字符串），
+	// 用于区分"旧令牌没有该 claim"（legacy）与"显式空值/非法值"（未知 profile，fail-closed）。
+	tokenProfileExplicit bool
+	TenantID             string `json:"tenant_id,omitempty"`
 	// UserID 是 user.id（租户成员主键），审计口径与 IAM 自身
 	// created_by/updated_by 一致。人令牌由签发侧按 (tenant_id, person_id) 填，
 	// 机器令牌为机器账号（user）主键。
@@ -148,6 +152,33 @@ type TokenClaims struct {
 	// Groups 是服务账号在 resource.app_id 下的角色 code 去重集合（字典序排序）。
 	// 仅 app-bound 资源出现；空集合省略；custom role（code 为空）不输出。
 	Groups []string `json:"groups,omitempty"`
+}
+
+// UnmarshalJSON 在默认字段解码的基础上记录 token_profile 是否显式出现在 wire 上。
+//
+// 旧令牌没有 token_profile claim（应归为 legacy）；但显式 `"token_profile":""` 或
+// 未知值属于非法 profile，不能被当成"没有 claim"而放行（fail-closed）。
+func (c *TokenClaims) UnmarshalJSON(data []byte) error {
+	type tokenClaimsAlias TokenClaims
+	aux := &struct {
+		*tokenClaimsAlias
+		TokenProfile json.RawMessage `json:"token_profile"`
+	}{tokenClaimsAlias: (*tokenClaimsAlias)(c)}
+	if err := json.Unmarshal(data, aux); err != nil {
+		return err
+	}
+	if len(aux.TokenProfile) == 0 {
+		c.TokenProfile = ""
+		c.tokenProfileExplicit = false
+		return nil
+	}
+	var raw string
+	if err := json.Unmarshal(aux.TokenProfile, &raw); err != nil {
+		return err
+	}
+	c.TokenProfile = TokenProfile(raw)
+	c.tokenProfileExplicit = true
+	return nil
 }
 
 // OIDCPrivateClaims 把强类型编码为 op.Storage 需要的扁平 map（签发侧复用）。
@@ -203,9 +234,13 @@ func (c *TokenClaims) IsMachine() bool {
 }
 
 // EffectiveTokenProfile 返回令牌的有效 profile：没有 token_profile claim 的旧令牌
-// 按 legacy 处理；显式 legacy 也归为 legacy；其余值原样返回（由校验方判定是否已知）。
+// 按 legacy 处理；显式 legacy 也归为 legacy；显式空字符串与其它值原样返回
+// （IsValid() 为 false，由校验方按未知 profile 拒绝）。
 func (c *TokenClaims) EffectiveTokenProfile() TokenProfile {
-	if c == nil || c.TokenProfile == "" {
+	if c == nil {
+		return TokenProfileLegacy
+	}
+	if c.TokenProfile == "" && !c.tokenProfileExplicit {
 		return TokenProfileLegacy
 	}
 	return c.TokenProfile

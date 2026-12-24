@@ -93,11 +93,8 @@ func NewResourceVerifier(ks KeySource, issuer, resource string, opts ...Resource
 	if ks == nil {
 		return nil, fmt.Errorf("%w: resource verifier requires a key source", ErrVerifierConfig)
 	}
-	if strings.TrimSpace(issuer) == "" {
-		return nil, fmt.Errorf("%w: resource verifier requires an issuer", ErrVerifierConfig)
-	}
-	if strings.TrimSpace(resource) == "" {
-		return nil, fmt.Errorf("%w: resource verifier requires a resource audience", ErrVerifierConfig)
+	if err := validateResourceVerifierArgs(issuer, resource); err != nil {
+		return nil, err
 	}
 	cfg := &resourceVerifierConfig{
 		leeway:     DefaultLeeway,
@@ -122,6 +119,18 @@ func NewResourceVerifier(ks KeySource, issuer, resource string, opts ...Resource
 		verifier:       inner,
 		requiredScopes: cfg.requiredScopes,
 	}, nil
+}
+
+// validateResourceVerifierArgs 校验 MCP 资源入口的必填配置（issuer 与唯一资源 aud）。
+// NewResourceVerifier 与 NewResourceVerifierFromJWKS 共用，确保两条入口的错误语义一致。
+func validateResourceVerifierArgs(issuer, resource string) error {
+	if strings.TrimSpace(issuer) == "" {
+		return fmt.Errorf("%w: resource verifier requires an issuer", ErrVerifierConfig)
+	}
+	if strings.TrimSpace(resource) == "" {
+		return fmt.Errorf("%w: resource verifier requires a resource audience", ErrVerifierConfig)
+	}
+	return nil
 }
 
 // Verify 校验 MCP 资源请求的 access token。
