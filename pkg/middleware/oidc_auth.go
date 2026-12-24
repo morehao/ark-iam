@@ -238,7 +238,8 @@ func newVerifier(cfg *authConfig) (contract.Verifier, error) {
 
 // setOIDCContext 把校验通过的 identity 注入 gin 上下文：
 //   - person token：注入 personID + tenantID + authToken + userID + client_id；
-//   - 机器凭证（token_usage=machine）：同样注入 user_id（机器主体），不做租户成员反查。
+//   - 机器凭证（已验证 token_profile=resource_client_credentials，Identity.IsMachine）：
+//     同样注入 user_id（机器主体），不做租户成员反查。
 //
 // user_id 自「令牌增加 user_id 声明」起由 OP 直接下发，因此不再需要每次请求查库反查
 // user 表（既省一次查询，也消除了"缓存层一旦读不到就误判非成员"的降级风险）。

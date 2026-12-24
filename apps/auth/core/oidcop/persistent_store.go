@@ -679,9 +679,6 @@ func (s *PersistentStore) SetIntrospectionFromToken(ctx context.Context, introsp
 	if meta.TenantID != "" {
 		claims["tenant_id"] = meta.TenantID
 	}
-	if meta.TokenUsage != "" {
-		claims["token_usage"] = meta.TokenUsage
-	}
 	if meta.SessionID != "" {
 		claims["sid"] = meta.SessionID
 	}
@@ -774,13 +771,12 @@ func (s *PersistentStore) CreateAccessToken(ctx context.Context, request op.Toke
 		Subject: request.GetSubject(),
 		// 用上面按 request 类型取到的 clientID：client_credentials 的 client_id 在
 		// ClientID()，不在 GetClientID()（getClientIDFromRequest 取不到它）。
-		ClientID:   clientID,
-		Scopes:     request.GetScopes(),
-		IssuedAt:   time.Now(),
-		ExpiresAt:  expiration,
-		TenantID:   tenantIDFromRequest(request),
-		SessionID:  sessionID,
-		TokenUsage: tokenUsageFromRequest(request),
+		ClientID:  clientID,
+		Scopes:    request.GetScopes(),
+		IssuedAt:  time.Now(),
+		ExpiresAt: expiration,
+		TenantID:  tenantIDFromRequest(request),
+		SessionID: sessionID,
 	})
 	// back-channel 登记：与 CreateAccessAndRefreshTokens 对齐，覆盖"仅 access token"的 code 流
 	if sessionID != "" && backChannelLogoutURI != "" {
@@ -1006,14 +1002,13 @@ func (s *PersistentStore) CreateAccessAndRefreshTokens(ctx context.Context, requ
 
 	// access token 元数据（M1/M2：introspection 与 userinfo 按 scope 裁剪）。
 	storeAccessTokenMeta(ctx, accessTokenID, accessTokenMeta{
-		Subject:    grant.subject,
-		ClientID:   clientID,
-		Scopes:     grant.scopes,
-		IssuedAt:   time.Now(),
-		ExpiresAt:  expiration,
-		TenantID:   userEntity.TenantID,
-		SessionID:  grant.sessionID,
-		TokenUsage: "",
+		Subject:   grant.subject,
+		ClientID:  clientID,
+		Scopes:    grant.scopes,
+		IssuedAt:  time.Now(),
+		ExpiresAt: expiration,
+		TenantID:  userEntity.TenantID,
+		SessionID: grant.sessionID,
 	})
 
 	return accessTokenID, refreshTokenValue, expiration, nil
@@ -1027,17 +1022,10 @@ type tenantCarrier interface {
 	GetTenantID() string
 }
 
-// tenantIDFromRequest / tokenUsageFromRequest 供 access token 元数据使用。
+// tenantIDFromRequest 供 access token 元数据使用。
 func tenantIDFromRequest(request op.TokenRequest) string {
 	if carrier, ok := request.(tenantCarrier); ok {
 		return carrier.GetTenantID()
-	}
-	return ""
-}
-
-func tokenUsageFromRequest(request op.TokenRequest) objauth.TokenUsage {
-	if _, ok := request.(*ServiceAccountTokenRequest); ok {
-		return objauth.TokenUsageMachine
 	}
 	return ""
 }
