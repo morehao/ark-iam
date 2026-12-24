@@ -35,6 +35,10 @@ type Snapshot struct {
 // 语义）；这里只补齐平台 issuer 级能力：
 //   - client_id_metadata_document_supported: true（CIMD 是 issuer 级共享能力，两个 profile
 //     共用 URL client_id 解析；由 T12/T13 兑现）；
+//   - token_endpoint_auth_methods_supported 补 private_key_jwt：服务账号 client_credentials
+//     的 token 端点（ServiceAccountTokenHandler）支持 private_key_jwt / client_secret_basic，
+//     但 op.Config 的通用 private_key_jwt 未开启（oidcop/client.go M5 的 fail-closed 语义
+//     决定不能全局打开），故基础 discovery 不会自动声明；平台 issuer 快照如实补充声明。
 //   - authorization_response_iss_parameter_supported 由 provider 配置（T1）原生给出，快照不覆写。
 func NewSnapshot(platformIssuer string, base oidc.DiscoveryConfiguration) (*Snapshot, error) {
 	platformIssuer = strings.TrimRight(strings.TrimSpace(platformIssuer), "/")
@@ -52,11 +56,25 @@ func NewSnapshot(platformIssuer string, base oidc.DiscoveryConfiguration) (*Snap
 	doc.Issuer = platformIssuer
 	// 平台 issuer 级能力：两份发现文档必须同时声明（同一快照序列化）。
 	doc.ClientIDMetadataDocumentSupported = true
+	doc.TokenEndpointAuthMethodsSupported = appendAuthMethodIfMissing(
+		doc.TokenEndpointAuthMethodsSupported, oidc.AuthMethodPrivateKeyJWT)
 	raw, err := json.Marshal(doc)
 	if err != nil {
 		return nil, fmt.Errorf("oauthissuer: marshal metadata snapshot: %w", err)
 	}
 	return &Snapshot{issuer: platformIssuer, doc: doc, raw: raw}, nil
+}
+
+// appendAuthMethodIfMissing 返回追加了 method 的副本（已存在则不重复追加）。
+// 不改写入参切片，避免调用方共享底层数组被意外修改。
+func appendAuthMethodIfMissing(methods []oidc.AuthMethod, method oidc.AuthMethod) []oidc.AuthMethod {
+	out := append([]oidc.AuthMethod(nil), methods...)
+	for _, m := range out {
+		if m == method {
+			return out
+		}
+	}
+	return append(out, method)
 }
 
 // Issuer 返回快照对应的平台 issuer（已去尾斜杠）。

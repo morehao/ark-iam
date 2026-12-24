@@ -106,6 +106,9 @@ func TestPlatformMetadataPathsShareOneSnapshot(t *testing.T) {
 	require.Contains(t, doc.TokenEndpointAuthMethodsSupported, oidc.AuthMethodNone)
 	require.Contains(t, doc.TokenEndpointAuthMethodsSupported, oidc.AuthMethodBasic)
 	require.Contains(t, doc.TokenEndpointAuthMethodsSupported, oidc.AuthMethodPost)
+	// 服务账号 client_credentials 的 token 端点支持 private_key_jwt：平台 issuer 的能力快照
+	// 必须如实声明（设计 §3.4 / M8）；op.Config 的通用 private_key_jwt 未开启，故由快照补充。
+	require.Contains(t, doc.TokenEndpointAuthMethodsSupported, oidc.AuthMethodPrivateKeyJWT)
 	require.Contains(t, doc.ScopesSupported, oidc.ScopeOpenID)
 	require.Contains(t, doc.ScopesSupported, oidc.ScopeProfile)
 	require.Contains(t, doc.ScopesSupported, oidc.ScopeEmail)
@@ -113,7 +116,8 @@ func TestPlatformMetadataPathsShareOneSnapshot(t *testing.T) {
 	require.Contains(t, doc.IDTokenSigningAlgValuesSupported, "RS256")
 	require.Contains(t, doc.SubjectTypesSupported, "public")
 
-	// 既有 OIDC discovery 的每个字段原样保留；快照相对旧文档只多出 CIMD 一项能力声明。
+	// 既有 OIDC discovery 的每个字段原样保留；快照相对旧文档多出 CIMD 一项能力声明，
+	// 并在 token_endpoint_auth_methods_supported 上补充 private_key_jwt。
 	provider := env.ctr.Provider()
 	base := op.CreateDiscoveryConfig(op.ContextWithIssuer(context.Background(), issTestPlatformIssuer), provider.Provider, provider.Storage)
 	baseRaw, err := json.Marshal(base)
@@ -123,6 +127,14 @@ func TestPlatformMetadataPathsShareOneSnapshot(t *testing.T) {
 	for k, v := range baseMap {
 		got, ok := raw[k]
 		require.True(t, ok, "快照丢失既有 OIDC discovery 字段 %q", k)
+		if k == "token_endpoint_auth_methods_supported" {
+			// 快照在该字段上追加了 private_key_jwt（按集合断言，顺序不敏感）。
+			baseMethods, _ := v.([]any)
+			gotMethods, _ := got.([]any)
+			require.ElementsMatch(t, append(baseMethods, string(oidc.AuthMethodPrivateKeyJWT)), gotMethods,
+				"token_endpoint_auth_methods_supported 只应追加 private_key_jwt")
+			continue
+		}
 		require.Equal(t, v, got, "既有字段 %q 被改动", k)
 	}
 	require.Len(t, raw, len(baseMap)+1)

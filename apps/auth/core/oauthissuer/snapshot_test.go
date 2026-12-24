@@ -63,8 +63,18 @@ func TestNewSnapshotPreservesOIDCBaseAndAddsCIMD(t *testing.T) {
 	for k, v := range baseMap {
 		got, ok := snapMap[k]
 		require.True(t, ok, "快照丢失旧 OIDC 字段 %q", k)
+		if k == "token_endpoint_auth_methods_supported" {
+			// 快照在该字段上做了能力补充（见下），不是原样保留。
+			continue
+		}
 		require.Equal(t, v, got, "字段 %q 被改动", k)
 	}
+	// token_endpoint_auth_methods_supported：在 base 基础上追加 private_key_jwt（服务账号
+	// client_credentials 的 token 端点支持；op.Config 未开通用 private_key_jwt，故由快照补）。
+	require.ElementsMatch(t, []any{
+		string(oidc.AuthMethodNone), string(oidc.AuthMethodBasic),
+		string(oidc.AuthMethodPost), string(oidc.AuthMethodPrivateKeyJWT),
+	}, snapMap["token_endpoint_auth_methods_supported"])
 	// 唯一新增字段：CIMD issuer 级能力。
 	require.Equal(t, true, snapMap["client_id_metadata_document_supported"])
 	require.Len(t, snapMap, len(baseMap)+1, "快照不得夹带旧 OIDC 字段之外的其它字段")
@@ -73,6 +83,8 @@ func TestNewSnapshotPreservesOIDCBaseAndAddsCIMD(t *testing.T) {
 	require.NoError(t, json.Unmarshal(snap.JSON(), &doc))
 	require.Equal(t, true, doc.AuthorizationResponseIssParameterSupported)
 	require.Equal(t, true, doc.ClientIDMetadataDocumentSupported)
+	require.Contains(t, doc.TokenEndpointAuthMethodsSupported, oidc.AuthMethodPrivateKeyJWT)
+	require.Contains(t, doc.TokenEndpointAuthMethodsSupported, oidc.AuthMethodBasic)
 
 	// 同一 base 多次构建字节级稳定（固定快照）。
 	again, err := NewSnapshot(testPlatformIssuer, base)
