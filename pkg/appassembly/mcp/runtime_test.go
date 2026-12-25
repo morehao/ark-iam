@@ -237,6 +237,10 @@ func TestRuntime_MissingAndInvalidToken401(t *testing.T) {
 	if !strings.HasPrefix(ch, "Bearer ") || !strings.Contains(ch, `realm="ark-iam-mcp"`) {
 		t.Fatalf("missing token WWW-Authenticate=%q", ch)
 	}
+	wantMetadata := `resource_metadata="https://example.com/.well-known/oauth-protected-resource/mcp/v1/tenant-directory"`
+	if !strings.Contains(ch, wantMetadata) {
+		t.Fatalf("missing token WWW-Authenticate=%q, want %s (RFC 9728)", ch, wantMetadata)
+	}
 	if body := decodeAuthError(t, w); body["error"] != "invalid_token" {
 		t.Fatalf("missing token body error=%v want invalid_token", body["error"])
 	}
@@ -256,6 +260,9 @@ func TestRuntime_MissingAndInvalidToken401(t *testing.T) {
 	}
 	if ch := w.Header().Get("WWW-Authenticate"); !strings.Contains(ch, `error="invalid_token"`) {
 		t.Fatalf("invalid token WWW-Authenticate=%q", ch)
+	}
+	if ch := w.Header().Get("WWW-Authenticate"); !strings.Contains(ch, `resource_metadata="https://example.com/.well-known/oauth-protected-resource/mcp/v1/tenant-directory"`) {
+		t.Fatalf("invalid token WWW-Authenticate=%q, want resource_metadata", ch)
 	}
 
 	// 有候选 audience 但验签失败（malformed）→ 401
@@ -404,6 +411,9 @@ func TestRuntime_InsufficientScope403(t *testing.T) {
 	ch := w.Header().Get("WWW-Authenticate")
 	if !strings.Contains(ch, `error="insufficient_scope"`) || !strings.Contains(ch, `scope="directory.departments:read"`) {
 		t.Fatalf("WWW-Authenticate=%q", ch)
+	}
+	if !strings.Contains(ch, `resource_metadata="https://example.com/.well-known/oauth-protected-resource/mcp/v1/tenant-directory"`) {
+		t.Fatalf("WWW-Authenticate=%q, want resource_metadata", ch)
 	}
 	if *env.calls != 0 {
 		t.Fatalf("insufficient scope must not reach handler, calls=%d", *env.calls)
@@ -686,5 +696,136 @@ func TestRuntime_ExplicitAcceptedProfilesAllowsResourceClientCredentials(t *test
 	}
 	if got := decodeAuthError(t, w)["error"]; got != "insufficient_scope" {
 		t.Fatalf("body error=%v want insufficient_scope", got)
+	}
+}
+
+// protectedResourceTestSource 是带 scope 目录的 AudienceSource 测试替身。
+type protectedResourceTestSource struct {
+	recordingAudienceSource
+	infos []ProtectedResourceInfo
+}
+
+func (s *protectedResourceTestSource) ProtectedResources(_ context.Context, path string) ([]ProtectedResourceInfo, error) {
+	s.paths = append(s.paths, path)
+	return s.infos, nil
+}
+
+// TestRuntime_ProtectedResourceMetadata 覆盖 RFC 9728 文档的路径、字段与 405/404 行为。
+func TestRuntime_ProtectedResourceMetadata(t *testing.T) {
+	env := newTestRuntimeEnv(t)
+	eng := env.engine()
+
+	req := httptest.NewRequest(http.MethodGet, protectedResourceMetadataPath("/mcp/v1/tenant-directory"), nil)
+	w := httptest.NewRecorder()
+	eng.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET PRM status=%d want 200: %s", w.Code, w.Body.String())
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		t.Errorf("GET PRM Content-Type=%q, want application/json", ct)
+	}
+	var doc protectedResourceMetadata
+	if err := json.Unmarshal(w.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("decode PRM: %v body=%s", err, w.Body.String())
+	}
+	if doc.Resource != testAudience {
+		t.Errorf("PRM resource=%q want %q", doc.Resource, testAudience)
+	}
+	if len(doc.AuthorizationServers) != 1 || doc.AuthorizationServers[0] != "https://issuer.example/oidc" {
+		t.Errorf("PRM authorization_servers=%v want [https://issuer.example/oidc]", doc.AuthorizationServers)
+	}
+	if len(doc.BearerMethodsSupported) != 1 || doc.BearerMethodsSupported[0] != "header" {
+		t.Errorf("PRM bearer_methods_supported=%v want [header]", doc.BearerMethodsSupported)
+	}
+	if len(doc.ScopesSupported) != 0 {
+		t.Errorf("PRM scopes_supported=%v want omitted (source does not expose scopes)", doc.ScopesSupported)
+	}
+
+	// 非 GET/HEAD → 405 + Allow。
+	req = httptest.NewRequest(http.MethodPost, protectedResourceMetadataPath("/mcp/v1/tenant-directory"), strings.NewReader("{}"))
+	w = httptest.NewRecorder()
+	eng.ServeHTTP(w, req)
+	if w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST PRM status=%d want 405", w.Code)
+	}
+	if allow := w.Header().Get("Allow"); !strings.Contains(allow, http.MethodGet) || !strings.Contains(allow, http.MethodHead) {
+		t.Errorf("POST PRM Allow=%q want GET, HEAD", allow)
+	}
+
+	// 未挂载的 resource path → 404（不能通配成任意元数据）。
+	w = httptest.NewRecorder()
+	eng.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-protected-resource/mcp/v1/no-such", nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("unknown resource PRM status=%d want 404", w.Code)
+	}
+
+	// audience 目录读取失败 → 503 server_error（fail-closed，不伪装成 404）。
+	env.audiences.err = errors.New("db down")
+	w = httptest.NewRecorder()
+	eng.ServeHTTP(w, httptest.NewRequest(http.MethodGet, protectedResourceMetadataPath("/mcp/v1/tenant-directory"), nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("PRM lookup error status=%d want 503", w.Code)
+	}
+	if got := decodeAuthError(t, w)["error"]; got != "server_error" {
+		t.Errorf("PRM lookup error body=%v want server_error", got)
+	}
+}
+
+// TestRuntime_ProtectedResourceMetadataIncludesScopes：数据源实现可选扩展接口时
+// scopes_supported 来自该资源启用的 scope 目录。
+func TestRuntime_ProtectedResourceMetadataIncludesScopes(t *testing.T) {
+	src := &protectedResourceTestSource{
+		infos: []ProtectedResourceInfo{{
+			Audience: testAudience,
+			Scopes:   []string{"directory.members:read", "directory.roles:read"},
+		}},
+	}
+	b := &fakeResourceBuilder{}
+	rt, err := NewRuntime(RuntimeOptions{
+		Issuer:      "https://issuer.example/oidc",
+		KeySource:   testKeySource{},
+		NewVerifier: b.build,
+		Audiences:   src,
+		Resources:   []Resource{{Name: "tenant-directory"}},
+	})
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	eng := gin.New()
+	rt.Mount(eng)
+	w := httptest.NewRecorder()
+	eng.ServeHTTP(w, httptest.NewRequest(http.MethodGet, protectedResourceMetadataPath("/mcp/v1/tenant-directory"), nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET PRM status=%d want 200: %s", w.Code, w.Body.String())
+	}
+	var doc protectedResourceMetadata
+	if err := json.Unmarshal(w.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("decode PRM: %v", err)
+	}
+	if got, want := strings.Join(doc.ScopesSupported, " "), "directory.members:read directory.roles:read"; got != want {
+		t.Errorf("PRM scopes_supported=%q want %q", got, want)
+	}
+	if len(src.paths) == 0 || src.paths[len(src.paths)-1] != "/mcp/v1/tenant-directory" {
+		t.Errorf("ProtectedResources paths=%v want /mcp/v1/tenant-directory", src.paths)
+	}
+}
+
+func TestSelectProtectedResource(t *testing.T) {
+	if _, ok := selectProtectedResource(nil, "a.example.test"); ok {
+		t.Error("empty infos must not select")
+	}
+	one := []ProtectedResourceInfo{{Audience: testAudience}}
+	if got, ok := selectProtectedResource(one, "a.example.test"); !ok || got.Audience != testAudience {
+		t.Errorf("single candidate: got=%+v ok=%v", got, ok)
+	}
+	two := []ProtectedResourceInfo{
+		{Audience: testAudience},
+		{Audience: testAudienceB},
+	}
+	if got, ok := selectProtectedResource(two, "mcp-b.example.test"); !ok || got.Audience != testAudienceB {
+		t.Errorf("host match: got=%+v ok=%v, want %s", got, ok, testAudienceB)
+	}
+	if _, ok := selectProtectedResource(two, "unknown.example.test"); ok {
+		t.Error("ambiguous candidates without host match must fail closed")
 	}
 }

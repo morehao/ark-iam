@@ -268,3 +268,35 @@ func TestResourceVerifierBuilder_AcceptedProfilesWiring(t *testing.T) {
 		t.Errorf("required scope missing: err=%v, want contract.ErrMissingScope", err)
 	}
 }
+
+// TestMCPResources_AcceptBothResourceProfiles：三个内置 /mcp/v1 资源显式 opt-in 两种
+// 资源 profile（resource_delegated + resource_client_credentials），且不得混入 legacy。
+// 这是服务账号真实调用内置 MCP server 的网关接线依据。
+func TestMCPResources_AcceptBothResourceProfiles(t *testing.T) {
+	want := map[contract.TokenProfile]bool{
+		contract.TokenProfileResourceDelegated:         true,
+		contract.TokenProfileResourceClientCredentials: true,
+	}
+	resources := mcpResources(nil)
+	if len(resources) != 3 {
+		t.Fatalf("mcpResources count = %d, want 3", len(resources))
+	}
+	for _, res := range resources {
+		got := make(map[contract.TokenProfile]bool, len(res.AcceptedTokenProfiles))
+		for _, p := range res.AcceptedTokenProfiles {
+			got[p] = true
+		}
+		if len(got) != len(want) {
+			t.Errorf("resource %q acceptedProfiles = %v, want both resource profiles", res.Name, res.AcceptedTokenProfiles)
+			continue
+		}
+		for p := range want {
+			if !got[p] {
+				t.Errorf("resource %q acceptedProfiles = %v, missing %q", res.Name, res.AcceptedTokenProfiles, p)
+			}
+		}
+		if got[contract.TokenProfileLegacy] {
+			t.Errorf("resource %q must not accept legacy profile", res.Name)
+		}
+	}
+}

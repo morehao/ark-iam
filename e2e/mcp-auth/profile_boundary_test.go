@@ -6,12 +6,15 @@ package mcpverify
 // 都对」不能证明它是哪类令牌。必须在 claims 层验证：
 //   - 新资源 token：typ=at+jwt（RFC 9068）、aud 严格等于唯一资源、token_profile=resource_delegated、
 //     非空 tenant_id / user_id（租户成员）、scope、TTL ≤ 900s；
-//   - 旧服务账号 token：没有 token_profile（哪怕同 issuer / 同 aud）。
+//   - 服务账号 token：token_profile=resource_client_credentials（T7 起统一；不再签发无
+//     token_profile 的旧 legacy 形状），与 resource_delegated 同 issuer / 同 aud 时仍须靠
+//     profile 区分——资源按显式 AcceptedTokenProfiles 决定是否接受。
 //
 // 边界：
 //   - 本文件只断言「拿到的令牌 claims 形状」与「令牌端点/授权端点的拒绝行为」；
-//   - sdk/rp 验签器的正反拒绝（默认 legacy 拒新 token、MCP 显式只收 resource_delegated，
-//     同 issuer/同 aud/同密钥双向负例）属 D lane 的 Go 单测（sdk/rp/verifier_profile_test.go，T2/T9），
+//   - sdk/rp 验签器的正反拒绝（默认 legacy 拒新 token、MCP 缺省只收 resource_delegated，
+//     显式 accepted 才收 resource_client_credentials；同 issuer/同 aud/同密钥背靠 profile 区分）
+//     属 D lane 的 Go 单测（sdk/rp/verifier_profile_test.go，T2/T9），
 //     黑盒模块不 import sdk/rp；
 //   - 需要真实资源/同意/刷新夹具的项（跨 profile code/refresh 兑换、A→B、refresh 重签）在
 //     pending_test.go 里列出依赖，T16 解除 skip 并在带夹具的部署上跑。
@@ -180,7 +183,8 @@ func TestV3_ResourceAccessTokenClaims(t *testing.T) {
 }
 
 // TestV4_TokenProfileBoundaryClaims 覆盖 V4/V9 claims 层隔离：
-//   - 旧服务账号 token 没有 token_profile（哪怕同 issuer、同 aud），不能被 MCP 资源接受；
+//   - 服务账号 token 自 T7 起统一 token_profile=resource_client_credentials（无 token_usage；
+//     与 resource_delegated 同 issuer 时靠 profile 区分，资源可逐资源显式接受）；
 //   - 新资源 token 必带 token_profile=resource_delegated + typ=at+jwt，旧 sdk/rp 默认 legacy 必须拒绝它。
 //
 // 需要：
@@ -196,14 +200,17 @@ func TestV4_TokenProfileBoundaryClaims(t *testing.T) {
 		t.Skipf("需要 %s（旧服务账号 token）或 %s（新资源 token）至少其一；两者都没有时整组 skip，不算通过证据", envLegacySAToken, envResourceToken)
 	}
 
-	t.Run("旧服务账号 token 无 token_profile（legacy）", func(t *testing.T) {
-		token := mustEnv(t, envLegacySAToken, "需要旧 client_credentials 流程签发的服务账号 access token（T16 夹具，可复用既有服务账号测试数据）")
+	t.Run("服务账号 token 为 resource_client_credentials（非 legacy）", func(t *testing.T) {
+		token := mustEnv(t, envLegacySAToken, "需要 client_credentials 流程签发的服务账号 access token（T18 夹具）")
 		parts := decodeJWT(t, token)
-		if _, has := parts.claims["token_profile"]; has {
-			t.Errorf("旧服务账号 token 不应带 token_profile（实际 %v）——新 profile 标识只能出现在资源委托令牌上", parts.claims["token_profile"])
+		if got := claimString(t, parts.claims, "token_profile"); got != "resource_client_credentials" {
+			t.Errorf("服务账号 token token_profile = %q，期望 resource_client_credentials（T7 起统一新 profile）", got)
 		}
-		if got := claimString(t, parts.claims, "token_usage"); got != "machine" {
-			t.Errorf("旧服务账号 token token_usage = %q，期望 machine（既有行为不变）", got)
+		if _, has := parts.claims["token_usage"]; has {
+			t.Errorf("服务账号 token 不得再写 token_usage（T7/T8 起判据退场；实际 %v）", parts.claims["token_usage"])
+		}
+		if got := claimString(t, parts.header, "typ"); got != "at+jwt" {
+			t.Errorf("服务账号 token header typ = %q，期望 at+jwt", got)
 		}
 		if got := claimString(t, parts.claims, "iss"); got != h.issuer {
 			t.Errorf("旧服务账号 token iss = %q，期望平台 issuer %q", got, h.issuer)

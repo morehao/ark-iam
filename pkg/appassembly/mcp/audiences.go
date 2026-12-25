@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"sort"
 	"strings"
 
 	"github.com/morehao/ark-iam/pkg/dao"
@@ -30,15 +31,32 @@ func NewAPIResourceAudienceSource(dbGetter gormdao.DBGetter) *APIResourceAudienc
 	return &APIResourceAudienceSource{dbGetter: dbGetter}
 }
 
-// Audiences 返回 path 对应的候选 audience（iam_api_resource 的 audience 原值）。
-func (s *APIResourceAudienceSource) Audiences(ctx context.Context, path string) ([]string, error) {
+// ProtectedResourceInfo 是 PRM 所需的目录事实：候选 audience + 该资源启用的 scope 目录。
+type ProtectedResourceInfo struct {
+	Audience string
+	Scopes   []string
+}
+
+// ProtectedResourceSource 是 AudienceSource 的可选扩展：返回 path 匹配的候选资源及启用 scopes。
+// 运行时在不实现该接口时仍可返回只含 resource/authorization_servers 的最小 PRM。
+type ProtectedResourceSource interface {
+	ProtectedResources(ctx context.Context, path string) ([]ProtectedResourceInfo, error)
+}
+
+// listMCPResources 列出全部 mcp 资源（跨租户读；audience 全局唯一）。
+func (s *APIResourceAudienceSource) listMCPResources(ctx context.Context) (model.APIResourceEntityList, error) {
 	if s == nil || s.dbGetter == nil {
 		return nil, errors.New("mcp: audience source has no db getter")
 	}
-	list, err := dao.NewAPIResourceDao(dao.WithDBGetter(s.dbGetter)).
+	return dao.NewAPIResourceDao(dao.WithDBGetter(s.dbGetter)).
 		GetListByCond(dbclient.CrossTenantContext(ctx), &dao.APIResourceCond{
 			ResourceKind: model.APIResourceKindMCP,
 		})
+}
+
+// Audiences 返回 path 对应的候选 audience（iam_api_resource 的 audience 原值）。
+func (s *APIResourceAudienceSource) Audiences(ctx context.Context, path string) ([]string, error) {
+	list, err := s.listMCPResources(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -49,6 +67,44 @@ func (s *APIResourceAudienceSource) Audiences(ctx context.Context, path string) 
 			out = append(out, list[i].Audience)
 		}
 	}
+	return out, nil
+}
+
+// ProtectedResources 返回 path 匹配的候选资源（audience + 启用 scope 目录），供 RFC 9728 PRM 使用。
+func (s *APIResourceAudienceSource) ProtectedResources(ctx context.Context, path string) ([]ProtectedResourceInfo, error) {
+	list, err := s.listMCPResources(ctx)
+	if err != nil {
+		return nil, err
+	}
+	want := strings.TrimRight(path, "/")
+	out := make([]ProtectedResourceInfo, 0, len(list))
+	for i := range list {
+		if !audienceMatchesPath(list[i].Audience, want) {
+			continue
+		}
+		scopes, serr := s.enabledScopes(ctx, list[i].ID)
+		if serr != nil {
+			return nil, serr
+		}
+		out = append(out, ProtectedResourceInfo{Audience: list[i].Audience, Scopes: scopes})
+	}
+	return out, nil
+}
+
+// enabledScopes 返回某资源当前启用的 scope code（排序、去空）。
+func (s *APIResourceAudienceSource) enabledScopes(ctx context.Context, resourceID string) ([]string, error) {
+	list, err := dao.NewAPIResourceScopeDao(dao.WithDBGetter(s.dbGetter)).
+		ListByResourceID(dbclient.CrossTenantContext(ctx), resourceID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(list))
+	for i := range list {
+		if list[i].Status == model.APIResourceScopeStatusEnable && strings.TrimSpace(list[i].Code) != "" {
+			out = append(out, list[i].Code)
+		}
+	}
+	sort.Strings(out)
 	return out, nil
 }
 

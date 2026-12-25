@@ -113,10 +113,20 @@ func Routers(engine *gin.Engine) (io.Closer, error) {
 // 15 个工具）：E1 tenant-directory + E2 tenant-oauth-governance、tenant-mcp-resource-admin。
 // db 传 gateway 的 application.DBGetter()（E2 工具直调既有 svctenant service 时需要）。
 func mcpResources(db gormdao.DBGetter) []mcp.Resource {
+	// 内置 /mcp/v1 三个资源显式接受两种资源 profile：
+	//   - resource_delegated：用户经同意流程委托；
+	//   - resource_client_credentials：管理员已授资源 scope 的服务账号。
+	// 逐资源 opt-in（不是全局默认放开）；服务层的管理员能力等 L2 判断原样生效。
+	accepted := func() []contract.TokenProfile {
+		return []contract.TokenProfile{
+			contract.TokenProfileResourceDelegated,
+			contract.TokenProfileResourceClientCredentials,
+		}
+	}
 	return []mcp.Resource{
-		{Name: tenantdirectory.ResourceName, Tools: tenantdirectory.Tools()},
-		{Name: tenantoauthgov.ResourceName, Tools: tenantoauthgov.Tools(db)},
-		{Name: tenantmcpadmin.ResourceName, Tools: tenantmcpadmin.Tools(db)},
+		{Name: tenantdirectory.ResourceName, Tools: tenantdirectory.Tools(), AcceptedTokenProfiles: accepted()},
+		{Name: tenantoauthgov.ResourceName, Tools: tenantoauthgov.Tools(db), AcceptedTokenProfiles: accepted()},
+		{Name: tenantmcpadmin.ResourceName, Tools: tenantmcpadmin.Tools(db), AcceptedTokenProfiles: accepted()},
 	}
 }
 

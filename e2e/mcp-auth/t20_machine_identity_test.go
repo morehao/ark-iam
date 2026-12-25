@@ -59,6 +59,7 @@ const (
 	envT20TenantAID       = "MCP_VERIFY_T20_TENANT_A_ID"
 	envT20TenantAUsername = "MCP_VERIFY_T20_TENANT_A_USERNAME"
 	envT20TenantAPassword = "MCP_VERIFY_T20_TENANT_A_PASSWORD"
+	envT20TenantAUserID   = "MCP_VERIFY_T20_TENANT_A_USER_ID"
 
 	// 服务账号 fixture（T20 setup 建）。
 	envT20SAUserID = "MCP_VERIFY_T20_SA_USER_ID" // iam_user.id（sub=sa:<id>，client_id=sa_<id>）
@@ -82,6 +83,7 @@ type t20Fixture struct {
 	tenantAID       string
 	tenantAUsername string
 	tenantAPassword string
+	tenantAUserID   string
 	saUserID        string
 	saClientID      string
 	saSecret        string
@@ -117,6 +119,7 @@ func t20LoadFixture(t *testing.T) *t20Fixture {
 		tenantAID:       mustEnv(t, envT20TenantAID, "T20 租户 A 的 tenant_id"),
 		tenantAUsername: mustEnv(t, envT20TenantAUsername, "T20 租户 A admin 用户名"),
 		tenantAPassword: mustEnv(t, envT20TenantAPassword, "T20 租户 A admin 口令"),
+		tenantAUserID:   mustEnv(t, envT20TenantAUserID, "T20 租户 A admin 的成员 userID（M06 工具调用）"),
 		saUserID:        mustEnv(t, envT20SAUserID, "T20 服务账号 iam_user.id（sub=sa:<id>）"),
 		saClientID:      envOr(envT20SAClient, "sa_"+envTrim(envT20SAUserID)),
 		saSecret:        mustEnv(t, envT20SASecret, "T20 服务账号 client_secret（client_secret_post）"),
@@ -222,6 +225,7 @@ func TestT20_SetupFixtures(t *testing.T) {
 	tenantAID := mustEnv(t, envT18TenantAID, "T18 fixture：租户 A id")
 	tenantAUsername := mustEnv(t, envT18TenantAUser, "T18 fixture：租户 A admin 用户名")
 	tenantAPassword := mustEnv(t, envT18TenantAPass, "T18 fixture：租户 A admin 口令")
+	tenantAUserID := mustEnv(t, envT18TenantAUserID, "T18 fixture：租户 A admin 的成员 userID")
 	resource := mustEnv(t, envT18Resource, "T18 fixture：R1 audience")
 	resourceID := mustEnv(t, envT18ResourceID, "T18 fixture：R1 resourceID")
 	scopeGranted := mustEnv(t, envT18ScopeMembers, "T18 fixture：R1 的 members scope（授给 SA）")
@@ -296,6 +300,7 @@ INSERT INTO iam_user_application (id, created_at, updated_at, tenant_id, user_id
 		"MCP_VERIFY_T20_TENANT_A_ID=" + tenantAID,
 		"MCP_VERIFY_T20_TENANT_A_USERNAME=" + tenantAUsername,
 		"MCP_VERIFY_T20_TENANT_A_PASSWORD=" + tenantAPassword,
+		"MCP_VERIFY_T20_TENANT_A_USER_ID=" + tenantAUserID,
 		"MCP_VERIFY_T20_SA_USER_ID=" + saUserID,
 		"MCP_VERIFY_T20_SA_CLIENT_ID=" + saClientID,
 		"MCP_VERIFY_T20_SA_CLIENT_SECRET=" + saSecret,
@@ -459,20 +464,19 @@ func TestT20_M05_DelegatedBaselineRegression(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// M6 — /mcp/v1 runtime：AcceptedTokenProfiles 默认不变 + 显式声明可过
+// M6 — /mcp/v1 runtime：显式 AcceptedTokenProfiles 后服务账号可真实调用
 // ---------------------------------------------------------------------------
 
 // TestT20_M06_McpRuntimeAcceptedProfiles：
 //
 // 判据（设计 §6 / T9）：
-//   - 现有 3 个 /mcp/v1 resource 未声明 AcceptedTokenProfiles → 只接受 resource_delegated（默认不变）；
-//   - 显式声明 AcceptedTokenProfiles=[resource_delegated, resource_client_credentials] 的
-//     fixture resource：resource_client_credentials token 可过 ResourceVerifier；
+//   - 内置 3 个 /mcp/v1 resource 显式声明 AcceptedTokenProfiles=[resource_delegated,
+//     resource_client_credentials] → 管理员已授 scope 的服务账号 token 可通过验签与 scope 判定；
+//   - 真实 tools/list 与 tools/call 可用（不是只靠 sdk 单测）；
 //   - WithResourceRequiredScopes 的 403 insufficient_scope 保持（验签通过但缺 scope）。
 //
-// e2e 侧只做「默认不变」的黑盒旁证：现有 3 个 resource 未 opt-in → 服务账号 token 必须 401。
-// 「显式 accepted 后机器 token 可过」的接线由 sdk/rp 单测（T1）与 pkg/appassembly/mcp
-// runtime 单测（T3）+ apps/gateway/app 的 resourceVerifierBuilder 单测（T12 补）覆盖。
+// 运行时缺省仍只接受 resource_delegated 由 pkg/appassembly/mcp runtime 单测锁定；
+// 内置资源逐资源 opt-in 的接线由 apps/gateway/app 单测与本用例共同覆盖。
 func TestT20_M06_McpRuntimeAcceptedProfiles(t *testing.T) {
 	t20RequireFlow(t)
 	h := newHarness(t)
@@ -481,15 +485,29 @@ func TestT20_M06_McpRuntimeAcceptedProfiles(t *testing.T) {
 	body, status := t20ClientCredentials(t, h, f, f.resource, f.scopeGranted)
 	tok := t20RequireTokenOK(t, body, status, "M06 client_credentials")
 
-	// f.mcpPath 是现有 /mcp/v1/tenant-directory：未声明 AcceptedTokenProfiles → 只接受
-	// resource_delegated → resource_client_credentials token 401（不默认放开机器 profile）。
+	// f.mcpPath 是内置 /mcp/v1/tenant-directory：已显式 opt-in 两 profile，管理员已授
+	// directory.members:read → tools/list 200。
 	res := t18RPCRequest(t, h, tok, f.mcpPath, "tools/list", nil)
-	if res.status != http.StatusUnauthorized {
-		t.Fatalf("M06 未 opt-in 的现有 resource 期望 401（默认只接受 resource_delegated），实际 %d：%s",
+	if res.status != http.StatusOK {
+		t.Fatalf("M06 已 opt-in 的内置 resource 期望 200（接受 resource_client_credentials），实际 %d：%s",
 			res.status, truncate(string(res.raw), 300))
 	}
-	if res.body != nil && res.body["result"] != nil {
-		t.Fatalf("M06 401 响应不得带 JSON-RPC result：%s", truncate(string(res.raw), 300))
+	result, _ := res.body["result"].(map[string]any)
+	tools, _ := result["tools"].([]any)
+	if len(tools) != 4 {
+		t.Fatalf("M06 服务账号 tools/list 工具数=%d，期望 4：%s", len(tools), truncate(string(res.raw), 300))
+	}
+
+	// 真实工具调用：directory.members.get 需要 directory.members:read（已授），
+	// 验签 + scope 判定通过后直调 DirectorySvc（服务层原有授权照旧）。
+	callRes := t18ToolCall(t, h, tok, t18ToolMembersGet, map[string]any{"userID": f.tenantAUserID})
+	t18RequireToolOK(t, callRes, "M06 服务账号 tools/call directory.members.get")
+
+	// 未授给服务账号的 scope（directory.roles:read）仍须 403 insufficient_scope。
+	denyRes := t18ToolCall(t, h, tok, "directory.roles.list", nil)
+	if denyRes.status != http.StatusForbidden {
+		t.Fatalf("M06 服务账号未授 scope 的 tools/call 期望 403，实际 %d：%s",
+			denyRes.status, truncate(string(denyRes.raw), 300))
 	}
 }
 

@@ -746,7 +746,7 @@ func TestT18_SetupE1Fixtures(t *testing.T) {
 	// 8) 租户 B 订阅 R1（iam_tenant_api_resource enable）。A 是 owner 免订阅。
 	hTenant.apiOK(http.MethodPost, "/v1/tenant/api-resource-subscriptions", tenantBToken, map[string]any{"resourceID": resourceID})
 
-	// 8.1) VM-03/VM-04 的旧 SA token 夹具（client_credentials，resource=R1，无 token_profile）。
+	// 8.1) VM-03/VM-04 的服务账号 token 夹具（client_credentials，resource=R1；T7 起 token_profile=resource_client_credentials）。
 	// 管理 API 的 credentials 创建被 gin ShouldBindUri 对 body 字段 required 的校验拦住（T4 观察 §6），
 	// 故照 iam_domain 的同一「测试 SQL 夹具」例外：直接写 credential / scope / user_application 三行。
 	saData := hTenant.apiDataMap(http.MethodPost, "/v1/tenant/machine-users", tenantAToken, map[string]any{
@@ -879,10 +879,11 @@ func TestT18_VM02_CrossResourceCodeAndRefreshRejected(t *testing.T) {
 	}
 }
 
-// --- VM-03 token_profile 双向 ---
+// --- VM-03 token_profile 边界 ---
 
 // TestT18_VM03_TokenProfileBoundary：
-//   - ① 旧 SA token（client_credentials，resource=R1，无 token_profile）→ R1 端点 401；
+//   - ① 服务账号 token（client_credentials，resource=R1，token_profile=resource_client_credentials）→
+//     R1 已显式 opt-in 两种资源 profile + 管理员已授 scope → 验签通过，可调用 directory.members.get；
 //     需 MCP_VERIFY_LEGACY_SERVICE_ACCOUNT_TOKEN 夹具（T16 未造），缺省只记录；
 //   - ② R1 的 resource token 送旧 sdk/rp 默认 legacy 入口 → 用旧 OIDC 保护的 /v1/auth/me 作 HTTP 侧代理（401）；
 //   - ③ claims 层：resource token 有 token_profile=resource_delegated，旧 OIDC token 没有。
@@ -904,21 +905,21 @@ func TestT18_VM03_TokenProfileBoundary(t *testing.T) {
 		t.Errorf("R1 resource token token_profile=%q，期望 resource_delegated", tp)
 	}
 
-	// ① 旧 SA token（若有夹具）→ R1 端点 401。
+	// ① 服务账号 token（若有夹具）→ R1 端点（显式接受 resource_delegated + resource_client_credentials）。
 	legacy := envTrim(envLegacySAToken)
 	if legacy == "" {
 		t.Logf("VM-03 方向① 跳过：MCP_VERIFY_LEGACY_SERVICE_ACCOUNT_TOKEN 未提供（T16 同缺口）；" +
-			"sdk/rp 单测 TestVerify_ResourceProfileRejectsLegacyTokenShapes / TestResourceVerifier_AcceptsOnlyResourceDelegated 覆盖 profile 拒绝")
+			"sdk/rp 单测覆盖默认只收 resource_delegated 的 profile 拒绝")
 	} else {
 		// T7 起服务账号 client_credentials 签发的 access token 统一为
 		// token_profile=resource_client_credentials（旧 legacy token_usage=machine 停发）。
-		// 该 token 未被 R1（默认只接受 resource_delegated）声明接受 → 送到 R1 端点仍 401。
-		// 旧 legacy 形态（无 token_profile）被 ResourceVerifier 拒由 sdk/rp 单测覆盖。
+		// R1（内置 /mcp/v1/tenant-directory）显式 opt-in 两种资源 profile：服务账号凭管理员授予的
+		// resource scope 可走 MCP；旧 legacy 形态（无 token_profile）被 ResourceVerifier 拒由 sdk/rp 单测覆盖。
 		if tp := claimString(t, decodeJWT(t, legacy).claims, "token_profile"); tp != "resource_client_credentials" {
 			t.Errorf("服务账号 token token_profile=%q，期望 resource_client_credentials（T7 起统一新 profile）", tp)
 		}
 		legacyRes := t18ToolCall(t, h, legacy, t18ToolMembersGet, map[string]any{"userID": f.tenantAUserID})
-		t18RequireUnauthorized(t, legacyRes, "VM-03 服务账号 token（resource_client_credentials）调只接受 delegated 的 R1 server")
+		t18RequireToolOK(t, legacyRes, "VM-03 服务账号 token（resource_client_credentials）调 R1 server")
 	}
 
 	// ② R1 的 resource token 送旧 OIDC 保护端点（/v1/auth/me，legacy 默认验签）→ 401；
@@ -975,14 +976,14 @@ func TestT18_VM04_SameIssuerSameAudKeyBoundary(t *testing.T) {
 			t.Errorf("旧 SA token kid=%q，期望与 R1 token 同 key kid=%q", lk, kid)
 		}
 		// T7 起服务账号 token 统一 token_profile=resource_client_credentials（见 VM-03 注释）：
-		// 同 issuer / 同 aud / 同 key 下，R1 资源仍按 profile 拒绝（只接受 resource_delegated）。
+		// 同 issuer / 同 aud / 同 key；R1 显式接受两种 profile（不靠 aud/key 混认，按 token_profile 分别验）。
 		if tp := claimString(t, lp.claims, "token_profile"); tp != "resource_client_credentials" {
 			t.Errorf("服务账号 token token_profile=%q，期望 resource_client_credentials", tp)
 		}
 		if gotAud := claimAudience(t, lp.claims); len(gotAud) != 1 || gotAud[0] != f.resource {
 			t.Logf("VM-04 服务账号 token aud=%v（期望 R1 audience；若不同则不能证明同 aud）", gotAud)
 		}
-		t18RequireUnauthorized(t, t18ToolCall(t, h, legacy, t18ToolMembersGet, map[string]any{"userID": f.tenantAUserID}), "VM-04 服务账号 token 调 R1 server")
+		t18RequireToolOK(t, t18ToolCall(t, h, legacy, t18ToolMembersGet, map[string]any{"userID": f.tenantAUserID}), "VM-04 服务账号 token 调 R1 server")
 	}
 }
 

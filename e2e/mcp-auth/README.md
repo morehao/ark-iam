@@ -20,6 +20,7 @@
 | `rfc9207_test.go` | V14、V11（响应）、V2 回归 | 错误授权响应（`prompt=none` 无会话 / 非法 prompt）与成功授权响应的 `iss`；成功流另验旧 OIDC ID Token `iss`/`aud` |
 | `consent_isolation_test.go` | V13 | 同意入口挂载、任意 Origin 不回显、跨站无 `consentToken` POST 被拒 |
 | `profile_boundary_test.go` | V3、V4、V9（claims 层） | `openid+resource` 拒绝、多/空 resource 拒绝、资源 token claims、legacy vs resource claims 边界 |
+| `prm_test.go` | RFC 9728 PRM | 三个 `/mcp/v1` resource 的 `/.well-known/oauth-protected-resource/...` 文档、`resource`/`authorization_servers`/`scopes_supported`、401 `resource_metadata` 挑战 |
 | `pending_test.go` | A1–A8、V5–V8、V10、V12 深水区、V13 深水区 | **显式 skip 占位**：依赖真实客户端 / loopback 实机 / 多副本 / 完整同意夹具；T16 替换为真实断言 |
 
 映射到验收 ID 的完整表在验收矩阵中维护。

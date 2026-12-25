@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,7 +47,7 @@ func newAudienceTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := db.AutoMigrate(&model.APIResourceEntity{}); err != nil {
+	if err := db.AutoMigrate(&model.APIResourceEntity{}, &model.APIResourceScopeEntity{}); err != nil {
 		t.Fatalf("automigrate: %v", err)
 	}
 	t.Cleanup(func() {
@@ -108,5 +109,54 @@ func TestAPIResourceAudienceSourceFilters(t *testing.T) {
 	// nil getter → 报错（fail-closed）。
 	if _, err := NewAPIResourceAudienceSource(nil).Audiences(ctx, "/mcp/v1/tenant-directory"); err == nil {
 		t.Fatal("nil db getter should error")
+	}
+}
+
+func TestAPIResourceAudienceSourceProtectedResources(t *testing.T) {
+	db := newAudienceTestDB(t)
+	getter := gormdao.DBGetter(func(context.Context) *gorm.DB { return db })
+	ctx := context.Background()
+	resourceDao := dao.NewAPIResourceDao(dao.WithDBGetter(getter))
+	scopeDao := dao.NewAPIResourceScopeDao(dao.WithDBGetter(getter))
+
+	res := &model.APIResourceEntity{
+		Audience:     "https://a.example.test/mcp/v1/tenant-directory",
+		Name:         "A",
+		ResourceKind: model.APIResourceKindMCP,
+	}
+	if err := resourceDao.Insert(ctx, res); err != nil {
+		t.Fatalf("insert resource: %v", err)
+	}
+	if res.ID == "" {
+		t.Fatal("inserted resource has empty ID")
+	}
+	for _, sc := range []struct {
+		code   string
+		status model.APIResourceScopeStatus
+	}{
+		{"directory.roles:read", model.APIResourceScopeStatusEnable},
+		{"directory.members:read", model.APIResourceScopeStatusEnable},
+		{"directory.departments:read", model.APIResourceScopeStatusDisable},
+	} {
+		if err := scopeDao.Insert(ctx, &model.APIResourceScopeEntity{
+			TenantID: "tenant-a", ResourceID: res.ID, Code: sc.code, Name: sc.code, Status: sc.status,
+		}); err != nil {
+			t.Fatalf("insert scope %q: %v", sc.code, err)
+		}
+	}
+
+	src := NewAPIResourceAudienceSource(getter)
+	infos, err := src.ProtectedResources(ctx, "/mcp/v1/tenant-directory")
+	if err != nil {
+		t.Fatalf("ProtectedResources: %v", err)
+	}
+	if len(infos) != 1 {
+		t.Fatalf("ProtectedResources len=%d want 1: %+v", len(infos), infos)
+	}
+	if infos[0].Audience != res.Audience {
+		t.Errorf("ProtectedResources audience=%q want %q", infos[0].Audience, res.Audience)
+	}
+	if got, want := strings.Join(infos[0].Scopes, " "), "directory.members:read directory.roles:read"; got != want {
+		t.Errorf("ProtectedResources scopes=%q want %q (only enabled, sorted)", got, want)
 	}
 }

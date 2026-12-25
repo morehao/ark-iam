@@ -37,7 +37,7 @@
 
 接入分两条 OIDC 路径，先对号入座：**路径 A** 是已经支持 OIDC 的现成应用，只做页面配置、不写代码；**路径 B** 是新项目或不支持 OIDC 的项目，需要写接入代码。两条路径**共用** §2–§3（在 IAM 建应用、OAuth 客户端与密钥）和 §3.5（订阅 → 授权 → 准入）。
 >
-> **MCP 资源服务器是另一条独立路径（路径 C，§14）**：它不接 OIDC 登录、不把 ID Token 或旧 OIDC access token 当 API 凭证；只接受平台 issuer 签发的 `token_profile=resource_delegated` access token。不要把它当成 §4–§8 的变体。
+> **MCP 资源服务器是另一条独立路径（路径 C，§14）**：它不接 OIDC 登录、不把 ID Token 或旧 OIDC access token 当 API 凭证；资源验签缺省只接受平台 issuer 签发的 `token_profile=resource_delegated` access token（要接服务账号须逐资源显式 `WithAcceptedTokenProfiles(resource_delegated, resource_client_credentials)` opt-in；内置 `/mcp/v1` 已显式接受两者）。不要把它当成 §4–§8 的变体。
 
 ```mermaid
 flowchart TD
@@ -96,7 +96,7 @@ flowchart LR
 
 | 对比 | **路径 C：MCP 资源服务器** |
 |---|---|
-| 目标 | 让 MCP 客户端以**用户身份**访问某个已登记的 MCP 资源；资源端只接受 `token_profile=resource_delegated` 的 access token |
+| 目标 | 让 MCP 客户端以**用户身份**访问某个已登记的 MCP 资源；资源端缺省只接受 `token_profile=resource_delegated` 的 access token（服务账号按显式 `AcceptedTokenProfiles` opt-in） |
 | 不做什么 | 不接 OIDC 登录（不用 ID Token 当 API 凭证）；不把旧 OIDC access token / 服务账号 token 当资源令牌；不新建 issuer / JWKS |
 | 在 ark-iam 做什么 | 租户登记 MCP 资源与 scope 并启用、验证资源（§14.4）；其他租户订阅资源；预注册客户端设 `allowResourceAuthorization=enable`，或为 CIMD URL 客户端配置 `purpose=cimd` 信任域；用户经同意页授权生成 grant |
 | 在业务端做什么 | 发布 RFC 9728 PRM（`authorization_servers=[平台 issuer]`）并返回 401 挑战；用 `sdk/rp.NewResourceVerifierFromJWKS` 做本地验签 + 自己的 scope/业务授权；401/403 语义见 §14.7 |
@@ -1610,7 +1610,7 @@ createRoot(el).render(<IamConsoleApp config={{ variant: 'tenant' }} />)
 
 ## 14. MCP 资源服务器与用户委托授权（resource_delegated）
 
-> 本节是**路径 C**，面向要给 MCP 客户端提供受保护资源（tools / API）的业务服务（**资源服务器**）及其接入的 **MCP 客户端**。与 §4–§8 的旧 OIDC RP 接入分开：不接 OIDC 登录、不把 ID Token 或旧 OIDC access token 当 API 凭证；**只接受平台 issuer 签发的 `token_profile=resource_delegated` access token**。协议概念见 [sso-oidc-concepts.md](sso-oidc-concepts.md) §3.4.1 / §3.6.7 / §5.5。
+> 本节是**路径 C**，面向要给 MCP 客户端提供受保护资源（tools / API）的业务服务（**资源服务器**）及其接入的 **MCP 客户端**。与 §4–§8 的旧 OIDC RP 接入分开：不接 OIDC 登录、不把 ID Token 或旧 OIDC access token 当 API 凭证；资源验签缺省只接受平台 issuer 签发的 `token_profile=resource_delegated` access token，要接服务账号须逐资源显式 `WithAcceptedTokenProfiles(resource_delegated, resource_client_credentials)` opt-in（内置 `/mcp/v1` 三个资源已显式接受两者，并已发布 RFC 9728 PRM）。协议概念见 [sso-oidc-concepts.md](sso-oidc-concepts.md) §3.4.1 / §3.6.7 / §5.5。
 
 ### 14.1 与旧 OIDC RP 的边界
 
@@ -1621,7 +1621,7 @@ createRoot(el).render(<IamConsoleApp config={{ variant: 'tenant' }} />)
 | 客户端 | `application_client` | 同一 `application_client`（需 `allowResourceAuthorization=enable`）或 CIMD URL 客户端 |
 | 授权范围 | 按 `default_scopes` + 角色 `groups` | 资源目录的 scope（`iam_api_resource_scope`）+ 用户逐次同意生成的 grant |
 | 资源发现 | `{issuer}/.well-known/openid-configuration` | 平台 issuer 的 RFC 8414 元数据或 OIDC Discovery；资源服务器另发布 RFC 9728 PRM |
-| 校验器 | `rp.Verifier`（默认**只接受 legacy**） | `rp.ResourceVerifier`（**只接受 `resource_delegated`**） |
+| 校验器 | `rp.Verifier`（默认**只接受 legacy**） | `rp.ResourceVerifier`（**缺省只接受 `resource_delegated`**；显式 `WithAcceptedTokenProfiles` 可加 `resource_client_credentials`） |
 | issuer | 平台 issuer 或 D 租户 issuer | **仅平台 issuer**；D 租户 issuer / D 专用实例不提供资源 profile，也不提供 RFC 8414 与同意入口 |
 | 撤销 | SSO 会话 / SLO / refresh 轮换 | grant 版本 + 行锁 / RFC 7009 `/oidc/revoke`；与旧 OIDC 的 SLO 链路相互独立 |
 
@@ -1641,7 +1641,7 @@ createRoot(el).render(<IamConsoleApp config={{ variant: 'tenant' }} />)
 
 平台两份元数据都声明 `authorization_response_iss_parameter_supported: true` 与 `client_id_metadata_document_supported: true`；`/oauth/resource/consent`、PRM 均不在发现元数据里。
 
-**PRM（RFC 9728）由资源服务器自己发布**（IAM 不托管）：在资源服务器域名下提供 `GET /.well-known/oauth-protected-resource`，例如：
+**PRM（RFC 9728）由资源服务器自己发布**：第三方资源服务器在自身域名下提供 `GET /.well-known/oauth-protected-resource`（IAM 不代第三方资源托管 PRM）；内置 `/mcp/v1` 三个 resource 已按 RFC 9728 的 path 规则提供 `GET /.well-known/oauth-protected-resource/mcp/v1/<resource>`，并在 401/403 的 `WWW-Authenticate` 里带 `resource_metadata` 指向它（`resource` = 该资源 audience、`authorization_servers=[平台 issuer]`、`scopes_supported` = 该资源启用 scope、`bearer_methods_supported:["header"]`）。第三方资源服务器示例：
 
 ```json
 {
@@ -1787,11 +1787,11 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 - `scope` 可选（空格分隔）：只能是原 grant scopes 的**子集**（不能新增/扩大）→ 否则 `invalid_scope`。
 - 成功：新 `access_token`（同 aud/iss/profile；TTL 重新按 900s 上限） + **新 `refresh_token`**（轮换；旧 token 立即作废）；`expires_in` 为剩余有效秒。
 - 失败：grant 停用/撤销/`version` 变化、成员/租户/订阅/应用准入/资源/scope 任一失效 → `invalid_grant`；**旧 refresh 重用**（轮换后重放）→ `invalid_grant` 且撤销同一刷新族（`request_id` 维度）；缺/错/多 `resource` → `invalid_target`；客户端认证失败 → `invalid_client`（401）。刷新路径**不回落**旧 OIDC。
-- 授权码 + `resource` 流程**不返回** `id_token`；`client_credentials` 始终走服务账号旧路径（其 token 无 `token_profile`，不能访问 MCP 资源，§6）。
+- 授权码 + `resource` 流程**不返回** `id_token`；`client_credentials` 始终走服务账号路径（自 T7 起 `token_profile=resource_client_credentials`；缺省只收 `resource_delegated` 的 MCP 资源会拒，须逐资源 `WithAcceptedTokenProfiles` opt-in，内置 `/mcp/v1` 已显式接受，§6）。
 
 ### 14.7 资源服务器验签（`sdk/rp`）
 
-**默认策略**：`rp.NewVerifier` / `rp.NewVerifierFromJWKS` 默认只接受 **legacy**（无 `token_profile` 或显式 `legacy`）；收到 `resource_delegated` 返回 `contract.ErrTokenProfileMismatch`。**MCP 资源必须使用 `ResourceVerifier`**（它只接受 `resource_delegated`）：
+**默认策略**：`rp.NewVerifier` / `rp.NewVerifierFromJWKS` 默认只接受 **legacy**（无 `token_profile` 或显式 `legacy`）；收到 `resource_delegated` 返回 `contract.ErrTokenProfileMismatch`。**MCP 资源必须使用 `ResourceVerifier`**（缺省只接受 `resource_delegated`；要接服务账号须 `WithAcceptedTokenProfiles(resource_delegated, resource_client_credentials)` 显式 opt-in）：
 
 ```go
 import (

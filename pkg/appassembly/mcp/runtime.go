@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -22,6 +23,10 @@ const (
 	// defaultServerName / defaultServerVersion 是 initialize 的 serverInfo 缺省值。
 	defaultServerName    = "ark-iam-mcp"
 	defaultServerVersion = "1.0.0"
+
+	// protectedResourceMetadataPrefix 是 RFC 9728 受保护资源元数据的 well-known 前缀。
+	// 资源 path 追加在其后（RFC 9728 §3.1：/.well-known/oauth-protected-resource + resource path）。
+	protectedResourceMetadataPrefix = "/.well-known/oauth-protected-resource"
 )
 
 // ResourceVerifierBuilder 是组合根注入的 MCP resource 验签器构造器。
@@ -73,6 +78,10 @@ type Runtime struct {
 	serverName    string
 	serverVersion string
 	resources     []*resourceRuntime
+	// issuerScheme / issuerHost 仅用于构造协议元数据 URL（issuer 的公开 scheme 在反代 TLS
+	// 终结场景下比请求 TLS 状态更可信）；请求 Host 优先。
+	issuerScheme string
+	issuerHost   string
 }
 
 type resourceRuntime struct {
@@ -109,6 +118,13 @@ func NewRuntime(opts RuntimeOptions) (*Runtime, error) {
 		serverName:    opts.ServerName,
 		serverVersion: opts.ServerVersion,
 	}
+	if u, perr := url.Parse(opts.Issuer); perr == nil {
+		rt.issuerScheme = u.Scheme
+		rt.issuerHost = u.Host
+	}
+	if rt.issuerScheme == "" {
+		rt.issuerScheme = "https"
+	}
 	if rt.serverName == "" {
 		rt.serverName = defaultServerName
 	}
@@ -138,14 +154,124 @@ func NewRuntime(opts RuntimeOptions) (*Runtime, error) {
 	return rt, nil
 }
 
-// Mount 把全部 resource 端点挂到 engine：/mcp/v1/<resource 名>（仅 POST 有效，其它方法 405）。
+// Mount 把全部 resource 端点挂到 engine：/mcp/v1/<resource 名>（仅 POST 有效，其它方法 405），
+// 并挂 RFC 9728 受保护资源元数据端点：/.well-known/oauth-protected-resource/mcp/v1/<resource 名>。
 //
 // 独立路由组：不复用 /v1 业务组、不挂 OIDCAuth / RequireAppAccess、不进 OIDC/OAuth discovery。
 func (rt *Runtime) Mount(engine *gin.Engine) {
 	group := engine.Group("/mcp/v1")
 	for _, res := range rt.resources {
 		group.Any("/"+res.name, rt.handleResource(res))
+		engine.Any(protectedResourceMetadataPath(res.path), rt.handleProtectedResourceMetadata(res))
 	}
+}
+
+// protectedResourceMetadataPath 返回某 MCP resource path 的 RFC 9728 元数据路径：
+// 在 well-known 前缀后追加资源 path（如 /.well-known/oauth-protected-resource/mcp/v1/tenant-directory）。
+func protectedResourceMetadataPath(resourcePath string) string {
+	return protectedResourceMetadataPrefix + strings.TrimRight(resourcePath, "/")
+}
+
+// protectedResourceMetadata 是 RFC 9728 Protected Resource Metadata 文档。
+type protectedResourceMetadata struct {
+	Resource               string   `json:"resource"`
+	AuthorizationServers   []string `json:"authorization_servers"`
+	ScopesSupported        []string `json:"scopes_supported,omitempty"`
+	BearerMethodsSupported []string `json:"bearer_methods_supported"`
+}
+
+// handleProtectedResourceMetadata 提供某个 resource 的 RFC 9728 受保护资源元数据。
+//
+// resource 取 iam_api_resource.audience（该资源标识的唯一事实源，与签发的 aud 完全一致）；
+// authorization_servers 只有平台 issuer；scopes_supported 是该资源当前启用的 scope 目录。
+// 无候选 audience / 同 path 多候选无法按 Host 唯一确定 → 404（fail-closed）。
+func (rt *Runtime) handleProtectedResourceMetadata(res *resourceRuntime) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead {
+			c.Header("Allow", http.MethodGet+", "+http.MethodHead)
+			c.Status(http.StatusMethodNotAllowed)
+			return
+		}
+		doc, status := rt.protectedResourceMetadata(c.Request.Context(), res, c.Request.Host)
+		if doc == nil {
+			if status == http.StatusServiceUnavailable {
+				c.JSON(status, gin.H{"error": authErrServerError})
+				return
+			}
+			c.JSON(status, gin.H{"error": "not_found"})
+			return
+		}
+		c.JSON(http.StatusOK, doc)
+	}
+}
+
+// protectedResourceMetadata 组装某 resource 的 RFC 9728 文档；返回 (doc, HTTP status)。
+// 无候选 audience / 同 path 多候选无法按 Host 唯一确定 → 404；目录读取失败 → 503。
+func (rt *Runtime) protectedResourceMetadata(ctx context.Context, res *resourceRuntime, requestHost string) (*protectedResourceMetadata, int) {
+	infos, err := rt.protectedResources(ctx, res.path)
+	if err != nil {
+		glog.Errorf(ctx, "[mcp.protectedResourceMetadata] resource metadata lookup fail, path:%s, err:%v", res.path, err)
+		return nil, http.StatusServiceUnavailable
+	}
+	selected, ok := selectProtectedResource(infos, requestHost)
+	if !ok {
+		return nil, http.StatusNotFound
+	}
+	return &protectedResourceMetadata{
+		Resource:               selected.Audience,
+		AuthorizationServers:   []string{rt.issuer},
+		ScopesSupported:        selected.Scopes,
+		BearerMethodsSupported: []string{"header"},
+	}, http.StatusOK
+}
+
+// protectedResources 取 path 对应的候选资源信息。AudienceSource 可选实现
+// ProtectedResourceSource 以附带启用 scope 目录；未实现时只返回 audience（scopes_supported 省略）。
+func (rt *Runtime) protectedResources(ctx context.Context, path string) ([]ProtectedResourceInfo, error) {
+	if src, ok := rt.audiences.(ProtectedResourceSource); ok {
+		return src.ProtectedResources(ctx, path)
+	}
+	auds, err := rt.audiences.Audiences(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ProtectedResourceInfo, 0, len(auds))
+	for _, aud := range auds {
+		out = append(out, ProtectedResourceInfo{Audience: aud})
+	}
+	return out, nil
+}
+
+// selectProtectedResource 从候选资源中选一个用于 PRM 文档。
+// 唯一候选直接用；多个候选时按请求 Host 精确匹配（候选 audience 的 Host）；仍不唯一则 fail-closed。
+func selectProtectedResource(infos []ProtectedResourceInfo, requestHost string) (ProtectedResourceInfo, bool) {
+	if len(infos) == 0 {
+		return ProtectedResourceInfo{}, false
+	}
+	if len(infos) == 1 {
+		return infos[0], true
+	}
+	var matches []ProtectedResourceInfo
+	for _, info := range infos {
+		u, err := url.Parse(info.Audience)
+		if err == nil && strings.EqualFold(u.Host, requestHost) {
+			matches = append(matches, info)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0], true
+	}
+	return ProtectedResourceInfo{}, false
+}
+
+// resourceMetadataURL 按当前请求 Host 构造该 resource 的 RFC 9728 元数据绝对 URL。
+// scheme 取平台 issuer 的 scheme（反代 TLS 终结时请求可能没有 TLS）；请求 Host 为空时回落 issuer Host。
+func (rt *Runtime) resourceMetadataURL(c *gin.Context, res *resourceRuntime) string {
+	host := strings.TrimSpace(c.Request.Host)
+	if host == "" {
+		host = rt.issuerHost
+	}
+	return rt.issuerScheme + "://" + host + protectedResourceMetadataPath(res.path)
 }
 
 // handleResource 返回一个 resource 端点的 gin handler（JSON-RPC 2.0 over HTTP POST）。
@@ -159,12 +285,14 @@ func (rt *Runtime) handleResource(res *resourceRuntime) gin.HandlerFunc {
 			c.Status(http.StatusMethodNotAllowed)
 			return
 		}
+		metadataURL := rt.resourceMetadataURL(c, res)
 		token, ok := bearerToken(c.Request.Header.Get("Authorization"))
 		if !ok {
 			writeAuthFailure(c, &authFailure{
-				status: http.StatusUnauthorized,
-				code:   authErrInvalidToken,
-				desc:   "missing bearer token",
+				status:           http.StatusUnauthorized,
+				code:             authErrInvalidToken,
+				desc:             "missing bearer token",
+				resourceMetadata: metadataURL,
 			})
 			return
 		}
@@ -197,6 +325,7 @@ func (rt *Runtime) handleResource(res *resourceRuntime) gin.HandlerFunc {
 
 		ident, af := rt.verify(c.Request.Context(), res, token, requiredScopes)
 		if af != nil {
+			af.resourceMetadata = metadataURL
 			writeAuthFailure(c, af)
 			return
 		}

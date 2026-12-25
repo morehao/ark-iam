@@ -53,6 +53,9 @@ type authFailure struct {
 	challengeError string
 	// scope 是 403 insufficient_scope 时 WWW-Authenticate 的 scope 参数（空格分隔的必需 scope）。
 	scope string
+	// resourceMetadata 是 RFC 9728 受保护资源元数据文档的绝对 URL；非空时写入
+	// WWW-Authenticate 的 resource_metadata 参数，引导 MCP 客户端发现授权服务器。
+	resourceMetadata string
 }
 
 // challenge 返回 WWW-Authenticate 头值（"Bearer realm=..., error=..., scope=..."）。
@@ -66,6 +69,9 @@ func (f *authFailure) challenge() string {
 	}
 	if f.scope != "" {
 		parts = append(parts, `scope="`+f.scope+`"`)
+	}
+	if f.resourceMetadata != "" {
+		parts = append(parts, `resource_metadata="`+f.resourceMetadata+`"`)
 	}
 	return "Bearer " + strings.Join(parts, ", ")
 }

@@ -346,7 +346,9 @@ curl -X POST https://iam.example.com/oidc/oauth/token \
 
 ### 3.6 同进程 MCP server 端点（`/mcp/v1`，gateway）
 
-gateway 装配进程内挂独立 `/mcp/v1` 前缀（不挂 `OIDCAuth` / `RequireAppAccess`、不进 OIDC/OAuth discovery；D 专用实例/自定义域无 `/mcp/` → 404）。每个 resource 一个 `POST` JSON-RPC 2.0 端点（方法 `initialize` / `tools/list` / `tools/call`；成功响应 `result`，`tools/call` 结果为 `result.content[0].text` + `result.isError`）；access token 必须 `token_profile=resource_delegated`、`typ=at+jwt`、`aud` 为 `https://<tenant-verified-host>/mcp/v1/<resource>`。鉴权失败：缺/坏 token → 401 `invalid_token`；缺 scope → 403 `insufficient_scope`（带 `WWW-Authenticate`）。
+gateway 装配进程内挂独立 `/mcp/v1` 前缀（不挂 `OIDCAuth` / `RequireAppAccess`、不进 OIDC/OAuth discovery；D 专用实例/自定义域无 `/mcp/` → 404）。每个 resource 一个 `POST` JSON-RPC 2.0 端点（方法 `initialize` / `tools/list` / `tools/call`；成功响应 `result`，`tools/call` 结果为 `result.content[0].text` + `result.isError`）。内置三个 resource 显式接受两种资源 token profile：`resource_delegated`（用户委托）与 `resource_client_credentials`（管理员已授资源 scope 的服务账号）；两者都要求 `typ=at+jwt`、`aud` 为 `https://<tenant-verified-host>/mcp/v1/<resource>`，按 profile 各自校验 claims 形状；缺省仍只接受 `resource_delegated`（`AcceptedTokenProfiles` 逐资源 opt-in）。鉴权失败：缺/坏 token → 401 `invalid_token`；缺 scope → 403 `insufficient_scope`（带 `WWW-Authenticate`）。
+
+每个 resource 另按 RFC 9728 发布受保护资源元数据：`GET /.well-known/oauth-protected-resource/mcp/v1/<resource>` → `{resource, authorization_servers:[平台 issuer], scopes_supported, bearer_methods_supported:["header"]}`（`resource` = 该资源 `iam_api_resource.audience`，`scopes_supported` = 该资源启用 scope 目录）；401/403 的 `WWW-Authenticate` 带 `resource_metadata` 指向该 URL。PRM 不进 OIDC/OAuth discovery。
 
 | resource（端点） | 工具（所需 scope） |
 |---|---|
