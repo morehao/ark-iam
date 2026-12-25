@@ -1,5 +1,18 @@
 # Changelog
 
+## [v0.5.5] - 2026-12-25
+
+### Features
+
+- **mcp-auth**: single-issuer MCP authorization and machine identity (#164)
+- **service-account**: 服务账号 P0 — 标准 OAuth 2.0 机器身份与统一授权 (#160)
+
+### Docs
+
+- **p0**: 补充服务账号 P0 存量库补数清单与目录 audience 口径 (#162)
+
+**Full Changelog**: https://github.com/morehao/ark-iam/compare/v0.5.4...v0.5.5
+
 ## [v0.5.4] - 2026-12-23
 
 ### Features
