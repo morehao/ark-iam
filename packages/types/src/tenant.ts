@@ -1,7 +1,7 @@
 // tenantadmin 领域类型（与 apps/tenantadmin/internal/dto/dtotenant 对齐）
 
 import type { UserDepartmentItem } from './department'
-import type { ApiResourceStatus, AppStatus, MenuItem, SysAdminType } from './platform'
+import type { ApiResourceKind, ApiResourceStatus, AppStatus, MenuItem, ResourceVerificationStatus, SysAdminType } from './platform'
 
 /**
  * 租户成员可用性（后端具名类型 model.UserStatus）：active-正常 / suspended-已挂起。
@@ -338,7 +338,21 @@ export interface TenantServiceAccountCredentialCreateResp {
   expiresAt: number
 }
 
-/** 服务账号 API 权限（scope）授权项：一个可授权资源 + 已授 scope 集合（GET scopes 直接返回数组）。 */
+/**
+ * 服务账号「资源权限」Tab 的 scope 目录项（MCP 资源来自 iam_api_resource_scope）。
+ * 前端只把 status=enable 的作为可选项；status=disable 灰出并标「停用」。
+ */
+export interface TenantServiceAccountScopeCatalogItem {
+  code: string
+  name: string
+  description?: string
+  status: ApiResourceStatus
+}
+
+/**
+ * 服务账号「资源权限」（scope）授权项：一个可授权资源 + 已授 scope 集合（GET scopes 直接返回数组）。
+ * resourceKind / verificationStatus / scopeCatalog 是给 UI 用的读字段（非授权事实源，真正的准入校验在服务端）。
+ */
 export interface TenantServiceAccountScopeItem {
   resourceID: string
   /** 资源名称 */
@@ -348,6 +362,12 @@ export interface TenantServiceAccountScopeItem {
   appName: string
   /** 该资源上已授予的 scope（未授权 = []） */
   scopes: string[]
+  /** 资源种类（iam_api_resource.resource_kind）：api-服务账号 audience / mcp-可被用户委托授权 */
+  resourceKind: ApiResourceKind
+  /** 域名控制权验证状态（仅 MCP 资源有意义；api 可为 verified，UI 只对 MCP 展示） */
+  verificationStatus: ResourceVerificationStatus
+  /** MCP 资源：该资源的 iam_api_resource_scope 目录（含 status）；api 资源为空，沿用旧手输+内置建议 */
+  scopeCatalog: TenantServiceAccountScopeCatalogItem[]
 }
 
 /** PUT scopes 的单个资源授权（全量替换语义）。 */
@@ -371,6 +391,10 @@ export interface TenantApiResourceItem {
   status: ApiResourceStatus
   /** 是否内置（app-less 内置资源，如 rpapi / iam_exchange） */
   builtin: boolean
+  /** 资源种类（api / mcp）；T10 由 tenant_api_resource 列表回传，缺省未知 */
+  resourceKind?: ApiResourceKind
+  /** 域名控制权验证状态（仅 MCP 资源有意义）；缺省未知 */
+  verificationStatus?: ResourceVerificationStatus
 }
 
 export interface TenantApiResourceListResp {

@@ -319,6 +319,13 @@ func (s *OIDCStorage) tenantTokenGate(ctx context.Context, tenantID string, susp
 	return nil
 }
 
+// ResolveClientAppID 解析 client_id 所属应用（预注册 client 与 CIMD 绑定 client 统一口径）。
+// 供 auth 登录期应用准入读路径（svcoidc）复用：CIMD URL client 经 iam_oauth_cimd_policy
+// 映射到绑定 application_client 的 app_id；无法解析 / 绑定失效返回 error 或空串（fail-closed）。
+func (s *OIDCStorage) ResolveClientAppID(ctx context.Context, clientID string) (string, error) {
+	return s.persistentStore.resolveClientAppID(ctx, clientID)
+}
+
 // AppAccessEnforced 应用准入门禁是否开启。
 // 供 auth 登录期读路径（svcoidc）复用**同一个开关来源**：否则会出现
 // 「令牌签发看持久化存储的选项、登录期看全局配置」的双源漂移。
@@ -401,7 +408,37 @@ func (s *OIDCStorage) CreateAuthRequest(ctx context.Context, authReq *oidc.AuthR
 	if err := s.enforceRequirePKCE(ctx, authReq); err != nil {
 		return nil, err
 	}
+	// 旧 OIDC CIMD：zitadel 对 openid/profile/email/phone/address/offline_access 等标准
+	// scope 无条件放行（不调用 client.IsScopeAllowed），因此 CIMD 的「scope 交集」必须在
+	// 进入协议态前由本层显式拒绝；注册 client 的既有语义不变。
+	if err := s.enforceCIMDScopes(ctx, authReq); err != nil {
+		return nil, err
+	}
 	return s.protocolStore.CreateAuthRequest(ctx, authReq, userID, tenantID)
+}
+
+// enforceCIMDScopes 校验 CIMD URL 客户端请求的每个 scope 都在「绑定策略 ∩ CIMD 文档」
+// 集合内；任一越界（包括文档未声明的标准 scope / offline_access）→ invalid_scope。
+// 预注册客户端不在此改动既有 scope 语义（由 zitadel IsScopeAllowed + DefaultScopes 负责）。
+func (s *OIDCStorage) enforceCIMDScopes(ctx context.Context, authReq *oidc.AuthRequest) error {
+	if s.persistentStore == nil || authReq == nil {
+		return nil
+	}
+	client, err := s.persistentStore.GetClientByClientID(ctx, authReq.ClientID)
+	if err != nil {
+		// 客户端解析失败由既有协议错误路径处理（无策略 CIMD 已被 GetClientByClientID 拒绝）。
+		return nil
+	}
+	oc, ok := client.(*OIDCClient)
+	if !ok || !oc.cimd {
+		return nil
+	}
+	for _, sc := range authReq.Scopes {
+		if !oc.IsScopeAllowed(sc) {
+			return oidc.ErrInvalidScope().WithDescription("scope %q is not allowed by CIMD document and bound client policy", sc)
+		}
+	}
+	return nil
 }
 
 // enforceRequirePKCE 对 require_pkce=enable 的客户端强制 PKCE。
@@ -415,8 +452,21 @@ func (s *OIDCStorage) enforceRequirePKCE(ctx context.Context, authReq *oidc.Auth
 		return nil
 	}
 	oc, ok := client.(*OIDCClient)
+	if !ok {
+		return nil
+	}
+	// 旧 OIDC 的 CIMD URL 客户端：强制 PKCE 且必须是 S256（V2 §CIMD 共享解析）。
+	if oc.cimd {
+		if authReq.CodeChallenge == "" {
+			return oidc.ErrInvalidRequest().WithDescription("PKCE S256 required for CIMD clients: code_challenge missing")
+		}
+		if authReq.CodeChallengeMethod != oidc.CodeChallengeMethodS256 {
+			return oidc.ErrInvalidRequest().WithDescription("PKCE code_challenge_method must be S256 for CIMD clients")
+		}
+		return nil
+	}
 	// 枚举列必须与常量比较：'disable' 是非空字符串，真值判断恒为 true 会误强制 PKCE。
-	if !ok || oc.clientEntity.RequirePKCE != model.ClientPKCEPolicyEnable {
+	if oc.clientEntity.RequirePKCE != model.ClientPKCEPolicyEnable {
 		return nil
 	}
 	if authReq.CodeChallenge == "" {

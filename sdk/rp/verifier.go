@@ -36,10 +36,13 @@ type verifierConfig struct {
 	audiences []string
 	// requireAudience 显式要求 aud 必须命中；未配置 issuer/aud 时默认关闭以保持兼容。
 	requireAudience bool
-	leeway          time.Duration
-	algorithms      []string
-	keySource       KeySource
-	now             func() time.Time
+	// expectedProfiles 是本校验器接受的 token profile 集合。
+	// 默认仅 legacy：未显式指定 profile 的既有调用不会接受新 resource_delegated 令牌。
+	expectedProfiles []contract.TokenProfile
+	leeway           time.Duration
+	algorithms       []string
+	keySource        KeySource
+	now              func() time.Time
 }
 
 // VerifierOption 配置 Verifier。
@@ -55,6 +58,34 @@ func WithAudiences(audiences ...string) VerifierOption {
 	return func(c *verifierConfig) {
 		c.audiences = append(c.audiences, audiences...)
 		c.requireAudience = len(c.audiences) > 0
+	}
+}
+
+// WithTokenProfile 设置本校验器显式期望的 token profile（单值，覆盖默认的 legacy）。
+//
+// 默认（未调用本选项）只接受 legacy：没有 token_profile claim 或显式 legacy 的旧
+// access token；一旦收到任何资源 profile 或未知 profile 即拒绝。
+// 传入 contract.TokenProfileResourceDelegated 时只接受用户委托资源令牌，并强制
+// header typ=at+jwt、唯一 aud、自然人 subject、非空 tenant_id/user_id（租户成员）与 scope；
+// 传入 contract.TokenProfileResourceClientCredentials 时只接受服务账号 client_credentials
+// 资源令牌，强制 typ=at+jwt、唯一 aud、sub=sa:<id>、tenant_id/client_id 非空、出现
+// person_id 即拒（不要求 token_usage）。两种资源 profile 都要求已配置 WithIssuer 与
+// WithAudiences，否则 fail-closed（ErrVerifierConfig）。
+//
+// 若要同时接受多种 profile，必须显式使用 WithTokenProfiles 写出完整集合。
+func WithTokenProfile(profile contract.TokenProfile) VerifierOption {
+	return func(c *verifierConfig) {
+		c.expectedProfiles = []contract.TokenProfile{profile}
+	}
+}
+
+// WithTokenProfiles 显式设置可接受的 token profile 集合（例如同时接受 legacy 与
+// resource_delegated / resource_client_credentials）。不传参数表示不接受任何令牌
+// （fail-closed）。
+// 默认策略仍是仅 legacy；只有显式调用本选项才会放宽到多个 profile。
+func WithTokenProfiles(profiles ...contract.TokenProfile) VerifierOption {
+	return func(c *verifierConfig) {
+		c.expectedProfiles = append([]contract.TokenProfile(nil), profiles...)
 	}
 }
 
@@ -96,6 +127,11 @@ func withVerifierNow(f func() time.Time) VerifierOption {
 // DefaultLeeway 是默认时钟容差（30s，覆盖验收标准 3 的 ±30s 用例）。
 const DefaultLeeway = 30 * time.Second
 
+// ErrVerifierConfig 表示 Verifier 的 profile 策略配置无效（例如期望未知 profile、
+// 期望集合为空，或启用 resource_delegated 但缺少 issuer/audience 配置）。
+// 该错误是校验器配置问题而非令牌问题；所有 Verify 调用按 fail-closed 拒绝。
+var ErrVerifierConfig = errors.New("invalid verifier configuration")
+
 // forbiddenHeaderKeys 是必须拒绝的 JOSE 头：它们让令牌自带密钥分发信息，
 // 是 SSRF 与密钥替换的入口（tinyauth 就发 jku，属反例）。
 var forbiddenHeaderKeys = []string{"jwk", "jku", "x5u"}
@@ -119,10 +155,11 @@ var _ contract.Verifier = (*Verifier)(nil)
 // contract.ErrKeySourceUnavailable（fail-closed）。
 func NewVerifier(ks KeySource, opts ...VerifierOption) *Verifier {
 	cfg := &verifierConfig{
-		leeway:     DefaultLeeway,
-		algorithms: []string{jwt.SigningMethodRS256.Alg()},
-		keySource:  ks,
-		now:        time.Now,
+		leeway:           DefaultLeeway,
+		algorithms:       []string{jwt.SigningMethodRS256.Alg()},
+		expectedProfiles: []contract.TokenProfile{contract.TokenProfileLegacy},
+		keySource:        ks,
+		now:              time.Now,
 	}
 	for _, opt := range opts {
 		opt(cfg)
@@ -140,13 +177,19 @@ func NewVerifier(ks KeySource, opts ...VerifierOption) *Verifier {
 //
 // 失败时返回的错误可用 errors.Is 与 contract 的 sentinel 错误比较
 // （ErrExpired/ErrBadSignature/ErrBadIssuer/ErrBadAudience/ErrUnknownKid/
-// ErrUnsupportedAlg/ErrMalformedToken/ErrMissingClaim/ErrUnauthorizedHeader）。
+// ErrUnsupportedAlg/ErrMalformedToken/ErrMissingClaim/ErrUnauthorizedHeader/
+// ErrTokenProfileMismatch/ErrUnknownTokenProfile/ErrBadTokenType）；
+// profile 策略配置不完整时返回 ErrVerifierConfig（fail-closed）。
 func (v *Verifier) Verify(ctx context.Context, rawToken string) (*Identity, error) {
 	if v == nil || v.cfg == nil || v.cfg.keySource == nil {
 		return nil, contract.ErrKeySourceUnavailable
 	}
 	if strings.TrimSpace(rawToken) == "" {
 		return nil, contract.ErrMalformedToken
+	}
+	expectedProfiles, err := v.expectedTokenProfiles()
+	if err != nil {
+		return nil, err
 	}
 	v.setVerifyContext(ctx)
 	defer v.clearVerifyContext()
@@ -173,7 +216,142 @@ func (v *Verifier) Verify(ctx context.Context, rawToken string) (*Identity, erro
 	if err := checkForbiddenHeaders(token); err != nil {
 		return nil, err
 	}
+	if err := checkTokenProfile(token, claims, expectedProfiles); err != nil {
+		return nil, err
+	}
 	return v.identityFromClaims(claims)
+}
+
+// expectedTokenProfiles 计算并校验期望 profile 策略。
+//
+// 旧调用（未配置 profile 选项）仍走默认 legacy，不要求 issuer/aud 配置，保持向后兼容；
+// 一旦期望集合包含任一资源 profile（resource_delegated 或 resource_client_credentials），
+// 就必须配置 issuer 与 aud（否则 fail-closed），
+// 避免"显式开了资源 profile 却漏掉 iss/aud 收紧"。
+func (v *Verifier) expectedTokenProfiles() (map[contract.TokenProfile]struct{}, error) {
+	set := make(map[contract.TokenProfile]struct{}, len(v.cfg.expectedProfiles))
+	for _, profile := range v.cfg.expectedProfiles {
+		if !profile.IsValid() {
+			return nil, fmt.Errorf("%w: unsupported expected token profile %q", ErrVerifierConfig, profile)
+		}
+		set[profile] = struct{}{}
+	}
+	if len(set) == 0 {
+		return nil, fmt.Errorf("%w: no expected token profile", ErrVerifierConfig)
+	}
+	for profile := range set {
+		if profile.IsResourceProfile() {
+			if strings.TrimSpace(v.cfg.issuer) == "" {
+				return nil, fmt.Errorf("%w: %s profile requires WithIssuer", ErrVerifierConfig, profile)
+			}
+			if len(v.cfg.audiences) == 0 {
+				return nil, fmt.Errorf("%w: %s profile requires WithAudiences", ErrVerifierConfig, profile)
+			}
+		}
+	}
+	return set, nil
+}
+
+// checkTokenProfile 实现显式期望 profile 策略：未知 profile 一律拒绝；实际 profile
+// 不在期望集合内拒绝；资源 profile 令牌额外校验 typ 与资源侧必需 claim。
+func checkTokenProfile(token *jwt.Token, claims *contract.TokenClaims, expected map[contract.TokenProfile]struct{}) error {
+	actual := claims.EffectiveTokenProfile()
+	if !actual.IsValid() {
+		return fmt.Errorf("%w: %q", contract.ErrUnknownTokenProfile, actual)
+	}
+	if _, ok := expected[actual]; !ok {
+		return fmt.Errorf("%w: token profile %q is not accepted by this verifier", contract.ErrTokenProfileMismatch, actual)
+	}
+	switch actual {
+	case contract.TokenProfileResourceDelegated:
+		return checkResourceDelegatedToken(token, claims)
+	case contract.TokenProfileResourceClientCredentials:
+		return checkResourceClientCredentialsToken(token, claims)
+	}
+	return nil
+}
+
+// checkResourceProfileCommon 校验两种资源 profile 共用的不变量：
+//   - JWT header typ 必须是 at+jwt（或 RFC 9068 允许的 application/at+jwt）；
+//   - aud 必须恰好一个（唯一资源受众），期望值由 jwt.WithAudience 负责匹配。
+//
+// 「scope 非空」不是两种资源 profile 的通用不变量（设计 §1.1：空 scope 沿用普通 API
+// 的「只证明身份」语义；§1.3 的「非空 scope」是 MCP 资源侧 ResourceVerifier 的
+// 不变量）→ 该检查在 ResourceVerifier.Verify 的后置检查里做，不在本函数里做。
+//
+// profile 名只用于错误文案（fail-closed 仍以 sentinel 为准）。
+func checkResourceProfileCommon(token *jwt.Token, claims *contract.TokenClaims, profile contract.TokenProfile) error {
+	typ, _ := token.Header[contract.HeaderTyp].(string)
+	if !isAccessTokenTyp(typ) {
+		return fmt.Errorf("%w: %s token requires typ=%s, got %q", contract.ErrBadTokenType, profile, contract.AccessTokenTyp, typ)
+	}
+	if len(claims.Audience) != 1 {
+		return fmt.Errorf("%w: %s token must have exactly one audience, got %d", contract.ErrBadAudience, profile, len(claims.Audience))
+	}
+	return nil
+}
+
+// checkResourceDelegatedToken 校验 resource_delegated 令牌的 profile 不变量：
+//   - 共用不变量（typ=at+jwt、唯一 aud，见 checkResourceProfileCommon）；
+//   - 必须是自然人委托令牌（拒绝机器 profile 的主体形状）；
+//   - tenant_id、user_id（租户成员）、自然人 subject 必须非空。
+//
+// 「scope 非空」由 ResourceVerifier.Verify 的后置检查统一强制（两种资源 profile 都要）。
+func checkResourceDelegatedToken(token *jwt.Token, claims *contract.TokenClaims) error {
+	if err := checkResourceProfileCommon(token, claims, contract.TokenProfileResourceDelegated); err != nil {
+		return err
+	}
+	if claims.TokenUsage == contract.TokenUsageMachine {
+		return fmt.Errorf("%w: machine token cannot carry resource_delegated profile", contract.ErrTokenProfileMismatch)
+	}
+	if !claims.HasPerson() || claims.PersonID() == "" {
+		return fmt.Errorf("%w: resource_delegated token requires person subject", contract.ErrMissingClaim)
+	}
+	if strings.TrimSpace(claims.TenantID) == "" {
+		return fmt.Errorf("%w: resource_delegated token requires non-empty %s", contract.ErrMissingClaim, contract.ClaimTenantID)
+	}
+	if strings.TrimSpace(claims.UserID) == "" {
+		return fmt.Errorf("%w: resource_delegated token requires non-empty %s (tenant member)", contract.ErrMissingClaim, contract.ClaimUserID)
+	}
+	return nil
+}
+
+// checkResourceClientCredentialsToken 校验 resource_client_credentials 令牌的
+// profile 不变量（服务账号经 client_credentials 签发的资源 access token）：
+//   - 共用不变量（typ=at+jwt、唯一 aud，见 checkResourceProfileCommon）；
+//   - sub 必须是 sa:<iam_user.id> 且可解析（ParseServiceAccountSubject 非空）；
+//   - tenant_id、client_id 必须非空；
+//   - 出现 person_id 即拒（机器没有自然人主体）；
+//   - 不要求 token_usage（新契约不写该 claim）。
+//
+// 「scope 非空」由 ResourceVerifier.Verify 的后置检查统一强制（两种资源 profile 都要）；
+// generic Verifier 显式接受该 profile 时允许空 scope（只证明身份，设计 §1.1 普通 API 语义）。
+func checkResourceClientCredentialsToken(token *jwt.Token, claims *contract.TokenClaims) error {
+	if err := checkResourceProfileCommon(token, claims, contract.TokenProfileResourceClientCredentials); err != nil {
+		return err
+	}
+	if claims.PersonIDClaim != "" {
+		return fmt.Errorf("%w: resource_client_credentials token must not carry %s", contract.ErrTokenProfileMismatch, contract.ClaimPersonID)
+	}
+	if strings.HasPrefix(claims.Subject, contract.PersonSubjectPrefix) {
+		return fmt.Errorf("%w: resource_client_credentials token requires %s<id> subject, got person subject", contract.ErrMissingClaim, contract.ServiceAccountSubjectPrefix)
+	}
+	if _, ok := contract.ParseServiceAccountSubject(claims.Subject); !ok {
+		return fmt.Errorf("%w: resource_client_credentials token requires sub=%s<id>", contract.ErrMissingClaim, contract.ServiceAccountSubjectPrefix)
+	}
+	if strings.TrimSpace(claims.TenantID) == "" {
+		return fmt.Errorf("%w: resource_client_credentials token requires non-empty %s", contract.ErrMissingClaim, contract.ClaimTenantID)
+	}
+	if strings.TrimSpace(claims.ClientID) == "" {
+		return fmt.Errorf("%w: resource_client_credentials token requires non-empty %s", contract.ErrMissingClaim, contract.ClaimClientID)
+	}
+	return nil
+}
+
+// isAccessTokenTyp 按 RFC 9068 §4 判定 access token typ：at+jwt 或 application/at+jwt
+// （媒体类型大小写不敏感）。其它值（包括旧 ID Token / access token 的 JWT）一律拒绝。
+func isAccessTokenTyp(typ string) bool {
+	return strings.EqualFold(typ, contract.AccessTokenTyp) || strings.EqualFold(typ, contract.AccessTokenTypMediaType)
 }
 
 // verifyHeader 在验签之前检查保护头策略：kid 必填 + 禁止 jwk/jku/x5u。
@@ -249,14 +427,15 @@ func (v *Verifier) identityFromClaims(claims *contract.TokenClaims) (*Identity, 
 	// 因此按声明式语义处理：验签只回答"令牌是否可信、主体是谁"；
 	// 需要租户的调用方（如目录 API）自行判定并返回 403。
 	return &Identity{
-		PersonID:  claims.PersonID(),
-		TenantID:  claims.TenantID,
-		UserID:    claims.UserID,
-		ClientID:  claims.ClientID,
-		IsMachine: claims.IsMachine(),
-		SessionID: claims.SessionID,
-		Scopes:    parseScopes(claims),
-		Groups:    claims.Groups,
+		PersonID:     claims.PersonID(),
+		TenantID:     claims.TenantID,
+		UserID:       claims.UserID,
+		ClientID:     claims.ClientID,
+		IsMachine:    claims.IsMachine(),
+		SessionID:    claims.SessionID,
+		Scopes:       parseScopes(claims),
+		Groups:       claims.Groups,
+		TokenProfile: claims.EffectiveTokenProfile(),
 	}, nil
 }
 

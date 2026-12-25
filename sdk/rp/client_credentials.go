@@ -18,7 +18,8 @@ import (
 // ClientCredentialsConfig 是 M2M（client_credentials）服务账号凭据配置。
 //
 // 用途：目录 API、introspect、external/exchange 等需要"服务账号自身身份"的调用。
-// token_usage=machine 的令牌由 OP 签发，服务端据此识别机器主体。
+// 服务账号令牌由 OP 签发，token_profile=resource_client_credentials（Identity.IsMachine
+// 由已验证 profile 推导）；token_usage 不再是判据。
 //
 // 客户端认证二选一：
 //   - client_secret：填 ClientSecret，token 请求走 HTTP Basic（client_secret_basic）；

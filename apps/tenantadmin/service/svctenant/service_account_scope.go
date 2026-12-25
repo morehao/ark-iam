@@ -69,6 +69,11 @@ func (svc *serviceAccountScopeSvc) List(ctx context.Context, req *dtotenant.Mach
 		glog.Errorf(ctx, "[svcsaScope.List] load catalog fail, err:%v", err)
 		return nil, code.GetError(code.ServiceAccountScopeListError)
 	}
+	scopeCatalogByResource, err := loadTenantAPIResourceScopeCatalog(ctx, svc.db, catalog)
+	if err != nil {
+		glog.Errorf(ctx, "[svcsaScope.List] load scope catalog fail, err:%v", err)
+		return nil, code.GetError(code.ServiceAccountScopeListError)
+	}
 	out := make(dtotenant.MachineUserScopeListResp, 0, len(catalog))
 	for _, res := range catalog {
 		scopes := scopesByResource[res.ResourceID]
@@ -76,14 +81,51 @@ func (svc *serviceAccountScopeSvc) List(ctx context.Context, req *dtotenant.Mach
 			scopes = []string{}
 		}
 		sort.Strings(scopes)
+		scopeCatalog := scopeCatalogByResource[res.ResourceID]
+		if scopeCatalog == nil {
+			scopeCatalog = []dtotenant.McpScopeItem{}
+		}
 		out = append(out, dtotenant.MachineUserScopeItem{
-			ResourceID: res.ResourceID,
-			Name:       res.Name,
-			Audience:   res.Audience,
-			AppID:      res.AppID,
-			AppName:    res.AppName,
-			Scopes:     scopes,
+			ResourceID:         res.ResourceID,
+			Name:               res.Name,
+			Audience:           res.Audience,
+			AppID:              res.AppID,
+			AppName:            res.AppName,
+			Scopes:             scopes,
+			ResourceKind:       res.ResourceKind,
+			VerificationStatus: res.VerificationStatus,
+			ScopeCatalog:       scopeCatalog,
 		})
+	}
+	return out, nil
+}
+
+// loadTenantAPIResourceScopeCatalog 批量读取目录中 MCP 资源的 iam_api_resource_scope 目录
+// （含 disabled；按 code 排序）。api 资源不返回 scope 目录（空数组，前端沿用旧手输 + 内置建议）。
+//
+// 该表 tenant_id = 资源归属租户（owner tenant），与当前租户可能不同（例如本租户订阅的
+// 其他租户 MCP 资源），因此必须显式跨租户读（resource_id 已由目录限定，不跨资源误读）。
+func loadTenantAPIResourceScopeCatalog(ctx context.Context, db gormdao.DBGetter, catalog []tenantAPIResourceCatalogItem) (map[string][]dtotenant.McpScopeItem, error) {
+	out := make(map[string][]dtotenant.McpScopeItem)
+	mcpIDs := make([]string, 0, len(catalog))
+	for _, res := range catalog {
+		if res.ResourceKind == model.APIResourceKindMCP {
+			mcpIDs = append(mcpIDs, res.ResourceID)
+		}
+	}
+	if len(mcpIDs) == 0 {
+		return out, nil
+	}
+	rows, err := dao.NewAPIResourceScopeDao(dao.WithDBGetter(db)).GetListByCond(
+		dbclient.CrossTenantContext(ctx), &dao.APIResourceScopeCond{ResourceIDs: mcpIDs})
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.ResourceID] = append(out[row.ResourceID], mcpScopeItemOf(row))
+	}
+	for id := range out {
+		sortScopes(out[id])
 	}
 	return out, nil
 }
@@ -256,13 +298,15 @@ func loadTenantAPIResourceCatalog(ctx context.Context, db gormdao.DBGetter, tena
 			continue
 		}
 		out = append(out, tenantAPIResourceCatalogItem{
-			ResourceID: res.ID,
-			Name:       res.Name,
-			Audience:   res.Audience,
-			AppID:      res.AppID,
-			AppName:    appNameByID[res.AppID],
-			Status:     res.Status,
-			Builtin:    res.AppID == "",
+			ResourceID:         res.ID,
+			Name:               res.Name,
+			Audience:           res.Audience,
+			AppID:              res.AppID,
+			AppName:            appNameByID[res.AppID],
+			Status:             res.Status,
+			Builtin:            res.AppID == "",
+			ResourceKind:       res.ResourceKind,
+			VerificationStatus: res.VerificationStatus,
 		})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -275,11 +319,13 @@ func loadTenantAPIResourceCatalog(ctx context.Context, db gormdao.DBGetter, tena
 }
 
 type tenantAPIResourceCatalogItem struct {
-	ResourceID string
-	Name       string
-	Audience   string
-	AppID      string
-	AppName    string
-	Status     model.APIResourceStatus
-	Builtin    bool
+	ResourceID         string
+	Name               string
+	Audience           string
+	AppID              string
+	AppName            string
+	Status             model.APIResourceStatus
+	Builtin            bool
+	ResourceKind       model.APIResourceKind
+	VerificationStatus model.APIResourceVerificationStatus
 }

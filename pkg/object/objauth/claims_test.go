@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/morehao/ark-iam/contract"
 )
 
 // TestOIDCPrivateClaimsRoundTrip 锁死签发侧（map 产物）与消费侧（ParseWithClaims 反序列化）
@@ -103,7 +105,12 @@ func TestTokenClaimsHelpers(t *testing.T) {
 		t.Error("person token should not be machine")
 	}
 
-	machineTC := &TokenClaims{RegisteredClaims: jwt.RegisteredClaims{Subject: "client-1"}, TokenUsage: TokenUsageMachine}
+	// 机器身份由已验证的 token_profile 推导（resource_client_credentials）：
+	// sub=sa:<iam_user.id>、token_profile 显式设置。
+	machineTC := &TokenClaims{
+		RegisteredClaims: jwt.RegisteredClaims{Subject: "sa:user-1"},
+		TokenProfile:     contract.TokenProfileResourceClientCredentials,
+	}
 	if got := machineTC.PersonID(); got != "" {
 		t.Errorf("machine PersonID got %s want 0", got)
 	}

@@ -6,21 +6,26 @@ package app
 
 import (
 	"context"
-	"sync"
-	"time"
 	"crypto/rsa"
 	"fmt"
 	"io"
+	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	gwconfig "github.com/morehao/ark-iam/apps/gateway/config"
 	"github.com/morehao/ark-iam/contract"
 	"github.com/morehao/ark-iam/pkg/appassembly"
+	"github.com/morehao/ark-iam/pkg/appassembly/mcp"
+	"github.com/morehao/ark-iam/pkg/appassembly/mcp/tenantdirectory"
+	"github.com/morehao/ark-iam/pkg/appassembly/mcp/tenantmcpadmin"
+	"github.com/morehao/ark-iam/pkg/appassembly/mcp/tenantoauthgov"
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/hostroutecache"
 	"github.com/morehao/ark-iam/pkg/middleware"
 	"github.com/morehao/ark-iam/pkg/seed"
 	"github.com/morehao/ark-iam/sdk/rp"
+	"github.com/morehao/golib/dbaccess/gormdao"
 	"github.com/morehao/golib/glog"
 )
 
@@ -47,6 +52,7 @@ func Routers(engine *gin.Engine) (io.Closer, error) {
 
 	cfg := appassembly.FromPkgConfig(gwconfig.Conf, nil /* 全量 */, "", "")
 	cfg.VerifierBuilder = verifierBuilder
+	cfg.ResourceVerifierBuilder = resourceVerifierBuilder
 	cfg.KeysFromURL = keysFromURL
 	cfg.KeysFromSet = keysFromSet
 
@@ -92,7 +98,36 @@ func Routers(engine *gin.Engine) (io.Closer, error) {
 		_ = application.Close()
 		return nil, fmt.Errorf("[%s] MountDirectory fail: %w", AppName, err)
 	}
+	// /mcp/v1 薄 MCP server（E1 tenant-directory + E2 tenant-oauth-governance / tenant-mcp-resource-admin）：
+	// 独立路由组，不挂 /v1 业务组、不挂 OIDCAuth / RequireAppAccess、不进 OIDC/OAuth discovery；
+	// 只经 sdk/rp.ResourceVerifier 验签（per-tool required scope 来自各 Tool.Scopes）。
+	if err := application.MountMCP(engine, mcpResources(application.DBGetter())...); err != nil {
+		stopMetrics()
+		_ = application.Close()
+		return nil, fmt.Errorf("[%s] MountMCP fail: %w", AppName, err)
+	}
 	return &metricsCloser{stop: stopMetrics, inner: application}, nil
+}
+
+// mcpResources 返回 /mcp/v1 挂载的全部 MCP resource（设计「MCP 对外清单（最终）」3 个 resource /
+// 15 个工具）：E1 tenant-directory + E2 tenant-oauth-governance、tenant-mcp-resource-admin。
+// db 传 gateway 的 application.DBGetter()（E2 工具直调既有 svctenant service 时需要）。
+func mcpResources(db gormdao.DBGetter) []mcp.Resource {
+	// 内置 /mcp/v1 三个资源显式接受两种资源 profile：
+	//   - resource_delegated：用户经同意流程委托；
+	//   - resource_client_credentials：管理员已授资源 scope 的服务账号。
+	// 逐资源 opt-in（不是全局默认放开）；服务层的管理员能力等 L2 判断原样生效。
+	accepted := func() []contract.TokenProfile {
+		return []contract.TokenProfile{
+			contract.TokenProfileResourceDelegated,
+			contract.TokenProfileResourceClientCredentials,
+		}
+	}
+	return []mcp.Resource{
+		{Name: tenantdirectory.ResourceName, Tools: tenantdirectory.Tools(), AcceptedTokenProfiles: accepted()},
+		{Name: tenantoauthgov.ResourceName, Tools: tenantoauthgov.Tools(db), AcceptedTokenProfiles: accepted()},
+		{Name: tenantmcpadmin.ResourceName, Tools: tenantmcpadmin.Tools(db), AcceptedTokenProfiles: accepted()},
+	}
 }
 
 // startHostResolveMetricsLogger 启动一个后台goroutine，每 60s 打印一次 Host 解析计数器快照。
@@ -130,6 +165,16 @@ func (c *metricsCloser) Close() error {
 }
 
 // verifierBuilder 用 sdk/rp 构造 contract.Verifier（装配层注入，pkg 不 import sdk）。
+//
+// 有 audiences 的调用（console 组按 app 收紧 aud、directory 域用 conf.OIDC.Audiences）
+// 显式接受「legacy + resource_client_credentials」：服务账号 client_credentials token
+// 换为 token_profile=resource_client_credentials 后，OIDCAuth 中间件仍需能验签（M11）。
+// 通用 Verifier 默认只 legacy、不自动接受新 profile，故必须显式写出完整集合。
+//
+// 无 audiences 的调用（auth 自身 /v1/auth/* 业务组：appassembly.authVerifierBuilder
+// 以 audiences=nil 调本函数）不能带上资源 profile——sdk/rp 的 expectedTokenProfiles
+// 要求资源 profile 必须配 WithAudiences（否则每次 Verify 都 ErrVerifierConfig → 全 401）；
+// 该组机器 token 由 machine token boundary 拦。门控与 apps/auth 的 verifierBuilder 一致。
 func verifierBuilder(ks contract.KeySource, issuer string, audiences []string) contract.Verifier {
 	var opts []rp.VerifierOption
 	if issuer != "" {
@@ -137,8 +182,27 @@ func verifierBuilder(ks contract.KeySource, issuer string, audiences []string) c
 	}
 	if len(audiences) > 0 {
 		opts = append(opts, rp.WithAudiences(audiences...))
+		opts = append(opts, rp.WithTokenProfiles(
+			contract.TokenProfileLegacy, contract.TokenProfileResourceClientCredentials))
 	}
 	return rp.NewVerifier(ks, opts...)
+}
+
+// resourceVerifierBuilder 用 sdk/rp 构造 MCP resource 专用验签器（装配层注入，pkg 不 import sdk）。
+//
+// 默认只接受 token_profile=resource_delegated 的令牌（唯一 aud == resource、typ=at+jwt、必填 claim）；
+// acceptedProfiles 由 Resource.AcceptedTokenProfiles 逐资源显式声明，传 rp.WithAcceptedTokenProfiles
+// （空则不传该 option，保持默认 delegated）。requiredScopes 经 WithResourceRequiredScopes 绑进
+// verifier：缺任一 → contract.ErrMissingScope（MCP runtime 映射为 403 insufficient_scope，不是 401）。
+func resourceVerifierBuilder(ks contract.KeySource, issuer, resource string, requiredScopes []string, acceptedProfiles []contract.TokenProfile) (contract.Verifier, error) {
+	opts := make([]rp.ResourceVerifierOption, 0, 2)
+	if len(requiredScopes) > 0 {
+		opts = append(opts, rp.WithResourceRequiredScopes(requiredScopes...))
+	}
+	if len(acceptedProfiles) > 0 {
+		opts = append(opts, rp.WithAcceptedTokenProfiles(acceptedProfiles...))
+	}
+	return rp.NewResourceVerifier(ks, issuer, resource, opts...)
 }
 
 // keysFromURL 用 sdk/rp 从远程 JWKS URL 构造 KeySource。

@@ -7,6 +7,7 @@
 package contract
 
 import (
+	"encoding/json"
 	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -21,10 +22,51 @@ const (
 	TokenUsageMachine TokenUsage = "machine"
 )
 
+// TokenProfile 是 access token 的签发 profile（私有 claim token_profile 的取值）。
+//
+// 单 issuer 下旧 OIDC / 服务账号令牌与新 MCP 用户委托令牌共用同一 issuer、同一把
+// 签名密钥，甚至可能有相同 aud；仅凭 aud 不能区分两类令牌。旧令牌不携带
+// token_profile（等价于 legacy），resource_delegated 令牌必须显式携带该 claim。
+type TokenProfile string
+
+const (
+	// TokenProfileLegacy 是既有 OIDC / 服务账号 access token 的 profile。
+	// 旧令牌没有 token_profile claim，按 legacy 处理（签发侧无需回填旧令牌格式）。
+	TokenProfileLegacy TokenProfile = "legacy"
+	// TokenProfileResourceDelegated 是 MCP 用户委托授权签发的资源 access token 的 profile。
+	// 该 profile 的令牌必须使用 RFC 9068 JWT profile（header typ=at+jwt）并满足
+	// tenant_id / user_id（租户成员）/ 自然人 subject / scope 等资源侧必需 claim。
+	TokenProfileResourceDelegated TokenProfile = "resource_delegated"
+	// TokenProfileResourceClientCredentials 是服务账号经 OAuth Client Credentials
+	// （grant_type=client_credentials）签发的资源 access token 的 profile。
+	// 该 profile 的令牌必须使用 RFC 9068 JWT profile（header typ=at+jwt），主体是
+	// 服务账号（sub=sa:<iam_user.id>），带 tenant_id / client_id / scope；
+	// 不写 token_usage、不写 person_id；不要求 token_usage。
+	TokenProfileResourceClientCredentials TokenProfile = "resource_client_credentials"
+)
+
+// IsValid 报告 p 是否为契约已知的 profile。空值表示"未声明"（等价 legacy），
+// 不由本方法判定；调用方应结合 EffectiveTokenProfile 使用。
+func (p TokenProfile) IsValid() bool {
+	return p == TokenProfileLegacy || p == TokenProfileResourceDelegated || p == TokenProfileResourceClientCredentials
+}
+
+// IsResourceProfile 报告 p 是否为「资源 access token」的 profile：
+// resource_delegated 或 resource_client_credentials。两种资源 profile 共用
+// typ=at+jwt / iss 精确 / aud 唯一 / scope 非空等资源侧不变量，但主体语义不同
+// （自然人委托 vs 服务账号），验签入口必须以显式 profile 集合选定接受面；
+// legacy（含没有 token_profile claim 的旧令牌）永远不是资源 profile。
+func (p TokenProfile) IsResourceProfile() bool {
+	return p == TokenProfileResourceDelegated || p == TokenProfileResourceClientCredentials
+}
+
 // claim 名常量：签发与校验两侧共用，禁止在任何一侧裸写字面量。
 const (
 	// ClaimTokenUsage 是 token 用途 claim 名。
 	ClaimTokenUsage = "token_usage"
+	// ClaimTokenProfile 是 token profile claim 名（取值见 TokenProfile）。
+	// 旧令牌没有该 claim；resource_delegated 令牌必须显式携带。
+	ClaimTokenProfile = "token_profile"
 	// ClaimTenantID 是租户 claim 名。
 	ClaimTenantID = "tenant_id"
 	// ClaimUserID 是用户 claim 名（值为 user.id，审计主键）。
@@ -40,6 +82,16 @@ const (
 	ClaimGroups = "groups"
 	// ClaimPersonID 是自然人标识 claim 名（扩展声明；access token 默认集的一部分）。
 	ClaimPersonID = "person_id"
+)
+
+// JOSE 头与 RFC 9068 access token 的 typ 取值（不是 claim；位于 JWT header）。
+const (
+	// HeaderTyp 是 JOSE 头中的类型字段名。
+	HeaderTyp = "typ"
+	// AccessTokenTyp 是 RFC 9068 JWT access token 推荐的 typ 头取值。
+	AccessTokenTyp = "at+jwt"
+	// AccessTokenTypMediaType 是 RFC 9068 允许的带 media type 前缀的 typ 头取值。
+	AccessTokenTypMediaType = "application/at+jwt"
 )
 
 // PersonSubjectPrefix 是 OIDC sub 中自然人标识的前缀（如 person:0198d5f6-xxxx）。
@@ -92,7 +144,13 @@ func ParseServiceAccountSubject(subject string) (string, bool) {
 type TokenClaims struct {
 	jwt.RegisteredClaims
 	TokenUsage TokenUsage `json:"token_usage,omitempty"`
-	TenantID   string     `json:"tenant_id,omitempty"`
+	// TokenProfile 是 access token 的签发 profile（token_profile）。
+	// 旧令牌不携带该 claim（为空），空值按 legacy 处理；resource_delegated 令牌必须显式携带。
+	TokenProfile TokenProfile `json:"token_profile,omitempty"`
+	// tokenProfileExplicit 记录 wire 上是否显式出现 token_profile（含空字符串），
+	// 用于区分"旧令牌没有该 claim"（legacy）与"显式空值/非法值"（未知 profile，fail-closed）。
+	tokenProfileExplicit bool
+	TenantID             string `json:"tenant_id,omitempty"`
 	// UserID 是 user.id（租户成员主键），审计口径与 IAM 自身
 	// created_by/updated_by 一致。人令牌由签发侧按 (tenant_id, person_id) 填，
 	// 机器令牌为机器账号（user）主键。
@@ -111,11 +169,41 @@ type TokenClaims struct {
 	Groups []string `json:"groups,omitempty"`
 }
 
+// UnmarshalJSON 在默认字段解码的基础上记录 token_profile 是否显式出现在 wire 上。
+//
+// 旧令牌没有 token_profile claim（应归为 legacy）；但显式 `"token_profile":""` 或
+// 未知值属于非法 profile，不能被当成"没有 claim"而放行（fail-closed）。
+func (c *TokenClaims) UnmarshalJSON(data []byte) error {
+	type tokenClaimsAlias TokenClaims
+	aux := &struct {
+		*tokenClaimsAlias
+		TokenProfile json.RawMessage `json:"token_profile"`
+	}{tokenClaimsAlias: (*tokenClaimsAlias)(c)}
+	if err := json.Unmarshal(data, aux); err != nil {
+		return err
+	}
+	if len(aux.TokenProfile) == 0 {
+		c.TokenProfile = ""
+		c.tokenProfileExplicit = false
+		return nil
+	}
+	var raw string
+	if err := json.Unmarshal(aux.TokenProfile, &raw); err != nil {
+		return err
+	}
+	c.TokenProfile = TokenProfile(raw)
+	c.tokenProfileExplicit = true
+	return nil
+}
+
 // OIDCPrivateClaims 把强类型编码为 op.Storage 需要的扁平 map（签发侧复用）。
 func (c TokenClaims) OIDCPrivateClaims() map[string]any {
-	m := make(map[string]any, 8)
+	m := make(map[string]any, 9)
 	if c.TokenUsage != "" {
 		m[ClaimTokenUsage] = c.TokenUsage
+	}
+	if c.TokenProfile != "" {
+		m[ClaimTokenProfile] = c.TokenProfile
 	}
 	if c.TenantID != "" {
 		m[ClaimTenantID] = c.TenantID
@@ -155,9 +243,27 @@ func (c *TokenClaims) PersonID() string {
 	return pid
 }
 
-// IsMachine 判断该 token 是否为机器凭证签发。
+// IsMachine 判断该 token 是否为机器身份签发（服务账号经 client_credentials）。
+//
+// 判据由已验证的 token_profile 推导：只有 token_profile=resource_client_credentials 的
+// 令牌是机器凭证（token_usage 不再是判据；新 profile 的机器令牌不写 token_usage）。
+// 旧 legacy 服务账号令牌（token_usage=machine）不是此契约下的机器身份——它归 legacy，
+// 资源侧按 ErrTokenProfileMismatch 拒绝，不再进入任何 machine 判定。
 func (c *TokenClaims) IsMachine() bool {
-	return c != nil && c.TokenUsage == TokenUsageMachine
+	return c != nil && c.EffectiveTokenProfile() == TokenProfileResourceClientCredentials
+}
+
+// EffectiveTokenProfile 返回令牌的有效 profile：没有 token_profile claim 的旧令牌
+// 按 legacy 处理；显式 legacy 也归为 legacy；显式空字符串与其它值原样返回
+// （IsValid() 为 false，由校验方按未知 profile 拒绝）。
+func (c *TokenClaims) EffectiveTokenProfile() TokenProfile {
+	if c == nil {
+		return TokenProfileLegacy
+	}
+	if c.TokenProfile == "" && !c.tokenProfileExplicit {
+		return TokenProfileLegacy
+	}
+	return c.TokenProfile
 }
 
 // HasPerson 判断是否有自然人 sub（区别于机器凭证）。

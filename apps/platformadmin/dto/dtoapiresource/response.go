@@ -10,8 +10,14 @@ type APIResourceListItem struct {
 	AppName       string                  `json:"appName"`       // 绑定应用名
 	Status        model.APIResourceStatus `json:"status"`        // 状态
 	Builtin       bool                    `json:"builtin"`       // 是否内置 app-less 资源
-	CreatedAt     int64                   `json:"createdAt"`     // 创建时间(unix秒)
-	UpdatedAt     int64                   `json:"updatedAt"`     // 更新时间(unix秒)
+	// ResourceKind 资源种类（api/mcp；缺省 api）
+	ResourceKind model.APIResourceKind `json:"resourceKind"`
+	// VerificationStatus 域名控制权验证状态（pending/verified/failed）
+	VerificationStatus model.APIResourceVerificationStatus `json:"verificationStatus"`
+	// ScopeCount 该资源已定义的未删除 scope 数（含停用；列表回显用）
+	ScopeCount int   `json:"scopeCount"`
+	CreatedAt  int64 `json:"createdAt"` // 创建时间(unix秒)
+	UpdatedAt  int64 `json:"updatedAt"` // 更新时间(unix秒)
 }
 
 type APIResourceListResp struct {

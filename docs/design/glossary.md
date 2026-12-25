@@ -32,7 +32,7 @@
 | 域名用途 ✅ | Domain Usage | `domain.domain_usage`：`login`（登录宿主，可作 issuer / 302 target）/ `email`（邮箱域发现，只登记、不路由不签发）/ `both`。`primary` 必须是 `login` 或 `both`；`email` 用途**只允许 `discovery` 角色**（纯邮箱域发现），其激活**可跳过 `tls_ready`**（`verified` 即可） |
 | 域名状态 ✅ | Domain Status | `domain.status` **单一状态机**，7 态：`draft` 已占 host 未验证 / `verified` 域控证明通过 / `tls_ready` 证书就绪 / `active` 唯一可用态（primary 可签发、login/both alias 可 302）/ `disabled` 停止解析与签发，可恢复 / `retired` 墓碑（仍占用 host）/ `released` 释放终态（host 可重新登记）。状态只走动作端点（`verify`/`tls-ready`/`activate`/`switch-primary`/`disable`/`enable`/`retire`/`release`），域名没有通用 `PUT`；`DELETE` 只受理未上线（`draft`/`verified`/`tls_ready`）→ `released` 的取消 |
 | 域名变更版本号 ✅ | `domain_epoch` | `iam_tenant.domain_epoch`：域名/issuer 变更版本号，域名或 issuer 变更时同事务 `+1`，作为该租户域名配置的变更序号 |
-| issuer ✅ | Issuer | OP 的身份标识，也是令牌 `iss`。两种形态互不混用：**平台/中央**取配置项 `oidc.issuer`（可以是 http、可以带端口，如 `http://localhost:8100/oidc`）；**D 租户**恒为 `https://<归一化域名>/oidc`（固定 https、无端口、无额外路径前缀）。D 的 issuer 由 active primary host 派生（`tenantdomain.DeriveIssuer`），写入 `tenant.issuer` 缓存；client 侧同样带 `issuer` 且创建后不可变，唯一键是 `(issuer, code)` |
+| issuer ✅ | Issuer | OP 的身份标识，也是令牌 `iss`。两种形态互不混用：**平台/中央**取配置项 `oidc.issuer`（可以是 http、可以带端口，如 `http://localhost:8100/oidc`）；**D 租户**恒为 `https://<归一化域名>/oidc`（固定 https、无端口、无额外路径前缀）。D 的 issuer 由 active primary host 派生（`tenantdomain.DeriveIssuer`），写入 `tenant.issuer` 缓存；client 侧同样带 `issuer` 且创建后不可变，唯一键是 `(issuer, code)`。**平台 issuer 同时承载旧 OIDC 与 MCP 资源委托授权（`resource_delegated` profile）**（同一签名密钥环、同一 `/oidc/keys`）；**D 租户 issuer 只承载既有 OIDC**，不发布 CIMD 能力声明、不提供 RFC 8414、不路由资源 profile |
 | 控制台绑定 ✅ | Console Binding | `iam_console_binding`：Host → 租户/issuer/client/audience/redirect 的**路由事实源**，列为 `host` × `kind` × `tenant_id` / `issuer` / `client_id` / `audience` / `redirect_uri`，另有 `status`。`kind` 三值 `platform`（平台控制台）/ `tenant`（D 租户控制台）/ `central`；`status` 三值 `draft`（建租中，不对外）/ `enable`（可用）/ `disable`（停用可恢复）。`(host, kind)` 唯一，因此同一 Host 可同时有 platform 与 tenant 两行表达同源双控制台；`tenant_id` 是真实租户 id（平台行 = 平台租户 id）。行由初始化引导（`kind=platform`）与建租 + primary activate（`kind=tenant`）产生，删除只能经 offboard 的 disable + 软删；保留 `tenant_id` 但**不登记**租户跳过表，读写走显式作用域 |
 | Host 绑定解析 ✅ | Host Binding Resolution | 按请求 `Host` 解析 issuer/client/audience 的运行时：**v3 已删除开关 `oidc.enableHostBinding`，解析在 gateway 组合根恒挂载、常开**（只有 gateway 组合根做 Host 解析，auth/platformadmin/tenantadmin 独立进程恒静态 issuer）。每请求解析一次——`iam_console_binding` 命中且 `status=enable` 则取其 issuer/client/audience；未命中再查 `iam_domain`：active alias → 302 到 target（仅 GET/HEAD，其它方法 405）、active primary 缺启用 binding → 404、其它状态 → 404、完全未知 Host → 404（不回退中央 issuer）；`/v1/platform/`、`/v1/rp/`、`/install/` 三个前缀仅 `kind` 为 platform/central 的 Host 可访问，D 租户 Host 访问一律 404。拓扑（公共 gateway + D 专用实例）由 `pinnedTenant`/`dedicatedD`/`hostBindingKillSwitch` 决定 |
 | 仅本 Host 的 Cookie ✅ | Host-only Cookie | 写 SSO 会话 Cookie 时不带 `Domain` 属性（配置项 `oidc.cookieDomain` 留空即此形态），浏览器只回传给**设置它的那一个 Host**。因此平台 Host 与 D 租户 Host 各自持有一份互不可见的 SSO 会话；只有显式配置 `cookieDomain` 到父域才会共享 |
@@ -61,7 +61,11 @@
 | 第一方应用 | First-party App | 平台自建但非内置的应用（`application.source=first_party`），可删除；首次引导不产生该来源，仅运维自建时出现 |
 | 第三方应用 | Third-party App | 外部接入应用（`application.source=third_party`）；控制台新建的应用恒为此类 |
 | 来源 | Source | 应用/客户端的归属与内置性（`source`：builtin/first_party/third_party）与角色的产生方式（`role.source`：builtin/custom） |
-| 回调地址 | Redirect URI | 授权码回传地址，**必须精确白名单匹配** |
+| 回调地址 | Redirect URI | 授权码回传地址，**必须精确白名单匹配**；MCP 资源 profile 的公共客户端另支持严格的 loopback 动态端口规则（见「loopback redirect」），旧 OIDC 不做放宽 |
+| 资源授权客户端 opt-in ✅ | `allow_resource_authorization` | `iam_application_client` 上的具名枚举（`enable`/`disable`，**默认 `disable`**）：预注册客户端必须显式为 `enable` 才能发起 MCP 资源委托授权；不影响旧 OIDC 的 `grant_types`/`require_pkce`/`redirect_uris`，也不接受 `client_credentials`。CIMD URL client 不走该列（资源 profile 由信任域 + 资源目录准入判定；旧 OIDC 另需 CIMD policy binding） |
+| 资源授权记录 ✅ | Resource Authorization Grant | `iam_oauth_grant` 一行：`(issuer, tenant_id, person_id, client_kind, client_id, resource_id)` 唯一。记录同意的 `scopes` 并集（含 `offline_access`）、`tenant_member_id`、`status`（`active`/`revoked`）、`version`、`revoked_by`（`user`/`tenant`/`platform`/`resource`/`member_removed`）、`granted_at`/`last_granted_at`/`revoked_at`/`last_used_at`。**`version` 是撤销版本**：重新同意、范围变更、撤销都 `+1`；换码/刷新在事务内核对 `status=active` 且 `version` 等于签发时快照，否则 `invalid_grant`。重新同意复用同一行（不新增第二行） |
+| 信任域 ✅ | Trust Domain | `iam_oauth_trust_domain` 一行（`domain` × `purpose` × `status`）：CIMD 解析的**来源 host 白名单**。`purpose=cimd` 且 `status=enable` 才允许抓取 URL `client_id` 的元数据文档；支持精确域名与 `*.example.com`（仅子域、不含 apex）；无行/停用即拒绝，不回落缓存 |
+| CIMD 策略绑定 ✅ | CIMD Policy Binding | `iam_oauth_cimd_policy` 一行：`client_id`（HTTPS URL）→ `application_client_id`（既有预注册客户端），`status=enable/disable`（无行/停用默认拒绝）。**仅用于旧 OIDC**：启用后旧 OIDC 才接受该 URL client，并把绑定 client 的 redirect_uris / grant_types / response_types / scopes / TTL 与 CIMD 文档声明**取交集**；绑定 client 必须 enable、issuer=平台 issuer、tenant/app 归属合规；强制 `token_endpoint_auth_method=none` + S256 PKCE。资源 profile 的 CIMD 不需要、也不受该策略行约束 |
 
 ## 五、协议与令牌
 
@@ -76,6 +80,18 @@
 | 访问令牌 | Access Token | 访问 API 的短期凭证（本系统为 RS256 JWT） |
 | ID 令牌 | ID Token | 携带用户身份声明的 JWT（本系统 10 分钟有效） |
 | 刷新令牌 | Refresh Token | 换取新访问令牌的长期凭证（哈希存储、支持轮换；按 `(issuer, token)` 定位） |
+| MCP | Model Context Protocol | 面向模型/代理工具调用的开放协议；MCP 资源服务器（`MCP resource server`）对外提供受保护的能力端点，用 OAuth 2.1 风格的授权流程取得用户委托的访问令牌。本系统的 MCP 支持只覆盖**用户委托授权**（不提供工具级权限、不做 DCR） |
+| 资源指示器 | `resource`（RFC 8707） | 授权请求与令牌请求中的**唯一**目标资源规范 URI（`aud` 的来源）；本系统要求恰好一个非空值，**字节精确**匹配已登记的 `iam_api_resource.audience`（不前缀、不大小写归一）。缺失/空/重复/多值 → `invalid_target`；mixing `openid` + `resource` → `invalid_request` |
+| 令牌 profile | `token_profile` | access token 的签发 profile 私有 claim：旧 OIDC 登录令牌**不携带**（等价 `legacy`）；`resource_delegated`（MCP 用户委托）与 `resource_client_credentials`（服务账号 `client_credentials`，T7 起）显式携带。同一 issuer、同一签名密钥下靠它区分令牌；`sdk/rp` 默认只接受 legacy，MCP 资源用 `ResourceVerifier`（缺省只 `resource_delegated`；`WithAcceptedTokenProfiles` 逐资源显式 opt-in 两 profile）。未知值一律拒绝 |
+| 资源委托令牌 | `resource_delegated` | `token_profile=resource_delegated` 的 MCP 用户委托 access token：JWT header `typ=at+jwt`（RFC 9068）；`iss`=平台 issuer；`aud` **唯一** = 资源 URI；`token_profile=resource_delegated`；`sub=person:<id>`；`tenant_id`（使用租户）、`user_id`（租户成员 `iam_user.id`）、`person_id`、非空 `scope`、`client_id`（预注册 `code` 或 CIMD URL）；TTL ≤ 900s；不含 `token_usage=machine`，不返回 ID Token / refresh 以外的 OIDC 令牌 |
+| RFC 8414 元数据 | OAuth 2.0 Authorization Server Metadata | `GET /.well-known/oauth-authorization-server/oidc`（= 前缀 + issuer.path）：与平台 OIDC Discovery **同一份字节**的元数据快照（`issuer`、端点、`authorization_response_iss_parameter_supported`、`client_id_metadata_document_supported`、`grant_types_supported` 含 `client_credentials`、`token_endpoint_auth_methods_supported` 含 `private_key_jwt`/`client_secret_basic` 等）；仅平台 issuer 提供，自定义域 Host 404 |
+| RFC 9207 `iss` | Authorization Response Issuer Identification | 授权响应（成功与错误）在 query 中回传 `iss` 参数，客户端必须与期望 issuer 精确比对以防 mix-up；本系统平台 issuer 的成功/错误响应（含 `prompt=none` 路径）都带 `iss` |
+| RFC 9068 JWT profile | `at+jwt` | access token 的 JWT profile：header `typ=at+jwt`（或 `application/at+jwt`），必需 `iss`/`exp`/`aud`/`sub`/`client_id`/`iat`/`jti`；本系统的 `resource_delegated` access token 固定使用它 |
+| CIMD | Client ID Metadata Document | URL 形式的 `client_id`（HTTPS 文档 URL）：客户端元数据由该 URL 所托管的 JSON 文档声明，无预注册 client 行、无 client secret（`token_endpoint_auth_method=none`）。资源 profile 用共享 `oauthclient` 解析（公网 HTTPS、`purpose=cimd` 信任域、`iam_oauth_cimd_client` 缓存、SSRF 防护、失败即拒），资源/scope 仍由目录决定；旧 OIDC 的 CIMD 还必须命中 `iam_oauth_cimd_policy` 并与绑定 client 取交集 |
+| PRM | Protected Resource Metadata（RFC 9728） | 由**资源服务器**（不是 IAM）发布的 `/.well-known/oauth-protected-resource` 元数据，声明 `resource` 与 `authorization_servers`（填平台 issuer）；MCP 客户端据此发现授权服务器。IAM 不托管 PRM 端点 |
+| loopback redirect | Loopback Interface Redirection（RFC 8252） | 原生公共客户端用 `http://127.0.0.1:<port>/<path>` 或 `http://[::1]:<port>/<path>` 接收授权码：**仅资源 profile 的公共客户端**允许端口变化；scheme/host/path/query 必须逐字节精确匹配，host 必须是 IP literal（`127.0.0.1` / `[::1]`，不接受 `localhost` / 其它 127/8），无 userinfo/fragment；仍强制 S256 PKCE。旧 OIDC 的 redirect 仍精确匹配、不支持动态端口 |
+| 同意令牌 | `consentToken` | 同意入口的一次性令牌（高熵随机串，Redis `oauthas:consent:<token>`，TTL 5 分钟）：绑定当前 SSO 会话 / 授权事务（`authRequestID`）/ scope 快照 / 过期时间。GET 页面可重复读取上下文、不消费；POST 用 `GETDEL` 原子消费，绑定不匹配、重放、过期一律 403。**仅服务端授权事务决定 scope，页面只能提交 `approve`/`deny`** |
+| grant（授权记录）✅ | Grant | 见上文「资源授权记录」：`iam_oauth_grant`（唯一键 + `version` + `revoked_by`）；协议侧对应 `iam_oauth_grant_request`（`request_id` ↔ `grant_id`，刷新族沿用同一 `request_id`）。撤销/版本变化使旧 refresh 族立即 `invalid_grant`；已签发离线 JWT 最晚到 `exp`（≤900s）失效 |
 | 声明 | Claim | 令牌/UserInfo 中关于主体的键值信息（`sub`/`iss`/`aud`/`tenant_id` 等） |
 | 范围 | Scope | 请求的权限范围（`openid`/`profile`/`email`…） |
 | PKCE | Proof Key for Code Exchange | 授权码证明密钥（S256），防授权码拦截 |
@@ -98,7 +114,7 @@
 | 用户-角色 ✅ | User-Role | 用户与角色的多对多关联（表 `user_role`）；属**授权层**——授权不产生可用性：写角色会在同事务**自动补**该应用下的准入（`source=role`），撤销角色**不**回撤准入；某用户能否使用该应用只由「准入」判定（见上） |
 | 角色-菜单 ✅ | Role-Menu | 角色可访问菜单的授权（表 `role_menu`）；属**授权层**，是**准入之后**的应用内可见范围，不参与「能否登录/使用该应用」的判定（见上「准入」） |
 
-> 业务资源级的细粒度权限（权限点 Scope / 资源 Resource / 角色-权限点 Role-Scope）**不属于 IAM 的授权模型**；P0 的 `iam_api_resource` / `iam_service_account_scope` 只承载机器 token 的 API 资源目录与 scope 授权（不是业务策略引擎），业务细粒度鉴权仍由各业务应用自行实现。
+> 业务资源级的细粒度权限（权限点 Scope / 资源 Resource / 角色-权限点 Role-Scope）**不属于 IAM 的授权模型**；IAM 只维护两类**令牌受众/scope 目录**：① 服务账号 `client_credentials` 的 `iam_api_resource` / `iam_service_account_scope`（机器令牌）；② MCP 用户委托授权的 `iam_api_resource`（`resource_kind=mcp`）/ `iam_api_resource_scope` / `iam_tenant_api_resource`（租户订阅）/ `iam_oauth_grant`（用户同意）。两者都只回答「能否给令牌、令牌带哪些 scope/aud」，**不替代**业务应用的细粒度鉴权（工具级权限、对象归属、租户内角色等仍由业务端自行实现）。
 
 ## 七、认证通道与凭证
 
@@ -110,9 +126,11 @@
 | 登录风控 | Login Guard | 失败次数窗口与锁定（默认 5 次/5 分钟/锁 15 分钟） |
 | 服务账号 ✅ | Service Account | 租户内的非人类主体（`iam_user.user_type=machine`，`person_id` 恒空、不可登录）；同时是 OAuth client：`client_id=sa_<iam_user.id>`、`sub=sa:<iam_user.id>` |
 | 服务账号凭据 ✅ | Service Account Credential | `iam_service_account_credential`：`client_secret`（32 字节随机 secret，库只存 SHA-256 摘要 + 前缀）或 `public_key`（公开 JWK + `keyAlgorithm`，走 private_key_jwt）；一 SA 多凭据并存，`expires_at` 必填（缺省 90 天、最大 365 天）、`last_used_at`、`revoked_at` |
-| API 资源 ✅ | API Resource | `iam_api_resource`：OAuth `resource`/`aud` 目录；`audience` 全局唯一（含软删）、大小写敏感、创建后不可改；`app_id` 空串 = app-less 资源（只做 scope 授权，如 `rpapi`、`iam_exchange`），非空 = app-bound（签发时走 `CheckUsable` 并产出 `groups`） |
+| API 资源 ✅ | API Resource | `iam_api_resource`：OAuth `resource`/`aud` 目录；`audience` 全局唯一（含软删）、大小写敏感、创建后不可改；`app_id` 空串 = app-less 资源（只做 scope 授权，如 `rpapi`、`iam_exchange`），非空 = app-bound（签发时走 `CheckUsable` 并产出 `groups`）。MCP 资源另带 `resource_kind=mcp`（仅 `mcp` 可被用户委托授权）、`owner_tenant_id`（资源归属租户）、`verification_status`（`pending`/`verified`/`failed`；`verified` 才能被授权）与同意页品牌字段（`description`/`logo_url`/`terms_url`/`privacy_url`）；审批/启用由管理面写入，不做启动期 seed |
+| 资源 scope ✅ | API Resource Scope | `iam_api_resource_scope`：某 MCP 资源下可授 scope 定义（`resource_id` + `code` + `name`/`description` + `status`，租户作用域列 = 资源归属租户 `owner_tenant_id` 所在租户）。scope token 由资源 owner 维护；停用/删除的 scope 不再授予，grant 中已停用 scope 不续签 |
+| 租户资源订阅 ✅ | Tenant API Resource Subscription | `iam_tenant_api_resource`：租户对某 MCP 资源的订阅（`tenant_id` + `resource_id` + `status=enable/disable`）。资源归属租户自用免订阅；其他租户必须持有启用订阅才能被授权/换码/刷新（取消订阅后旧 refresh 立即 `invalid_grant`） |
 | scope 授权 ✅ | Service Account Scope | `iam_service_account_scope`：按 `(服务账号, API 资源)` 授予的 scope 集合（一 scope 一行，全量替换物理 DELETE + INSERT）；请求的 `scope` 必须是它的子集 |
-| 机器令牌 ✅ | Machine Token | 带 `token_usage=machine` 的令牌，由**服务账号** `client_credentials`（`client_secret` / `private_key_jwt`）签发；`sub=sa:<iam_user.id>`、`client_id=sa_<iam_user.id>`、`aud=resource.audience`、`scope`，app-bound 带 `groups`；TTL 900s、无 refresh token |
+| 机器令牌 ✅ | Machine Token | 带 `token_profile=resource_client_credentials` 的令牌，由**服务账号** `client_credentials`（`client_secret` / `private_key_jwt`）签发；`sub=sa:<iam_user.id>`、`client_id=sa_<iam_user.id>`、`aud=resource.audience`、`scope`，app-bound 带 `groups`；header `typ=at+jwt`、TTL 900s、无 refresh token；**不写 `token_usage`**（`Identity.IsMachine` 由已验证 profile 推导） |
 | `groups` ✅ | Groups | 服务账号在 `aud` 对应应用内的角色 code 去重集合（JSON `[]string`，字典序）；仅 app-bound 资源出现，空集合省略，custom role 不出现；用 `Identity.HasGroup` / `RequireScopeAndGroup` 判定 |
 | 通道 A ✅ | Channel A: Self-Serve Signup | 自助注册自然人并开通自己的租户（`POST /oidc/registerPerson` → `POST /oidc/createTenant`），注册人成为该租户**拥有者**（`user.owner_type=owner`）；门禁是应用级 `application.allow_person_create_tenant`（非全局开关） |
 | 通道 B ✅ | Channel B: Join by Invite | 已登录用户凭邀请码加入**已有**租户（`POST /v1/auth/joinTenant`），加入者恒为**普通成员**；门禁是应用级 `application.allow_join_by_invite` 加邀请单自身有效——详见 [system-design.md](system-design.md) §5.1 |

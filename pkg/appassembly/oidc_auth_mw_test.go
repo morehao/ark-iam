@@ -102,6 +102,26 @@ func makeOIDCTokenWithUser(t *testing.T, key *rsa.PrivateKey, sub, tokenUsage, u
 	return signTestToken(t, key, claims)
 }
 
+// makeOIDCMachineToken 签发新契约的机器令牌（服务账号 client_credentials）：
+// token_profile=resource_client_credentials、sub=sa:<id>、tenant_id、client_id、user_id、
+// scope 非空；不写 token_usage / person_id（新契约下 IsMachine 由 profile 推导）。
+func makeOIDCMachineToken(t *testing.T, key *rsa.PrivateKey, saID, userID, scopes string) string {
+	t.Helper()
+	claims := jwt.MapClaims{
+		"sub":           contract.BuildServiceAccountSubject(saID),
+		"tenant_id":     "1",
+		"client_id":     "sa_" + saID,
+		"user_id":       userID,
+		"aud":           "test-client",
+		"iss":           "http://localhost:8099/oidc",
+		"scope":         scopes,
+		"token_profile": string(contract.TokenProfileResourceClientCredentials),
+		"exp":           time.Now().Add(time.Hour).Unix(),
+		"iat":           time.Now().Unix(),
+	}
+	return signTestToken(t, key, claims)
+}
+
 func setupRouter(t *testing.T, validate func(ctx context.Context, personID, sessionID string, isMachineToken bool) bool) (*gin.Engine, *rsa.PrivateKey) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
@@ -197,7 +217,8 @@ func TestOIDCSSOValidationAllowsActiveSession(t *testing.T) {
 }
 
 func TestOIDCSSOValidationMachineTokenBypassesRevokedSession(t *testing.T) {
-	// 机器令牌（token_usage=machine）通过 SSO 校验器时即使自然人的浏览器会话已撤销也放行。
+	// 机器令牌（token_profile=resource_client_credentials）通过 SSO 校验器时即使自然人的
+	// 浏览器会话已撤销也放行（IsMachine 由已验证 profile 推导）。
 	// 校验器按生产契约（app.go）对机器令牌直接 short-circuit 返回 true。
 	// 非机器 person 分支会反查租户用户：注册空 user 表，令 (tenant=1,person=88) 反查为空 → 401。
 	_ = newOIDCAuthTestDB(t)
@@ -207,13 +228,13 @@ func TestOIDCSSOValidationMachineTokenBypassesRevokedSession(t *testing.T) {
 		return isMachineToken // 非机器令牌返回 false（会话撤销），机器令牌放行
 	})
 
-	// 机器令牌：即便自然人会话被撤销也应 200
+	// 机器令牌：即便自然人会话被撤销也应 200（机器无自然人主体，personID 为空）
 	req := httptest.NewRequest(http.MethodGet, "/v1/test", nil)
-	req.Header.Set("Authorization", "Bearer "+makeOIDCToken(t, key, "person:88", "machine"))
+	req.Header.Set("Authorization", "Bearer "+makeOIDCMachineToken(t, key, "88", "sa-user-88", "directory.read"))
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusOK, w.Code)
-	assert.Contains(t, w.Body.String(), `"personID":"88"`)
+	assert.Contains(t, w.Body.String(), `"userID":"sa-user-88"`)
 
 	// 非机器令牌：会话撤销应 401
 	req2 := httptest.NewRequest(http.MethodGet, "/v1/test", nil)
@@ -374,7 +395,7 @@ func TestOIDCMachineTokenCarriesUserID(t *testing.T) {
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/test", nil)
-	req.Header.Set("Authorization", "Bearer "+makeOIDCTokenWithUser(t, key, "ak_1234567", "machine", "owner-9"))
+	req.Header.Set("Authorization", "Bearer "+makeOIDCMachineToken(t, key, "1234567", "owner-9", "directory.read"))
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 

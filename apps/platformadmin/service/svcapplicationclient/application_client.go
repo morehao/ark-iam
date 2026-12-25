@@ -95,6 +95,25 @@ func normalizeClientAuthTimeClaimPolicy(policy model.ClientAuthTimeClaimPolicy) 
 	return policy
 }
 
+// isValidClientResourceAuthorizationPolicy 校验资源委托授权启用位：空串=未提供（create 按 disable，
+// update 表示不修改），非空必须命中枚举白名单。
+func isValidClientResourceAuthorizationPolicy(policy model.ClientResourceAuthorizationPolicy) bool {
+	switch policy {
+	case "", model.ClientResourceAuthorizationPolicyEnable, model.ClientResourceAuthorizationPolicyDisable:
+		return true
+	default:
+		return false
+	}
+}
+
+// normalizeClientResourceAuthorizationPolicy 把未提供的启用位（空串）归一为 disable。
+func normalizeClientResourceAuthorizationPolicy(policy model.ClientResourceAuthorizationPolicy) model.ClientResourceAuthorizationPolicy {
+	if policy == "" {
+		return model.ClientResourceAuthorizationPolicyDisable
+	}
+	return policy
+}
+
 // isValidTokenEndpointAuthMethod 校验令牌端点认证方式：空串表示「创建时取列默认 / 更新时不修改」，
 // 非空必须命中白名单常量。校验归 service（AGENTS.md 硬规则 3）：非法值不允许落库——
 // 未知取值会在 oidcop 侧落到 fail-closed 的 private_key_jwt 分支，使客户端静默不可用。
@@ -203,6 +222,10 @@ func (svc *oAuthClientSvc) Create(ctx context.Context, req *dtoapplicationclient
 		glog.Errorf(ctx, "[svcapplicationclient.Create] 非法 auth_time 策略, req:%s", gutil.ToJsonString(req))
 		return nil, code.GetError(code.ApplicationClientCreateError)
 	}
+	if !isValidClientResourceAuthorizationPolicy(req.AllowResourceAuthorization) {
+		glog.Errorf(ctx, "[svcapplicationclient.Create] 非法 allowResourceAuthorization 策略, req:%s", gutil.ToJsonString(req))
+		return nil, code.GetError(code.ApplicationClientCreateError)
+	}
 	// 认证方式留空取列默认（client_secret_basic）；非空必须是白名单值。
 	if !isValidTokenEndpointAuthMethod(req.TokenEndpointAuthMethod) {
 		glog.Errorf(ctx, "[svcapplicationclient.Create] 非法令牌端点认证方式, req:%s", gutil.ToJsonString(req))
@@ -233,28 +256,29 @@ func (svc *oAuthClientSvc) Create(ctx context.Context, req *dtoapplicationclient
 	// 禁止从 body 信任 issuer：此处只取服务端请求 ctx 的 issuer。
 	issuer, _ := oidcctx.IssuerFromContext(ctx)
 	insertEntity := &model.ApplicationClientEntity{
-		TenantID:                dbclient.TenantIDFromContext(writeCtx),
-		AppID:                   req.AppID,
-		Code:                    req.Code,
-		Issuer:                  issuer,
-		Name:                    req.Name,
-		RedirectURIs:            model.RedirectURIList(emptyIfNil(req.RedirectURIs)),
-		PostLogoutRedirectURIs:  model.PostLogoutRedirectURIList(emptyIfNil(req.PostLogoutRedirectURIs)),
-		BackChannelLogoutURI:    req.BackChannelLogoutURI,
-		LoginPageURL:            strings.TrimSpace(req.LoginPageURL),
-		NoAppAccessPageURL:      strings.TrimSpace(req.NoAppAccessPageURL),
-		LoggedOutPageURL:        strings.TrimSpace(req.LoggedOutPageURL),
-		GrantTypes:              model.GrantTypeList(emptyIfNil(req.GrantTypes)),
-		ResponseTypes:           toResponseTypeList(req.ResponseTypes),
-		TokenEndpointAuthMethod: req.TokenEndpointAuthMethod,
-		AllowedOrigins:          model.AllowedOriginList(emptyIfNil(req.AllowedOrigins)),
-		RequirePKCE:             normalizeClientPKCEPolicy(req.RequirePKCE),
-		RequireAuthTime:         normalizeClientAuthTimeClaimPolicy(req.RequireAuthTime),
-		DefaultScopes:           model.DefaultScopeList(emptyIfNil(req.DefaultScopes)),
-		AccessTokenTTL:          req.AccessTokenTTL,
-		RefreshTokenTTL:         req.RefreshTokenTTL,
-		Source:                  model.ApplicationClientSourceThirdParty, // 控制台创建的客户端恒为第三方接入
-		CreatedBy:               req.Operator.UserID,
+		TenantID:                   dbclient.TenantIDFromContext(writeCtx),
+		AppID:                      req.AppID,
+		Code:                       req.Code,
+		Issuer:                     issuer,
+		Name:                       req.Name,
+		RedirectURIs:               model.RedirectURIList(emptyIfNil(req.RedirectURIs)),
+		PostLogoutRedirectURIs:     model.PostLogoutRedirectURIList(emptyIfNil(req.PostLogoutRedirectURIs)),
+		BackChannelLogoutURI:       req.BackChannelLogoutURI,
+		LoginPageURL:               strings.TrimSpace(req.LoginPageURL),
+		NoAppAccessPageURL:         strings.TrimSpace(req.NoAppAccessPageURL),
+		LoggedOutPageURL:           strings.TrimSpace(req.LoggedOutPageURL),
+		GrantTypes:                 model.GrantTypeList(emptyIfNil(req.GrantTypes)),
+		ResponseTypes:              toResponseTypeList(req.ResponseTypes),
+		TokenEndpointAuthMethod:    req.TokenEndpointAuthMethod,
+		AllowedOrigins:             model.AllowedOriginList(emptyIfNil(req.AllowedOrigins)),
+		RequirePKCE:                normalizeClientPKCEPolicy(req.RequirePKCE),
+		RequireAuthTime:            normalizeClientAuthTimeClaimPolicy(req.RequireAuthTime),
+		AllowResourceAuthorization: normalizeClientResourceAuthorizationPolicy(req.AllowResourceAuthorization),
+		DefaultScopes:              model.DefaultScopeList(emptyIfNil(req.DefaultScopes)),
+		AccessTokenTTL:             req.AccessTokenTTL,
+		RefreshTokenTTL:            req.RefreshTokenTTL,
+		Source:                     model.ApplicationClientSourceThirdParty, // 控制台创建的客户端恒为第三方接入
+		CreatedBy:                  req.Operator.UserID,
 	}
 
 	// 不变式校验：owner_type=tenant 的应用，最终落库的 client.tenant_id 必须 == app.owner_tenant_id。
@@ -323,6 +347,10 @@ func (svc *oAuthClientSvc) Update(ctx context.Context, req *dtoapplicationclient
 	}
 	if !isValidClientAuthTimeClaimPolicy(req.RequireAuthTime) {
 		glog.Errorf(ctx, "[svcapplicationclient.Update] 非法 auth_time 策略, req:%s", gutil.ToJsonString(req))
+		return code.GetError(code.ApplicationClientUpdateError)
+	}
+	if !isValidClientResourceAuthorizationPolicy(req.AllowResourceAuthorization) {
+		glog.Errorf(ctx, "[svcapplicationclient.Update] 非法 allowResourceAuthorization 策略, req:%s", gutil.ToJsonString(req))
 		return code.GetError(code.ApplicationClientUpdateError)
 	}
 	if !isValidTokenEndpointAuthMethod(req.TokenEndpointAuthMethod) {
@@ -421,6 +449,12 @@ func (svc *oAuthClientSvc) Update(ctx context.Context, req *dtoapplicationclient
 		updateEntity.RequirePKCE = normalizeClientPKCEPolicy(req.RequirePKCE)
 		fields = append(fields, "require_pkce")
 	}
+	// allow_resource_authorization 留空表示不修改（旧调用方未带该字段时不得把启用位静默降级为 disable）；
+	// 非空按白名单写入（enable/disable）。该列只影响 MCP 资源委托授权，不改变既有 OIDC flow。
+	if req.AllowResourceAuthorization != "" {
+		updateEntity.AllowResourceAuthorization = req.AllowResourceAuthorization
+		fields = append(fields, "allow_resource_authorization")
+	}
 	// status 留空表示不修改：不写该列，避免把状态覆盖为空串
 	if req.Status != "" {
 		updateEntity.Status = req.Status
@@ -477,30 +511,31 @@ func buildDetailResp(db gormdao.DBGetter, ctx context.Context, entity *model.App
 	responseTypes := responseTypeStrings(entity.ResponseTypes)
 
 	return &dtoapplicationclient.ApplicationClientDetailResp{
-		ApplicationClientID:     entity.ID,
-		TenantID:                entity.TenantID,
-		AppID:                   entity.AppID,
-		AppName:                 appNames[entity.AppID],
-		Code:                    entity.Code,
-		Name:                    entity.Name,
-		RedirectURIs:            entity.RedirectURIs.Strings(),
-		PostLogoutRedirectURIs:  entity.PostLogoutRedirectURIs.Strings(),
-		BackChannelLogoutURI:    entity.BackChannelLogoutURI,
-		LoginPageURL:            entity.LoginPageURL,
-		NoAppAccessPageURL:      entity.NoAppAccessPageURL,
-		LoggedOutPageURL:        entity.LoggedOutPageURL,
-		GrantTypes:              grantTypes,
-		ResponseTypes:           responseTypes,
-		TokenEndpointAuthMethod: entity.TokenEndpointAuthMethod,
-		AllowedOrigins:          entity.AllowedOrigins.Strings(),
-		RequirePKCE:             entity.RequirePKCE,
-		RequireAuthTime:         entity.RequireAuthTime,
-		DefaultScopes:           entity.DefaultScopes.Strings(),
-		AccessTokenTTL:          entity.AccessTokenTTL,
-		RefreshTokenTTL:         entity.RefreshTokenTTL,
-		Source:                  entity.Source,
-		Status:                  entity.Status,
-		CreatedAt:               entity.CreatedAt.Unix(),
+		ApplicationClientID:        entity.ID,
+		TenantID:                   entity.TenantID,
+		AppID:                      entity.AppID,
+		AppName:                    appNames[entity.AppID],
+		Code:                       entity.Code,
+		Name:                       entity.Name,
+		RedirectURIs:               entity.RedirectURIs.Strings(),
+		PostLogoutRedirectURIs:     entity.PostLogoutRedirectURIs.Strings(),
+		BackChannelLogoutURI:       entity.BackChannelLogoutURI,
+		LoginPageURL:               entity.LoginPageURL,
+		NoAppAccessPageURL:         entity.NoAppAccessPageURL,
+		LoggedOutPageURL:           entity.LoggedOutPageURL,
+		GrantTypes:                 grantTypes,
+		ResponseTypes:              responseTypes,
+		TokenEndpointAuthMethod:    entity.TokenEndpointAuthMethod,
+		AllowedOrigins:             entity.AllowedOrigins.Strings(),
+		RequirePKCE:                entity.RequirePKCE,
+		RequireAuthTime:            entity.RequireAuthTime,
+		AllowResourceAuthorization: entity.AllowResourceAuthorization,
+		DefaultScopes:              entity.DefaultScopes.Strings(),
+		AccessTokenTTL:             entity.AccessTokenTTL,
+		RefreshTokenTTL:            entity.RefreshTokenTTL,
+		Source:                     entity.Source,
+		Status:                     entity.Status,
+		CreatedAt:                  entity.CreatedAt.Unix(),
 	}, nil
 }
 
@@ -538,17 +573,18 @@ func (svc *oAuthClientSvc) PageList(ctx context.Context, req *dtoapplicationclie
 	items := make([]dtoapplicationclient.PageListItem, 0, len(list))
 	for _, v := range list {
 		items = append(items, dtoapplicationclient.PageListItem{
-			ApplicationClientID:     v.ID,
-			AppID:                   v.AppID,
-			AppName:                 appNames[v.AppID],
-			Code:                    v.Code,
-			Name:                    v.Name,
-			Source:                  v.Source,
-			Status:                  v.Status,
-			GrantTypes:              []model.GrantType(v.GrantTypes),
-			TokenEndpointAuthMethod: v.TokenEndpointAuthMethod,
-			CreatedAt:               v.CreatedAt.Unix(),
-			UpdatedAt:               v.UpdatedAt.Unix(),
+			ApplicationClientID:        v.ID,
+			AppID:                      v.AppID,
+			AppName:                    appNames[v.AppID],
+			Code:                       v.Code,
+			Name:                       v.Name,
+			Source:                     v.Source,
+			Status:                     v.Status,
+			GrantTypes:                 []model.GrantType(v.GrantTypes),
+			TokenEndpointAuthMethod:    v.TokenEndpointAuthMethod,
+			AllowResourceAuthorization: v.AllowResourceAuthorization,
+			CreatedAt:                  v.CreatedAt.Unix(),
+			UpdatedAt:                  v.UpdatedAt.Unix(),
 		})
 	}
 	return &dtoapplicationclient.ApplicationClientPageListResp{

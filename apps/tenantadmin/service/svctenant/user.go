@@ -528,7 +528,8 @@ func (svc *userSvc) Update(ctx context.Context, req *dtotenant.UserUpdateReq) er
 			updateMap["status"] = *req.Status
 		}
 		if len(updateMap) > 0 {
-			if err := dao.NewUserDao(dao.WithDBGetter(svc.db)).UpdateMap(ctx, req.UserID, updateMap); err != nil {
+			// 成员状态/资料更新与后续授权撤销必须同一事务：用 tx DAO 写，失败时整体回滚。
+			if err := dao.NewUserDao(dao.WithDBGetter(svc.db)).WithTx(tx).UpdateMap(ctx, req.UserID, updateMap); err != nil {
 				return err
 			}
 		}
@@ -550,6 +551,20 @@ func (svc *userSvc) Update(ctx context.Context, req *dtotenant.UserUpdateReq) er
 		}
 		if req.LeaderDepartmentIDs != nil {
 			if err := replaceDeptRelationList(svc.db, ctx, tx, tenantID, req.UserID, *req.LeaderDepartmentIDs, model.DeptUserRelationLeader, operatorID); err != nil {
+				return err
+			}
+		}
+		// 成员挂起（下线）联动 MCP 授权撤销（A4/V8）：同一事务内撤销该成员在本租户的全部
+		// active grant（status=revoked、revoked_by=member_removed、version+1、revoked_at），
+		// 同时 disable 其 refresh 族、删除 access 存根并写 oauth_grant.revoke 审计。
+		// 已撤销幂等跳过；重新启用（status→active）不会复活 grant，需重新同意。
+		if req.Status != nil && *req.Status == model.UserStatusSuspended {
+			if _, err := revokeTenantGrantsTx(ctx, tx, svc.db, tenantRevokeFilter{
+				TenantID:       tenantID,
+				TenantMemberID: req.UserID,
+			}, model.OAuthGrantRevokedByMemberRemoved, req.Operator, map[string]any{
+				"source": "member_suspended",
+			}, tenantRevokeOptions{}); err != nil {
 				return err
 			}
 		}

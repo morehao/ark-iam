@@ -15,7 +15,21 @@
 export { LoginPage, default as LoginPageDefault } from './LoginPage'
 export type { LoginPageProps } from './LoginPage'
 
+// 资源委托授权同意页（V2：独立入口 /oauth/resource/consent，不继承旧 /oidc 的宽 CORS）
+export { ConsentPage } from './ConsentPage'
+export type { ConsentPageProps } from './ConsentPage'
 export {
+  ConsentApiError,
+  RESOURCE_CONSENT_ENDPOINT,
+  getResourceConsentContext,
+  readConsentToken,
+  submitResourceConsent,
+} from './consentApi'
+
+export {
+  RESOURCE_CONSENT_PAGE_PATH,
+  RESOURCE_CONSENT_PATH,
+  RESOURCE_CONSENT_TOKEN_QUERY,
   ensureRuntimeConfig,
   loadRuntimeConfig,
   setAppBase,
@@ -54,4 +68,11 @@ export type {
   CreateTenantResp,
   OIDCLoginConfigReq,
   OIDCLoginConfigResp,
+  ResourceConsentClientKind,
+  ResourceConsentContext,
+  ResourceConsentDecision,
+  ResourceConsentMode,
+  ResourceConsentScopeItem,
+  ResourceConsentSubmitReq,
+  ResourceConsentSubmitResp,
 } from './types'

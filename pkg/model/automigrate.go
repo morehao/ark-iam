@@ -34,6 +34,16 @@ func AllEntities() []any {
 		&ConsoleBindingEntity{},
 		&ServiceAccountCredentialEntity{},
 		&APIResourceEntity{},
+		&APIResourceScopeEntity{},
+		&TenantAPIResourceEntity{},
+		&OAuthGrantEntity{},
+		&OAuthGrantRequestEntity{},
+		&OAuthCIMDClientEntity{},
+		&OAuthTrustDomainEntity{},
+		&OAuthCIMDPolicyEntity{},
+		&OAuthAuthCodeEntity{},
+		&OAuthAccessTokenEntity{},
+		&OAuthRefreshTokenEntity{},
 		&ServiceAccountScopeEntity{},
 		&RefreshTokenEntity{},
 		&SessionAuditEntity{},
@@ -86,6 +96,31 @@ var performanceIndexes = []string{
 	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_service_account_credential_expiring ON %s (expires_at) WHERE deleted_at IS NULL AND revoked_at IS NULL`, TableNameServiceAccountCredential),
 	// 查询 ④ 应用详情/授权界面：列该应用绑定且启用的资源。
 	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_api_resource_app ON %s (app_id, status) WHERE deleted_at IS NULL`, TableNameAPIResource),
+	// ===== MCP 用户委托授权（V1 数据模型 DDL / V2 单 issuer §数据模型影响）=====
+	// 平台资源目录：按资源种类 / 归属租户筛选（仅未删行）。
+	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_api_resource_kind ON %s (resource_kind, status) WHERE deleted_at IS NULL`, TableNameAPIResource),
+	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_api_resource_owner_tenant ON %s (owner_tenant_id, status) WHERE deleted_at IS NULL`, TableNameAPIResource),
+	// 资源 scope 定义：同意页 / 管理页按资源列启用 scope。
+	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_api_resource_scope_resource ON %s (resource_id, status) WHERE deleted_at IS NULL`, TableNameAPIResourceScope),
+	// 租户订阅：按租户列可用资源。
+	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_tenant_api_resource_tenant ON %s (tenant_id, status) WHERE deleted_at IS NULL`, TableNameTenantAPIResource),
+	// 授权记录：租户台列表 / 个人中心 / 按资源撤销 / 按 client 查询。
+	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_oauth_grant_tenant ON %s (tenant_id, status, last_granted_at)`, TableNameOAuthGrant),
+	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_oauth_grant_person ON %s (person_id, tenant_id)`, TableNameOAuthGrant),
+	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_oauth_grant_resource ON %s (resource_id, status)`, TableNameOAuthGrant),
+	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_oauth_grant_client ON %s (client_id)`, TableNameOAuthGrant),
+	// 授权 ↔ requestID：按 grant 列协议族。
+	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_oauth_grant_request_grant ON %s (grant_id)`, TableNameOAuthGrantRequest),
+	// CIMD 缓存：过期 GC 扫 expires_at。
+	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_oauth_cimd_client_expires ON %s (expires_at)`, TableNameOAuthCIMDClient),
+	// 协议状态：按 requestID 撤销刷新族 / 过期 GC。
+	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_oauth_auth_code_request ON %s (request_id)`, TableNameOAuthAuthCode),
+	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_oauth_auth_code_expires ON %s (expires_at)`, TableNameOAuthAuthCode),
+	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_oauth_access_token_request ON %s (request_id)`, TableNameOAuthAccessToken),
+	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_oauth_access_token_expires ON %s (expires_at)`, TableNameOAuthAccessToken),
+	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_oauth_refresh_token_request ON %s (request_id)`, TableNameOAuthRefreshToken),
+	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_oauth_refresh_token_grant ON %s (grant_id)`, TableNameOAuthRefreshToken),
+	fmt.Sprintf(`CREATE INDEX IF NOT EXISTS iam_idx_oauth_refresh_token_expires ON %s (expires_at)`, TableNameOAuthRefreshToken),
 }
 
 // EnsurePerformanceIndexes 创建普通性能索引（幂等；PostgreSQL 与 SQLite 均支持该语法）。
@@ -133,6 +168,18 @@ var partialUniqueIndexes = []string{
 	fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS iam_idx_domain_issuer_retirement_unique ON %s (old_issuer) WHERE deleted_at IS NULL`, TableNameDomainIssuerRetirement),
 	// C3 不可变历史归属：同一 (scope, value) 跨租户全局唯一（v3 §5.5）。
 	fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS iam_idx_domain_ownership_scope_value_unique ON %s (scope, value) WHERE deleted_at IS NULL`, TableNameDomainOwnership),
+
+	// ===== MCP 用户委托授权（V1 DDL §6 / V2 单 issuer）=====
+	// 资源 scope 目录：同一资源下 code 唯一（软删后释放）。
+	fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS iam_uk_api_resource_scope ON %s (resource_id, code) WHERE deleted_at IS NULL`, TableNameAPIResourceScope),
+	// 租户订阅：同一租户同一资源只一行未删记录。
+	fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS iam_uk_tenant_api_resource ON %s (tenant_id, resource_id) WHERE deleted_at IS NULL`, TableNameTenantAPIResource),
+	// 授权（同意）记录：同 issuer / 租户 / person / client_kind / client / 资源 仅一行未删记录。
+	fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS iam_uk_oauth_grant ON %s (issuer, tenant_id, person_id, client_kind, client_id, resource_id) WHERE deleted_at IS NULL`, TableNameOAuthGrant),
+	// 平台信任域：同一 (domain, purpose) 只一行未删记录。
+	fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS iam_uk_oauth_trust_domain ON %s (domain, purpose) WHERE deleted_at IS NULL`, TableNameOAuthTrustDomain),
+	// V2：CIMD → 旧 OIDC 显式准入映射，client_id（CIMD URL）唯一（软删后释放）。
+	fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS iam_uk_oauth_cimd_policy ON %s (client_id) WHERE deleted_at IS NULL`, TableNameOAuthCIMDPolicy),
 }
 
 // EnsurePartialUniqueIndexes 创建/校验软删除表的部分唯一索引（幂等）。

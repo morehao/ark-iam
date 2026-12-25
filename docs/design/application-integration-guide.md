@@ -1,8 +1,8 @@
 # 应用接入指南（Application Integration Guide）
 
-> 本文指导**业务应用（RP）**如何接入 Ark IAM，实现：OIDC 登录（SSO）、令牌校验、单点登出（SLO）、机器凭证（服务账号 client_credentials）、只读目录查询五种能力。
+> 本文指导**业务应用（RP）与 MCP 资源服务器**如何接入 Ark IAM，实现：OIDC 登录（SSO）、令牌校验、单点登出（SLO）、机器凭证（服务账号 client_credentials）、只读目录查询，以及 **MCP 资源服务器接入（用户委托授权，§14）**六种能力。
 >
-> **先选路径**：目标项目已支持 OIDC → 路径 A（页面配置，不写代码）；新项目或不支持 OIDC → 路径 B（代码开发接入）。见 §1.1。
+> **先选路径**：目标项目已支持 OIDC → 路径 A（页面配置，不写代码）；新项目或不支持 OIDC → 路径 B（代码开发接入）；**MCP 资源服务器（用户委托授权）→ 路径 C，直接看 §14**（与 A/B 的 OIDC RP 接入分开）。见 §1.1。
 >
 > 前置阅读：[sso-oidc-concepts.md](sso-oidc-concepts.md)（协议概念）、[system-design.md](system-design.md) §6（接入流程概览）、[`sdk/README.md`](../../sdk/README.md)（RP 侧 OIDC SDK，本文的参考实现）。
 >
@@ -27,6 +27,7 @@
 11. [形态 2：把 IAM 装配进单个进程](#11-形态-2把-iam-装配进单个进程)
 12. [前端组件接入（@morehao/ark-iam-react 门面包）](#12-前端组件接入morehaoark-iam-react-门面包)
 13. [接入方自定义登录页（loginPageURL）](#13-接入方自定义登录页loginpageurl)（含 13.6 无应用准入提示页、13.7 登出落地页）
+14. [MCP 资源服务器与用户委托授权（resource_delegated）](#14-mcp-资源服务器与用户委托授权resource_delegated)
 
 ---
 
@@ -34,7 +35,9 @@
 
 ### 1.1 两条接入路径：先看目标项目是否已支持 OIDC
 
-接入分两种，先对号入座：**路径 A** 是已经支持 OIDC 的现成应用，只做页面配置、不写代码；**路径 B** 是新项目或不支持 OIDC 的项目，需要写接入代码。两条路径**共用** §2–§3（在 IAM 建应用、OAuth 客户端与密钥）和 §3.5（订阅 → 授权 → 准入）。
+接入分两条 OIDC 路径，先对号入座：**路径 A** 是已经支持 OIDC 的现成应用，只做页面配置、不写代码；**路径 B** 是新项目或不支持 OIDC 的项目，需要写接入代码。两条路径**共用** §2–§3（在 IAM 建应用、OAuth 客户端与密钥）和 §3.5（订阅 → 授权 → 准入）。
+>
+> **MCP 资源服务器是另一条独立路径（路径 C，§14）**：它不接 OIDC 登录、不把 ID Token 或旧 OIDC access token 当 API 凭证；资源验签缺省只接受平台 issuer 签发的 `token_profile=resource_delegated` access token（要接服务账号须逐资源显式 `WithAcceptedTokenProfiles(resource_delegated, resource_client_credentials)` opt-in；内置 `/mcp/v1` 已显式接受两者）。不要把它当成 §4–§8 的变体。
 
 ```mermaid
 flowchart TD
@@ -89,11 +92,21 @@ flowchart LR
 
 > **部署形态（与接入路径无关）**：本指南面向**外部业务应用**接入已部署的 ark-iam（默认独立部署）。把 IAM 装配进业务进程的「形态 2」仅限 ark-iam 自身、不对外发布，见 §11。
 
+#### 路径 C：MCP 资源服务器（用户委托授权）—— 详见 §14
+
+| 对比 | **路径 C：MCP 资源服务器** |
+|---|---|
+| 目标 | 让 MCP 客户端以**用户身份**访问某个已登记的 MCP 资源；资源端缺省只接受 `token_profile=resource_delegated` 的 access token（服务账号按显式 `AcceptedTokenProfiles` opt-in） |
+| 不做什么 | 不接 OIDC 登录（不用 ID Token 当 API 凭证）；不把旧 OIDC access token / 服务账号 token 当资源令牌；不新建 issuer / JWKS |
+| 在 ark-iam 做什么 | 租户登记 MCP 资源与 scope 并启用、验证资源（§14.4）；其他租户订阅资源；预注册客户端设 `allowResourceAuthorization=enable`，或为 CIMD URL 客户端配置 `purpose=cimd` 信任域；用户经同意页授权生成 grant |
+| 在业务端做什么 | 发布 RFC 9728 PRM（`authorization_servers=[平台 issuer]`）并返回 401 挑战；用 `sdk/rp.NewResourceVerifierFromJWKS` 做本地验签 + 自己的 scope/业务授权；401/403 语义见 §14.7 |
+| 下一步 | 看 §14（客户端/资源/同意流程、Mermaid 时序、验签示例、刷新撤销、已知边界） |
+
 ### 1.2 每租户自定义域即 issuer 时的接入事实
 
 > 前提：以下事实对应**承载了 D 租户自定义域**的部署——此时每租户自定义域才作为独立 issuer 出现。v3 起 Host 解析**常开（`oidc.enableHostBinding` 开关已删除）**，拓扑「公共 gateway + D 专用实例」由 `pinnedTenant`/`dedicatedD`/`hostBindingKillSwitch` 决定；只承载 platform/central 的平台部署里，对普通 RP 而言仍只有一个中央 issuer，下述第 2–6 条对纯平台接入方不适用。
 
-平台 issuer 与每个 D（专属）租户的 issuer 是**两套 issuer、同一个 OP**：平台 issuer 取配置项 `oidc.issuer`；D 租户 issuer 固定为 `https://<归一化域名>/oidc`（无端口、无路径），由该租户的 primary 域名派生。租户域名为 alias 时，请求先 302 到 primary 域名，最终落在 primary issuer 上。RP 侧按下面六条事实接入：
+平台 issuer 与每个 D（专属）租户的 issuer 是**两套 issuer、同一个 OP**：平台 issuer 取配置项 `oidc.issuer`；D 租户 issuer 固定为 `https://<归一化域名>/oidc`（无端口、无路径），由该租户的 primary 域名派生。租户域名为 alias 时，请求先 302 到 primary 域名，最终落在 primary issuer 上。RP 侧按下面七条事实接入：
 
 1. **issuer / clientId 从 `/config.json` 读，不要硬编码单一 issuer。** 该端点**每次请求按 Host 计算**：命中已启用的控制台绑定时下发绑定的 issuer/clientId，否则下发配置的 issuer 与按来源 Origin/Referer 判定的控制台 clientId（字段与优先级见 §12.3）。多租户场景下，RP 在每个租户域上都应以该域 `/config.json` 的 `issuer` 为准。
 2. **同一个 RP 在不同租户域上会看到不同的 `iss`，验签必须按 `iss` 取对应 JWKS。** 每个 issuer 都有各自的 `{issuer}/.well-known/openid-configuration` 与 `{issuer}/keys`，返回的却是**同一组公钥**（同一个 OP、同一套签名密钥）。做法是按 issuer 各建一套 Keys/Verifier（或按 `iss` 索引），`iss` 精确匹配——绝不用 A issuer 的公钥集去验 B issuer 的令牌。
@@ -101,6 +114,7 @@ flowchart LR
 4. **跨 D 域不共享登录态。** `iam_sso_session` 在不配置 `oidc.cookieDomain` 时是 **host-only** cookie，平台域与各租户域各自保存自己的会话：用户在每个租户域分别登录一次；同一租户域内的多个应用之间仍然免密 SSO。
 5. **平台控制台与 D 控制台是两个不同的 client。** 平台控制台用内置 client `platform_admin_web`（平台 issuer）；每个 D 租户自带 client `tenant_console`（该租户 issuer、public + PKCE、回调 `https://<域名>/admin/callback`），由该租户 primary 域名 activate 时自动创建。`/config.json` 按请求来源分别下发对应的 clientId。
 6. **平台专属路径只在平台/中央 Host 可达。** `/v1/platform/*`、`/v1/rp/*`、`/install/*` 在 D 租户域上一律 404；只读目录 API（`/v1/rp/directory/*`，§7）属于平台侧的 M2M 能力，请在中央 issuer 的地址上调用。
+7. **MCP 资源委托授权只在平台 issuer。** 平台 issuer 同时承载旧 OIDC 与资源 profile（`resource_delegated`）；D 租户 issuer 只承载既有 OIDC：不提供 `/.well-known/oauth-authorization-server/oidc`、不进入资源 profile 路由、不挂 `/oauth/resource/consent`，带 `resource` 的请求不会在该 issuer 上获得资源令牌。资源服务器发布 PRM 时 `authorization_servers` 只填平台 issuer（§14.2）。
 
 ```mermaid
 flowchart TB
@@ -167,10 +181,13 @@ curl -X POST http://localhost:8082/v1/platform/application-clients \
     "requirePKCE": "enable",
     "defaultScopes": ["openid", "profile"],
     "accessTokenTTL": 900,
-    "refreshTokenTTL": 2592000
+    "refreshTokenTTL": 2592000,
+    "allowResourceAuthorization": "disable"
   }'
 # 响应：{"applicationClientID": "<控制台内部主键>", "code": "<OIDC client_id>"}
 ```
+
+> **MCP 资源 profile 的预注册客户端**：要在本客户端上发起用户委托授权，必须把 `allowResourceAuthorization` 设为 `"enable"`（具名枚举 `enable`/`disable`，**默认 `disable`**）。未 opt-in 的客户端带 `resource` 会被拒 `unauthorized_client`，不会回落旧 OIDC。客户端 `issuer` 仍是**平台 issuer**，不复制第二套 client；`tokenEndpointAuthMethod` 仅 `none` / `client_secret_basic` / `client_secret_post`；资源 profile 对所有客户端强制 S256 PKCE（不依赖 `requirePKCE` 列）。CIMD URL 客户端不在这里创建（§14.3）；旧 OIDC 的 CIMD 策略绑定在平台台 `POST /v1/platform/oauth-cimd-policies` 配置（§14.3）。
 
 > **客户端编码（`code`，即 OIDC `client_id`）是创建时的必填入参**：小写字母开头，**仅含小写字母与下划线**
 > （`model.ClientCodePattern`，`^[a-z][a-z_]*$`——不允许数字，禁连字符），前端表单与后端 service 各校验一份，
@@ -192,6 +209,7 @@ curl -X POST http://localhost:8082/v1/platform/application-clients \
 | `requirePKCE` | `enable` | 生产建议强制 PKCE；公共客户端（`none`）**必须**开启。取值是字符串 `enable` / `disable`，**不是 JSON 布尔** |
 | `redirectURIs` | 精确到路径 | 白名单校验，**多一个字符都不匹配** |
 | `backChannelLogoutURI` | 指向自己的接收端点 | 用于 SLO（见 §8） |
+| `allowResourceAuthorization` | `disable`（默认） / `enable` | 仅 MCP 资源 profile：预注册客户端 opt-in；不影响旧 OIDC 的 `grantTypes`/`requirePKCE`/`redirectURIs`，也不影响 `client_credentials` |
 
 > ⚠️ 同类的开关字段（`requirePKCE` / `requireAuthTime` 等）都是 `enable` / `disable` 枚举：JSON 里传 `true` 会因类型不匹配而绑定失败，不是「打开」的意思。
 
@@ -393,7 +411,7 @@ flowchart TB
     TOKEN -->|否| 401
     TOKEN -->|是| JWT["本地验签 RS256（按 kid 取公钥）<br>+ 校验 iss/aud/exp"]
     JWT -->|失败| 401
-    JWT -->|成功| SSO{"SSO 会话活性校验<br>（可选，token_usage=machine 豁免）"}
+    JWT -->|成功| SSO{"SSO 会话活性校验<br>（可选，Identity.IsMachine 豁免：已验证 token_profile=resource_client_credentials）"}
     SSO -->|失效| 401
     SSO -->|有效| CTX["注入 rp.Identity<br>（PersonID/UserID/TenantID/Scopes…）"]
     CTX --> NEXT
@@ -486,6 +504,19 @@ func OIDCAuth(verifier *rp.Verifier) gin.HandlerFunc {
 >
 > 中间件按令牌 payload 里的 `iss` 选 `ops[iss]`，再用对应 `verifier.Verify` 全量校验；未知 `iss` 直接 401。
 
+### 5.1 期望 token profile：默认 legacy，MCP 资源显式 resource_delegated
+
+同一平台 issuer 下，旧 OIDC / 服务账号令牌与新 MCP 资源令牌共用签名密钥；`sdk/rp` 在验签前先按 `token_profile` 判定 profile：
+
+| 校验器 | 构造 | 接受的 profile | 用途 |
+|---|---|---|---|
+| 通用 `rp.Verifier`（**默认**） | `rp.NewVerifier(keys, rp.WithIssuer(...), rp.WithAudiences(...))` / `rp.NewVerifierFromJWKS(...)` | 仅 **legacy**（无 `token_profile` 或显式 `legacy`） | 旧 OIDC RP / M2M；收到 `resource_delegated` → `contract.ErrTokenProfileMismatch` |
+| `rp.ResourceVerifier`（MCP 资源专用） | `rp.NewResourceVerifierFromJWKS(ctx, jwksURL, issuer, resource, ...)` / `rp.NewResourceVerifier(keys, issuer, resource, ...)` | 仅 **`resource_delegated`** | MCP 资源服务器；强制 `aud` 恰为该 resource、`typ=at+jwt`、`sub=person:<id>`、非空 `tenant_id`/`user_id`/`scope` |
+
+- **不能只按 `aud` 判断**：旧服务账号令牌可以 `aud`=资源 URI 但没有 `token_profile`；旧 RP 也能看到同 `iss` 的新资源令牌。必须选对应期望 profile 的入口（通用验签器显式接受多 profile 时用 `WithTokenProfiles(...)` 写全集）。
+- 资源委托令牌的 `rp.Identity`：`TokenProfile=resource_delegated`、`IsMachine=false`、`PersonID`/`TenantID`/`UserID`/`ClientID`/`Scopes` 有值；**无 `Groups`**（不等于旧 OIDC 的 `groups` 语义）。`WithResourceRequiredScopes(...)` 的缺失错误映射为 **403**（`contract.ErrMissingScope`），不是 401。
+- 完整验签示例、必检 claims 与 401/403/503 映射见 §14.7；旧 OIDC RP 不传 profile 选项即可保持原行为（默认只接受 legacy）。
+
 **`rp.Identity` 字段**（`verifier.Verify` 的返回值）：
 
 | 字段 | 含义 |
@@ -494,7 +525,7 @@ func OIDCAuth(verifier *rp.Verifier) gin.HandlerFunc {
 | `UserID` | **租户成员主键 `user.id`**（人令牌）/ 机器主体（机器令牌）。写审计 `created_by`/`updated_by` 的唯一口径 |
 | `TenantID` | 租户作用域，**一律来自令牌**，不接受入参指定 |
 | `ClientID` | 令牌的 `client_id` |
-| `IsMachine` | 是否机器凭证（`token_usage=machine`） |
+| `IsMachine` | 是否机器凭证（由已验证 `token_profile=resource_client_credentials` 推导；`token_usage` 不再是判据） |
 | `SessionID` | SSO 会话标识（`sid`），用于会话粒度登出 |
 | `Scopes` | 标准 `scope` 声明（空格分隔），`HasScope("...")` |
 | `Groups` | 服务账号在 `aud` 对应应用内的角色 code 集合（`[]string`），用 `HasGroup` / `RequireScopeAndGroup` 判定（`ActorID` 已删除） |
@@ -508,7 +539,7 @@ func OIDCAuth(verifier *rp.Verifier) gin.HandlerFunc {
 | `user_id` | ✅ = `user.id` | ✅ = `iam_user.id`（服务账号） | 审计操作者列取值 |
 | `tenant_id` | 映射唯一时 ✅ | ✅（服务账号所属租户） | 租户作用域 |
 | `sid` | 有中心会话时 ✅ | — | 会话标识 |
-| `token_usage` | — | `machine` | 服务账号机器令牌标记（`grant_type=client_credentials` 签发） |
+| `token_profile` | — | `resource_client_credentials` | 服务账号机器令牌 profile（`grant_type=client_credentials` 签发；header `typ=at+jwt`）；新契约**不写 `token_usage`** |
 | `scope` | ✅ | ✅ | 空格分隔；机器令牌只含授权子集（空合法，只证明身份） |
 | `groups` | — | ✅（仅 app-bound 资源） | 该 `aud` 对应应用的角色 code 去重集合（字典序） |
 | `client_id` | `application_client.code` | `sa_<iam_user.id>` | 机器令牌的 OAuth client 标识 |
@@ -526,6 +557,8 @@ func OIDCAuth(verifier *rp.Verifier) gin.HandlerFunc {
 ## 6. 服务账号机器凭证（client_credentials）
 
 服务账号是租户内的非人类主体（`iam_user.user_type=machine`），同时是一个 **OAuth 2.0 客户端**：`client_id = sa_<iam_user.id>`。机器调用方只能走 `POST /oidc/oauth/token` 的 `grant_type=client_credentials` 换取短时 JWT（固定 900 秒、无 refresh token），再用与用户令牌同一套 JWKS 本地验签。**`application_client` 不再接受 `client_credentials`**（该 grant 被拒）。
+
+> ⚠️ **服务账号令牌不能访问 MCP 资源**：`client_credentials` 令牌没有 `token_profile`（属于 legacy），即使 `aud` 恰好等于某个 MCP 资源的 `audience`，`sdk/rp.ResourceVerifier` 也会以 `ErrTokenProfileMismatch` 拒绝；反过来，MCP 资源委托令牌也不能通过默认 legacy 验签访问旧 RP。服务账号（§6–§7）与 MCP 用户委托授权（§14）是两套互不替代的授权模型。
 
 ### 6.1 准备：服务账号、凭据与 scope
 
@@ -569,13 +602,13 @@ curl -X POST http://localhost:8081/oidc/oauth/token \
 | `client_id` | `sa_<iam_user.id>` | 本次认证的 OAuth client |
 | `tenant_id` | 服务账号的租户 ID | 租户作用域来源 |
 | `user_id` | `iam_user.id` | 审计操作者口径 |
-| `token_usage` | `machine` | 机器令牌标记（`Identity.IsMachine`） |
+| `token_profile` | `resource_client_credentials` | 机器令牌 profile（`Identity.IsMachine` 由它推导）；**不写 `token_usage`**；header `typ=at+jwt` |
 | `aud` | `api_resource.audience`（单值） | 接收方必须按自己的 audience 严格校验 |
 | `scope` | 请求的 scope 集合（空格分隔） | 只含已授子集；空则省略 |
 | `groups` | 该 `aud` 对应应用内的角色 code 去重集合（字典序） | 仅 app-bound 资源出现；空集合省略；custom role 不出现 |
 | `iss` / `iat` / `exp` / `jti` | issuer / 签发时刻 / 900s 后 / 唯一 id | `exp-iat=900` 固定 |
 
-- **没有 `act` / `sid` / `person_id`**（`act` 已从 `contract.TokenClaims` 删除）；创建人只记管理审计。
+- **没有 `act` / `sid` / `person_id`，也没有 `token_profile`**（按 legacy 处理）；创建人只记管理审计。
 - **`Verify` 只做身份与令牌完整性校验，不是授权**。每个 RP 必须按自己的资源要求用 `Identity.HasScope(scope)` / `Identity.HasGroup(group)` / `Identity.RequireScopeAndGroup(scope, group)` 判定（无授权 → 403）；目录 API 的 `RequireDirectoryRead` 是例子。
 - **吊销窗口**：服务账号/租户状态、凭据状态、resource、scope、应用准入、角色都在**签发时**判定——停用/撤销对**新令牌**立即生效，**已签发令牌无状态有效到 `exp`（最多 900 秒）**；不做每请求 introspection，无 refresh token。
 
@@ -759,6 +792,8 @@ flowchart LR
     D --> E["✅ 机器凭证可访问且不随登出失效"]
     E --> F["✅ 审计日志可查（登录/登出/操作）"]
     F --> G["✅ 目录 API 可读；401/403/404 透传、不降级"]
+    G --> H["✅ MCP 资源：唯一 resource / S256 / 同意 / 资源令牌 claims"]
+    H --> I["✅ MCP 资源：ResourceVerifier 通过；旧 SA/旧 OIDC 令牌被拒"]
 ```
 
 | # | 验收项 | 验证方式 |
@@ -777,6 +812,16 @@ flowchart LR
 | 12 | 目录批量与缓存 | >100 个 id → 400；重复请求命中 TTL/ETag → SDK 不再发请求或收到 304 |
 | 13 | 多租户域 issuer | 在租户自定义域打开应用：`/config.json` 下发的 `issuer` 为该域 issuer、令牌 `iss` 与之匹配；把令牌拿到另一个租户域校验应被拒（`iss` 不同），且跨域需要各自登录（§1.2） |
 | 14 | 应用真实可用（订阅 → 授权 → 准入） | 目标租户已订阅应用（§3.5）；成员已分配该应用的角色；`GET /v1/tenant/roles?appID=…` 能看到模板角色；登录后 ID token 的 `groups` 含所授编码。`enforceAppAccess=true` 时，未准入成员登录被拒（`110016`） |
+| 15 | MCP 元数据一致 | 平台 `GET /.well-known/oauth-authorization-server/oidc` 与 `GET /oidc/.well-known/openid-configuration` 字节一致，声明 `authorization_response_iss_parameter_supported: true` 与 `client_id_metadata_document_supported: true`；自定义域 issuer 的 RFC 8414 路由 404 |
+| 16 | MCP 授权请求参数 | 缺/空/重复/多值 `resource` → `invalid_target`；`openid`+`resource` → `invalid_request`；缺/非 S256 PKCE → `invalid_request`；错误 3xx 回已登记 redirect 且带 `state`/`iss`；未登记 redirect 4xx 不重定向（§14.5） |
+| 17 | MCP 同意流程 | authorize 302 到 `{FrontendLoginURL}/consent?consent_token=…`；同意页 GET 上下文、POST `approve` → `continueURL` 带 `code`/`state`/`iss`；`deny` → `continueURL` 带 `error=access_denied` 且不写 grant；跨站 Origin、重放、会话错配、带 `scope` 篡改均被拒/忽略（§14.5） |
+| 18 | MCP 资源令牌 claims | `access_token` 头 `typ=at+jwt`；claim `token_profile=resource_delegated`、`aud` 唯一且等于资源 URI、`iss`=平台 issuer、`sub=person:<id>`、非空 `tenant_id`/`user_id`/`person_id`/`scope`/`client_id`、`exp-iat ≤ 900s`；无 `id_token`（§14.6） |
+| 19 | MCP 资源验签 | `rp.NewResourceVerifierFromJWKS(ctx, jwksURL, issuer, resource)` 验签通过；同 issuer 其它资源（`aud` 不同）被拒；旧 OIDC access token / 服务账号 token 被拒（`ErrTokenProfileMismatch`）；旧 `rp.NewVerifier` 默认拒绝新资源令牌（§14.7） |
+| 20 | MCP 刷新与重用 | `refresh_token` 换码须带唯一 `resource`；新 access token 的 `aud` 不变；旧 refresh 再用 → `invalid_grant` 且刷新族被撤销；scope 扩张 → `invalid_scope`；缺/错/多 `resource` → `invalid_target`（§14.6） |
+| 21 | MCP 撤销与失效 | `POST /oidc/revoke` 或管理面撤销 grant → 刷新立即 `invalid_grant`、内省 `active=false`；已签发离线 JWT 最晚到 `exp`（≤900s）失效（§14.8） |
+| 22 | MCP 客户端类型 | 预注册客户端 `allowResourceAuthorization=disable` 时带 `resource` → `unauthorized_client`，`enable` 才能授权；CIMD URL 客户端需 `purpose=cimd` 信任域 + 目录准入；loopback 仅资源 profile 公共客户端允许动态端口（127.0.0.1/[::1]、path 精确），`localhost`/错 path 拒绝；旧 OIDC 的 redirect 仍精确匹配（§14.3） |
+| 23 | MCP 开关与 issuer 边界 | `oidc.resourceProfileEnabled=false`：带 `resource` 的 authorize 返回 404 JSON、同意入口 GET/POST 404、资源 code/refresh 不签发（`invalid_grant`）；旧 OIDC 正常、issuer 级元数据能力不撤回、已签发数据保留，重开后恢复；自定义域 issuer 不进入资源 profile、无 RFC 8414/同意入口（§14.1/§14.9） |
+| 24 | 服务账号与 MCP 边界 | 服务账号 `client_credentials` 令牌无 `token_profile`，被 `ResourceVerifier` 拒绝；MCP 资源令牌不能通过旧 RP 的默认 legacy 验签；`client_credentials` 不因 `resource` 进入资源 profile（§14.6） |
 
 ---
 
@@ -799,7 +844,7 @@ flowchart LR
 可以：不开启 `EnableSSOSessionValidation`，仅做 JWT 验签 + iss/aud 校验；登出即时性退化为"access_token 过期后失效"。
 
 **Q5：token 里能拿到什么身份信息？**
-标准声明：`sub`（人登录为 `person:<id>`）、`client_id`、`scope`、`iss`/`aud`/`exp` 等。私有声明：**人登录令牌**含 `tenant_id`、`user_id`（= `user.id`，审计口径）、`person_id`，有中心会话时另含 `sid`；**机器令牌**含 `token_usage=machine`、`user_id`、`sub=sa:<id>`、`client_id=sa_<id>`、`aud`、`scope`、`groups`（app-bound）；**没有 `act`**。以上全部映射到 SDK 的 `rp.Identity`（§5），校验后直接读字段即可。`/oidc/userinfo` 按 scope 返回 `name`/`preferred_username`/`email`/`phone`（**不含头像**）。
+标准声明：`sub`（人登录为 `person:<id>`）、`client_id`、`scope`、`iss`/`aud`/`exp` 等。私有声明：**人登录令牌**含 `tenant_id`、`user_id`（= `user.id`，审计口径）、`person_id`，有中心会话时另含 `sid`；**机器令牌**含 `token_profile=resource_client_credentials`、`user_id`、`sub=sa:<id>`、`client_id=sa_<id>`、`aud`、`scope`、`groups`（app-bound），header `typ=at+jwt`；**不写 `token_usage`、无 `person_id`**。**没有 `act`**。以上全部映射到 SDK 的 `rp.Identity`（§5），校验后直接读字段即可。`/oidc/userinfo` 按 scope 返回 `name`/`preferred_username`/`email`/`phone`（**不含头像**）。
 
 **Q6：前端如何获取用户资料？**
 `GET /v1/auth/userinfo`（`Authorization: Bearer <access_token>`）返回 `personInfo` + `userInfo`（租户内信息）。⚠️ **`/v1/auth/*` 是 OP 自身的业务 API（服务登录前端），不是 RP 的长期契约**——字段与状态码随登录前端演进；RP 的实体类查询请一律用 `/v1/rp/directory/*`（§7）。
@@ -818,6 +863,24 @@ flowchart LR
 
 **Q11：登录成功但 ID token 的 `groups` 是空的？**
 按 §3.5 的链路查：① 这个客户端所属的应用有没有给该用户所在租户**订阅**（`tenant_application`，否则租户下没有角色可授）？② 该租户下有没有物化出模板角色（`GET /v1/tenant/roles?appID=…`）？③ 有没有给这个成员**分配角色**（只做准入、不授角色，`groups` 自然为空）？另外 `groups` 只含**本次登录 client 所属应用**的角色编码，其它应用（包括内置 `platform_admin` / `tenant_admin`）的角色不会出现；它在 ID token / `/userinfo`，不在 `access_token`。
+
+**Q12：MCP 资源返回 401，怎么排查？**
+按顺序核对：`iss` 是否等于你构造 `ResourceVerifier` 时的**平台 issuer**（不是租户自定义域 issuer，见 §1.2/§14.1）；`aud` 是否恰好一个且等于你构造时的 `resource`（逐字节比较，不做尾斜杠/大小写归一）；JWT header `typ` 是否 `at+jwt`；`token_profile` 是否在该资源显式接受的 profile 集合内（默认仅 `resource_delegated`；服务账号 token 是 `resource_client_credentials`，需资源 `WithAcceptedTokenProfiles` 显式 opt-in 才接受——旧 OIDC access token 会被 `ErrTokenProfileMismatch` 拒绝）；`tenant_id`/`user_id`/`scope` 是否非空；`exp/nbf` 是否在容差内；`kid` 是否在平台 issuer 的 `/oidc/keys`（与旧 OIDC 同一把密钥）；`keys` 是否已 `Close()`/刷新失败。401 还可能是 `WWW-Authenticate` 头或 `resource_metadata` 指到了旧 issuer。排查时不要用旧 OIDC 的 `rp.Verifier` 验资源令牌——它默认只接受 legacy（§14.7）。
+
+**Q13：验签通过但业务返回 403？**
+401 只代表「令牌不可信」；403 是「令牌可信但无权」：① 你配置了 `WithResourceRequiredScopes(...)`，但令牌 `scope` 缺该 scope（`contract.ErrMissingScope`）；② 业务自己的授权判定失败（该用户/租户成员对本资源的业务权限不足、工具级权限不足）；③ 资源服务器把 `aud`=/`tenant_id` 当成了业务归属判断——`tenant_id` 是**使用租户**，资源归属租户在资源目录 `owner_tenant_id`，两者不要混（§14.4）。`user_id` 是租户成员 `iam_user.id`，`person_id` 是自然人主键；审计/对象归属用它们与业务数据关联。
+
+**Q14：为什么带 `resource` 的授权被 `invalid_request` / `invalid_target`？**
+常见原因：`resource` 缺失、空值、重复或出现多个（必须**恰好一个非空**、逐字节命中已启用且 `verification_status=verified` 的 MCP 资源 `audience`）；同时带了 `openid`（本期不做双令牌，`openid`+`resource` 明确 `invalid_request`）；PKCE 不是 `S256`（缺 `code_challenge` 或 `code_challenge_method=plain`）；`redirect_uri` 不在客户端白名单（资源 profile 的公共客户端只有严格 loopback 规则享受动态端口，`localhost` 不享受）。错误响应按 RFC 9207 带 `iss`/`state`，先解析回跳 query 再查（§14.5）。
+
+**Q15：MCP 资源授权为什么每次都弹同意页？能否免同意？**
+当前实现每次资源授权请求都要求显式同意（不存在复用旧同意自动通过）；`prompt=none` 且无同意上下文时返回 `consent_required`。同意会对同一唯一键行 upsert：scope 并集、`version+1`、`last_granted_at`，并使旧 refresh 族因版本快照不一致立即 `invalid_grant`；撤销后重新同意复用同一行并回 `active`。这是「同意即变更、变更即撤销旧刷新族」的有意语义（§14.5）。
+
+**Q16：CIMD URL 客户端为什么被拒？**
+分流派查：**资源 profile 的 CIMD** 需要 `client_id` 是公网 HTTPS 文档 URL、来源 host 命中 `iam_oauth_trust_domain(purpose=cimd,status=enable)`（精确域名或 `*.` 子域；`localhost`/IP 仅测试注入放行，不在生产信任规则内）、文档合法（`token_endpoint_auth_method=none`、仅 code/refresh grant、redirect 仅 HTTPS 或 IP literal loopback、`client_id` 与 URL 完全一致、5 KiB 内、5s 内、JSON）、且资源/scope 在目录中启用并被订阅；抓取失败或缓存过期不会回落旧文档。**旧 OIDC 的 CIMD** 还需要 `iam_oauth_cimd_policy` 启用并绑定合规的 `application_client`，且有效 redirect/grant/response/scope 是绑定策略与文档的**交集**；无 policy、停用、绑定 client 停用、issuer 非平台、信任域缺失、文档非法都直接拒绝（不会回退注册表）。注意旧 OIDC CIMD 与资源 profile CIMD 是两套独立校验（§14.3）。
+
+**Q17：`/oauth/resource/consent` 返回 403 或 CSRF 失败？**
+按 403 的 `error` / `error_description` 看：`login_required` → 当前请求没有有效 SSO 会话（同意页必须与登录同浏览器会话）；`invalid_consent_token` → token 已过期（TTL 5 分钟）/已 POST 消费（一次性，GETDEL）/与当前会话或授权事务不匹配；`invalid_request` 且描述 origin → `Origin` 不在同源或 `resourceConsentAllowedOrigins` ∪ `FrontendLoginURL` origin 白名单内，或缺失 Origin 且 `Sec-Fetch-Site` 是跨站；`access_denied` → 页面停留期间成员/订阅/应用准入/scope 已变化（重新发起授权）。同意页页面路径是 `{FrontendLoginURL}/consent?consent_token=…`（默认 `/login/consent`），JSON API 是 `/oauth/resource/consent`，二者不要混（§14.5）。
 
 ---
 
@@ -1542,3 +1605,282 @@ createRoot(el).render(<IamConsoleApp config={{ variant: 'tenant' }} />)
 - 上线只多两列（`no_app_access_page_url` / `logged_out_page_url`），默认空串 → 0 行为变化；回滚：清空该 client 字段（一次 PUT）立回默认，或代码回滚（旧代码忽略新列）。
 - 不设 feature flag：字段空即关。
 - 编辑是全量覆盖（Update 是全量语义）：控制台提交时必须同时带上三列，否则保存会把已配的地址清空。
+
+---
+
+## 14. MCP 资源服务器与用户委托授权（resource_delegated）
+
+> 本节是**路径 C**，面向要给 MCP 客户端提供受保护资源（tools / API）的业务服务（**资源服务器**）及其接入的 **MCP 客户端**。与 §4–§8 的旧 OIDC RP 接入分开：不接 OIDC 登录、不把 ID Token 或旧 OIDC access token 当 API 凭证；资源验签缺省只接受平台 issuer 签发的 `token_profile=resource_delegated` access token，要接服务账号须逐资源显式 `WithAcceptedTokenProfiles(resource_delegated, resource_client_credentials)` opt-in（内置 `/mcp/v1` 三个资源已显式接受两者，并已发布 RFC 9728 PRM）。协议概念见 [sso-oidc-concepts.md](sso-oidc-concepts.md) §3.4.1 / §3.6.7 / §5.5。
+
+### 14.1 与旧 OIDC RP 的边界
+
+| 维度 | 旧 OIDC RP（§4–§8） | MCP 资源服务器（本节） |
+|---|---|---|
+| 目标 | 用户登录（ID Token）+ 以 `person` 身份访问业务 API | 用户把自己的权限**委托**给 MCP 客户端，访问指定资源 |
+| 令牌 | ID Token（10 min）+ 旧 OIDC access token（`aud`=client_id，无 `token_profile`） | 资源 access token（`aud`=唯一资源 URI，`token_profile=resource_delegated`，`typ=at+jwt`，TTL ≤900s；**无 ID Token**） |
+| 客户端 | `application_client` | 同一 `application_client`（需 `allowResourceAuthorization=enable`）或 CIMD URL 客户端 |
+| 授权范围 | 按 `default_scopes` + 角色 `groups` | 资源目录的 scope（`iam_api_resource_scope`）+ 用户逐次同意生成的 grant |
+| 资源发现 | `{issuer}/.well-known/openid-configuration` | 平台 issuer 的 RFC 8414 元数据或 OIDC Discovery；资源服务器另发布 RFC 9728 PRM |
+| 校验器 | `rp.Verifier`（默认**只接受 legacy**） | `rp.ResourceVerifier`（**缺省只接受 `resource_delegated`**；显式 `WithAcceptedTokenProfiles` 可加 `resource_client_credentials`） |
+| issuer | 平台 issuer 或 D 租户 issuer | **仅平台 issuer**；D 租户 issuer / D 专用实例不提供资源 profile，也不提供 RFC 8414 与同意入口 |
+| 撤销 | SSO 会话 / SLO / refresh 轮换 | grant 版本 + 行锁 / RFC 7009 `/oidc/revoke`；与旧 OIDC 的 SLO 链路相互独立 |
+
+**共同点**：同一个平台 issuer（`iss`）、同一套签名密钥与**同一个 `/oidc/keys`**；没有第二个 issuer、没有第二套 JWKS，也不存在 `/oauth-as` 独立授权服务器。
+
+### 14.2 发现、端点与 PRM
+
+| 端点 | 说明 |
+|---|---|
+| `GET /.well-known/oauth-authorization-server/oidc` | RFC 8414 元数据，**仅平台 issuer**；与平台 `GET /oidc/.well-known/openid-configuration` **同一份 JSON 字节**。本仓平台 issuer 默认 `{origin}/oidc`，路径 = `/.well-known/oauth-authorization-server` + issuer.path；自定义域 Host 请求返回 404 |
+| `GET /oidc/.well-known/openid-configuration` | 平台 issuer 与 RFC 8414 同快照；自定义域仍返回该 issuer 既有 Discovery |
+| `GET /oidc/authorize` | 带 `resource` → 资源 profile（见 §14.5）；不带 `resource` → 旧 OIDC |
+| `POST /oidc/oauth/token` | 资源 profile 的 `authorization_code` / `refresh_token`（见 §14.6） |
+| `POST /oidc/revoke`、`POST /oidc/oauth/introspect` | 按 token 所属 profile 路由；见 §14.8 |
+| `GET /oidc/keys` | 唯一 JWKS（旧 OIDC 与资源 profile 共用） |
+| `GET/POST /oauth/resource/consent` | 资源同意 JSON API（不写入 discovery，见 §14.5）；浏览器页面为 `{FrontendLoginURL}/consent`（默认 `/login/consent`） |
+
+平台两份元数据都声明 `authorization_response_iss_parameter_supported: true` 与 `client_id_metadata_document_supported: true`；`/oauth/resource/consent`、PRM 均不在发现元数据里。
+
+**PRM（RFC 9728）由资源服务器自己发布**：第三方资源服务器在自身域名下提供 `GET /.well-known/oauth-protected-resource`（IAM 不代第三方资源托管 PRM）；内置 `/mcp/v1` 三个 resource 已按 RFC 9728 的 path 规则提供 `GET /.well-known/oauth-protected-resource/mcp/v1/<resource>`，并在 401/403 的 `WWW-Authenticate` 里带 `resource_metadata` 指向它（`resource` = 该资源 audience、`authorization_servers=[平台 issuer]`、`scopes_supported` = 该资源启用 scope、`bearer_methods_supported:["header"]`）。第三方资源服务器示例：
+
+```json
+{
+  "resource": "https://mcp.example.com/mcp",
+  "authorization_servers": ["https://iam.example.com/oidc"]
+}
+```
+
+- `authorization_servers` 填**平台 issuer**（不是租户自定义域 issuer）；`resource` 必须与登记的 `iam_api_resource.audience` 完全一致。
+- 无令牌/令牌无效时返回 `401`，建议在 `WWW-Authenticate: Bearer` 里带 `resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"`，引导客户端发现 PRM。
+- 客户端用 RFC 8414（优先）或 OIDC Discovery 从平台 issuer 取 `authorization_endpoint` / `token_endpoint` / `revocation_endpoint` 等；不要硬编码旧路径或自造端点。
+
+### 14.3 客户端类型与登记
+
+| 形态 | 如何登记 / 解析 | 约束 |
+|---|---|---|
+| **预注册客户端**（`application_client`） | 同 §3.2 创建客户端（`issuer`=平台 issuer、`status=enable`），另把 `allowResourceAuthorization` 设为 `"enable"`。默认 `"disable"` 时带 `resource` 的授权被拒 `unauthorized_client`，不会回退旧 OIDC | `tokenEndpointAuthMethod`：`none`（public）/`client_secret_basic`/`client_secret_post`；`redirectURIs` 精确（HTTPS；public 另见 loopback）；`grantTypes` 含 `authorization_code`（要 refresh 含 `refresh_token`）；`responseTypes` 含 `code`；资源 profile **强制 S256 PKCE**（不依赖 `requirePKCE` 列）；`client_id` 是该 client 的 `code` |
+| **CIMD URL 客户端**（公共客户端） | 不建 `application_client`、不发 secret；`client_id` 就是一个公网 HTTPS 文档 URL。平台台先用 `POST /v1/platform/oauth-trust-domains` 配信任域：`{"domain":"mcp-client.example.com","purpose":"cimd","verifiedBy":"…","note":"…"}`（`purpose=cimd`、`status=enable`；支持精确域名与 `*.example.com` 子域） | 文档必须可公网 HTTPS 抓取（禁 3xx 跟随；默认 5s 超时、5 KiB 响应上限；SSRF 防护拒绝私有/回环/保留地址；缓存 `iam_oauth_cimd_client` 默认 5 分钟，失败/过期不回落）；文档 `client_id` 必须等于 URL；`token_endpoint_auth_method=none`；`redirect_uris` 仅 HTTPS 或 IP literal loopback；`grant_types` 仅 `authorization_code`/`refresh_token` 且必须含 `authorization_code`；`response_types` 仅 `code`；`application_type` 为 `web`/`native`；**资源与 scope 只认目录，文档里的资源/额外 scope 声明无效**；强制 S256 |
+| **loopback 原生公共客户端** | 预注册或 CIMD 客户端登记 loopback redirect（如 `http://127.0.0.1:18765/callback`） | **仅资源 profile 的公共客户端**允许 `http://127.0.0.1:<port>/<path>` 或 `http://[::1]:<port>/<path>` 的**端口变化**；scheme/host/path/query 精确（不做前缀）、host 必须是 IP literal（`127.0.0.1`/`[::1]`，不接受 `localhost` 或其它 127/8）、无 userinfo/fragment；强制 S256。旧 OIDC 的 redirect 仍**精确匹配**、不支持动态端口 |
+
+- **旧 OIDC 的 CIMD** 是另一条策略：必须由平台台 `POST /v1/platform/oauth-cimd-policies`（`{"clientID":"https://…/client.json","applicationClientID":"<预注册 client 主键>"}`）启用绑定；旧 OIDC `GetClientByClientID` 才接受该 URL，并把绑定 `application_client` 与 CIMD 文档的 `redirect_uris` / `grant_types` / `response_types` / allowed scopes 取**交集**，TTL/backchannel 取绑定 client，强制 `token_endpoint_auth_method=none` + S256 PKCE；无 policy、policy 停用、绑定 client 停用、issuer 非平台、信任域缺失、文档非法或交集为空一律拒绝（不回退注册表）。资源 profile 的 CIMD 不需要该 policy。
+- 本期**不做 DCR**；CIMD 不是 DCR、也不自授权限。
+
+### 14.4 资源、scope、订阅与客户端 opt-in（授权前准备）
+
+1. **准备租户域名**：资源的 `audience` 是用户最终看到的资源 URI（如 `https://mcp.example.com/mcp`，必须是规范 HTTPS URI，精确匹配、全局唯一且含软删行唯一）。**只有 `audience` 的 host 与本租户某条已验证/生效域名（`iam_domain` 的 `verified`/`tls_ready`/`active`）精确相等（大小写不敏感；子域/父域都不自动通过）时，创建资源才会自动置 `verification_status=verified`**；否则为 `pending`，而当前管理面没有把 `pending` 改为 `verified` 的接口——请先完成域名控制权验证，再登记资源（`audience` 全局唯一，含软删行，登记前确认 URI）。
+2. **租户登记 MCP 资源**：租户台调用 `POST /v1/tenant/mcp-resources`（需系统管理员）：
+   ```json
+   {"appID":"<本租户自有且启用的应用 ID>","audience":"https://mcp.example.com/mcp","name":"订单 MCP","description":"…","logoURL":"https://mcp.example.com/logo.png"}
+   ```
+   响应 `{"resourceID":"…"}`。资源初态 `status=disable`、`verification_status=pending|verified`；随后必须显式启用并确认已验证：
+   ```bash
+   curl -X PATCH http://localhost:8083/v1/tenant/mcp-resources/<resourceID>/status \
+     -H "Authorization: Bearer <租户管理员 token>" -H "Content-Type: application/json" \
+     -d '{"status":"enable"}'
+   ```
+   `verification_status=verified` 且 `status=enable` 才能被授权；`audience`、`appID` 创建后不可改；`logoURL`/`termsURL`/`privacyURL` 决定同意页展示（需与资源同 host 的 HTTPS 或留空）。
+3. **定义 scopes**：`POST /v1/tenant/mcp-resources/{resourceID}/scopes`，body `{"code":"orders.read","name":"读取订单","description":"…"}`；scope 是资源下唯一编码，停用/删除后不再授予，grant 中已停用的 scope 不续签。配额（每租户资源数 / 每资源 scope 数）见平台台 `GET /v1/platform/oauth-quota`。
+4. **使用租户订阅（资源归属租户自用免订阅）**：其他租户通过 `POST /v1/tenant/api-resource-subscriptions` body `{"resourceID":"…"}` 订阅，`DELETE /v1/tenant/api-resource-subscriptions/{resourceID}` 取消；`GET /v1/tenant/api-resource-subscriptions` 可看可订阅目录；取消订阅后，旧 refresh 立即 `invalid_grant`。
+5. **应用准入**：资源绑定应用（`app_id`）与资源归属租户必须归属合规（`app.owner_type=tenant` 且 `app.owner_tenant_id=资源 owner_tenant_id`、应用为 `enable`）；用户还须满足 `enforceAppAccess` 开启时的应用准入（`application.CheckUsable`：应用 ∧ 租户订阅应用 ∧ 用户应用准入，见 §3.5）。使用租户若是资源归属租户，不需要订阅资源本身。
+6. **客户端 opt-in**：按 §14.3 给预注册客户端设 `allowResourceAuthorization=enable`，或配置 CIMD 信任域；**不需要**给旧 OIDC 的客户端加 `resource` 到 `grantTypes`。
+7. **管理面查看/撤销授权**：个人中心 `GET /v1/auth/me/oauth-grants`、`GET /v1/auth/me/oauth-grants/{grantID}`、`POST /v1/auth/me/oauth-grants/{grantID}/revoke`；租户台 `GET /v1/tenant/oauth-grants`、`POST /v1/tenant/oauth-grants/{grantID}/revoke`、`POST /v1/tenant/oauth-grants/revoke-by-resource`；平台台 `POST /v1/platform/oauth-grants/revoke`（可按 `tenantID`/`personID`/`clientID`/`resourceID` 兜底撤销）。详见 [api-reference.md](api-reference.md)。
+
+### 14.5 授权请求与同意流程
+
+**授权请求**（浏览器导航到平台 issuer 的 `/oidc/authorize`，GET only）：
+
+| 参数 | 要求 |
+|---|---|
+| `response_type` | `code` |
+| `client_id` | 预注册 `code`（需 opt-in）或 CIMD URL |
+| `redirect_uri` | 必须精确命中客户端登记（资源 profile 公共客户端可按 §14.3 的 loopback 规则） |
+| `scope` | 空格分隔；至少一个该资源下启用的资源 scope；要 refresh 必须包含 `offline_access`（`offline_access` 不是资源 scope，但授权集合必须含它）；不存在的/停用的/未订阅 scope → `invalid_scope` |
+| `resource` | **恰好一个非空**，逐字节等于启用且已验证的 `api_resource.audience`；缺失/空/重复/多值 → `invalid_target`；**`openid` 与 `resource` 同请求 → `invalid_request`**（本期不双发令牌） |
+| `state` | 建议必带；成功与错误回调原样回传 |
+| `code_challenge` / `code_challenge_method` | 必须 `S256`（缺/plain → `invalid_request`） |
+
+- 校验通过后：资源 profile **复用既有 SSO 会话 `iam_sso_session`**（与 §4 同一登录态，不新增登录端点）。当前路由装配没有给资源适配器设置登录跳转（`LoginURL` 为空）：**无有效会话或尚未选定租户时，直接以 `error=login_required` 302 回已登记 redirect**（带 `state`/`iss`），不会自动跳登录页——客户端需先用既有登录页建立 SSO 会话，再重新发起资源授权。有有效会话时创建授权事务并 **302 到同意页** `{FrontendLoginURL}/consent?consent_token=<consentToken>`（默认 `/login/consent`）。**每次资源授权都要显式同意**；`prompt=none` 无既有同意上下文 → 返回 `consent_required`（不静默签发）。
+- 授权错误（参数/客户端/scope/resource 校验失败）：在可以信任 `redirect_uri` 时 3xx 回该 redirect，query 带 `error`、`error_description`、`state`、**`iss`**（RFC 9207）；不可信 `redirect_uri` 或未知客户端直接 4xx，不重定向。
+- 同意页（login-web）不是独立协议端点：浏览器先落到 `{FrontendLoginURL}/consent?consent_token=…`；页面同源调用 JSON API：
+  - `GET /oauth/resource/consent?consent_token=<consentToken>` → `ResourceConsentContext`（**不消费** token，可刷新页面重读；含 client、resource、scope 列表/已授状态、租户/成员等展示信息）；
+  - `POST /oauth/resource/consent`，JSON body **只含** `{"consentToken":"…","decision":"approve"|"deny"}`（也兼容 form 编码）→ `200 {"continueURL":"…"}`；`approve` 的 continueURL 带 `code`+`state`+`iss`，`deny` 的 continueURL 带 `error=access_denied`+`state`+`iss`（不写 grant）。
+- **consentToken**：高熵一次性令牌（Redis `oauthas:consent:<token>`，TTL 5 分钟）；GET 可重复读、POST 用 `GETDEL` 原子消费；绑定当前 SSO 会话（`sessionID`/`personID`/`tenantID`）、授权事务（`authRequestID`）与 scope 快照；过期、重放、会话或授权事务不匹配 → `403 invalid_consent_token`；无会话 → `403 login_required`；页面只能 `approve`/`deny`，**不能扩 scope**；页面停留期间成员/订阅/应用准入/scope 变化 → `403 access_denied` 或 `invalid_scope`；跨站/非白名单 Origin → `403 invalid_request`（独立路由，不继承 `/oidc/*` 的 CORS）。
+- **grant 语义**：`iam_oauth_grant` 按 `(issuer, tenant_id, person_id, client_kind, client_id, resource_id)` 唯一；同意时 `version+1`、`scopes` 取并集（含 `offline_access`）、`status=active`；重新同意复用同一行；任何 scope 变化或重新同意都会使旧 refresh 族（按旧 version 快照）立即失效；撤销后重新同意仍复用同一行并回到 `active`。`iam_oauth_grant_request` 以 `request_id` 关联授权事务（刷新族沿用同一 `request_id`）。
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as 用户浏览器
+    participant C as MCP 客户端
+    participant OP as 平台 issuer（/oidc）
+    participant CP as 同意页（/login/consent）
+    participant RS as MCP 资源服务器
+
+    C->>RS: 无令牌调用
+    RS-->>C: 401 + WWW-Authenticate（resource_metadata → PRM）
+    C->>RS: GET /.well-known/oauth-protected-resource
+    RS-->>C: resource=资源 URI, authorization_servers=[平台 issuer]
+    C->>OP: GET /.well-known/oauth-authorization-server/oidc（或 OIDC Discovery）
+    C->>U: 打开 /oidc/authorize?response_type=code&resource=…&scope=…&code_challenge_method=S256…
+    U->>OP: GET /oidc/authorize（需已有 SSO 会话；否则 error=login_required 回 redirect）
+    OP->>OP: 校验 resource 唯一/无 openid/S256/客户端 opt-in 或 CIMD/实时准入/scope 目录
+    OP-->>U: 302 {FrontendLoginURL}/consent?consent_token=…
+    U->>CP: 打开同意页
+    CP->>OP: GET /oauth/resource/consent?consent_token=…（JSON 上下文，不消费）
+    U->>CP: 同意 / 拒绝
+    CP->>OP: POST /oauth/resource/consent {consentToken, decision}
+    OP->>OP: GETDEL 消费；校验会话/授权事务/scope；approve → 事务写 grant（version+1、scopes 并集）+ 签发 code
+    OP-->>CP: 200 {continueURL}（approve: code+state+iss；deny: error=access_denied）
+    CP-->>U: 整页跳转 continueURL
+    U-->>C: redirect_uri?code=…&state=…&iss=…
+    C->>OP: POST /oidc/oauth/token（authorization_code + code_verifier + resource）
+    OP->>OP: 事务锁 grant：active + version 快照 + 实时准入；消费 code
+    OP-->>C: access_token（at+jwt, resource_delegated, aud=资源）+ refresh_token
+    C->>RS: Authorization: Bearer <access_token>
+    RS->>RS: rp.ResourceVerifier 本地验签 + 自己的 scope/业务授权
+    RS-->>C: 200 / 401 / 403
+```
+
+### 14.6 换码、资源令牌 claims 与刷新
+
+**换码** `POST /oidc/oauth/token`（`application/x-www-form-urlencoded`，无 Bearer）：
+
+| 字段 | 说明 |
+|---|---|
+| `grant_type` | `authorization_code` |
+| `client_id` | 与授权请求相同（预注册 `code` 或 CIMD URL） |
+| `code` | 一次性授权码；重放 → `invalid_grant` 并撤销刷新族 |
+| `redirect_uri` | 与授权请求相同 |
+| `code_verifier` | PKCE 原文（S256 校验；缺失/不符 → `invalid_grant`） |
+| `resource` | **必须带**且唯一、精确等于授权时的资源（缺失/不一致 → `invalid_target`） |
+| 客户端认证 | `token_endpoint_auth_method=none` 的 public 客户端只带 `client_id`；confidential 按 §3.2（`client_secret_basic`/`_post`）；CIMD 恒为 public |
+
+- 换码时在事务内锁 grant：`status=active` 且 `version` == 授权快照、成员/租户/订阅/应用准入/资源/scope 仍有效；任一不满足 → `invalid_grant`（scope 变化/范围不合法 → `invalid_scope`；资源不可用 → `invalid_target`）；**失败不回落旧 OIDC**。
+- 成功响应：`{"access_token":"…","token_type":"Bearer","expires_in":≤900,"scope":"…","refresh_token":"…"}`（只有授权集合含 `offline_access` 且 client grant 允许 `refresh_token` 才发 refresh）；**没有 `id_token`**。`Cache-Control: no-store`。
+
+**资源 access token claims**（`sdk/rp` 的 `ResourceVerifier` 会强制校验加粗项）：
+
+| Claim / 位置 | 值 |
+|---|---|
+| header `typ` | **`at+jwt`**（RFC 9068；`application/at+jwt` 同义） |
+| `iss` | **平台 issuer**（精确匹配；不是租户自定义域 issuer） |
+| `aud` | **唯一** = 资源 `audience` 原值（逐字节；不前缀/不归一） |
+| `token_profile` | **`resource_delegated`**（旧 OIDC/服务账号令牌没有该 claim → 拒绝） |
+| `sub` | **`person:<personID>`**（自然人 subject；非 machine） |
+| `tenant_id` | **使用租户 ID**（非空；资源归属租户在目录 `owner_tenant_id`，两者不要混） |
+| `user_id` | **租户成员 `iam_user.id`**（非空；审计主键） |
+| `person_id` | 自然人主键（与 `sub` 一致） |
+| `scope` | **非空**、空格分隔的资源 scope 集合（+ `offline_access`，如有） |
+| `client_id` | 预注册 `code` 或 CIMD URL |
+| `jti` / `iat` / `nbf` / `exp` | 唯一 id / 签发时刻 / 生效时刻 / 到期；`exp-iat ≤ 900s`（取客户端 `accessTokenTTL` 与 900s 上限的较小值） |
+| `token_usage` / `sid` / `groups` | **不携带**（不是服务账号令牌、无 `groups`；不要用 `groups` 判工具权限） |
+
+**刷新** `POST /oidc/oauth/token`：
+
+```bash
+curl -X POST http://localhost:8081/oidc/oauth/token \
+  -d "grant_type=refresh_token" -d "client_id=<client_id>" \
+  -d "refresh_token=<refresh_token>" -d "resource=https://mcp.example.com/mcp"
+```
+
+- **`resource` 必须带**且唯一、精确等于原授权资源；缺失/不一致 → `invalid_target`。
+- `scope` 可选（空格分隔）：只能是原 grant scopes 的**子集**（不能新增/扩大）→ 否则 `invalid_scope`。
+- 成功：新 `access_token`（同 aud/iss/profile；TTL 重新按 900s 上限） + **新 `refresh_token`**（轮换；旧 token 立即作废）；`expires_in` 为剩余有效秒。
+- 失败：grant 停用/撤销/`version` 变化、成员/租户/订阅/应用准入/资源/scope 任一失效 → `invalid_grant`；**旧 refresh 重用**（轮换后重放）→ `invalid_grant` 且撤销同一刷新族（`request_id` 维度）；缺/错/多 `resource` → `invalid_target`；客户端认证失败 → `invalid_client`（401）。刷新路径**不回落**旧 OIDC。
+- 授权码 + `resource` 流程**不返回** `id_token`；`client_credentials` 始终走服务账号路径（自 T7 起 `token_profile=resource_client_credentials`；缺省只收 `resource_delegated` 的 MCP 资源会拒，须逐资源 `WithAcceptedTokenProfiles` opt-in，内置 `/mcp/v1` 已显式接受，§6）。
+
+### 14.7 资源服务器验签（`sdk/rp`）
+
+**默认策略**：`rp.NewVerifier` / `rp.NewVerifierFromJWKS` 默认只接受 **legacy**（无 `token_profile` 或显式 `legacy`）；收到 `resource_delegated` 返回 `contract.ErrTokenProfileMismatch`。**MCP 资源必须使用 `ResourceVerifier`**（缺省只接受 `resource_delegated`；要接服务账号须 `WithAcceptedTokenProfiles(resource_delegated, resource_client_credentials)` 显式 opt-in）：
+
+```go
+import (
+    "context"
+    "errors"
+    "log"
+    "net/http"
+    "strings"
+
+    "github.com/gin-gonic/gin"
+
+    "github.com/morehao/ark-iam/contract"
+    "github.com/morehao/ark-iam/sdk/rp"
+)
+
+// 启动期构造一次；ResourceVerifier 可并发复用，全程本地验签（JWKS 预取 + 内存 kid 查表 + 未知 kid 限速刷新）。
+// issuer = 平台 issuer；resource = 本资源登记的 audience（逐字节一致）。
+verifier, keys, err := rp.NewResourceVerifierFromJWKS(
+    context.Background(),
+    "https://iam.example.com/oidc/keys",
+    "https://iam.example.com/oidc",
+    "https://mcp.example.com/mcp",
+    rp.WithResourceRequiredScopes("orders.read"), // 可选：访问本 MCP 资源的 scope 前置（缺 → ErrMissingScope → 403）
+    // 可选：rp.WithResourceLeeway(30*time.Second) / rp.WithResourceAlgorithms("RS256")
+)
+if err != nil {
+    log.Fatalf("init MCP resource verifier: %v", err) // fail-fast
+}
+defer keys.Close()
+
+func MCPAuth(v *rp.ResourceVerifier) gin.HandlerFunc {
+    return func(c *gin.Context) {
+        raw := strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ")
+        if raw == "" {
+            c.Header("WWW-Authenticate", `Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"`)
+            c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid_token"})
+            return
+        }
+        identity, err := v.Verify(c.Request.Context(), raw)
+        if err != nil {
+            switch {
+            case errors.Is(err, contract.ErrKeySourceUnavailable):
+                c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "temporarily_unavailable"})
+            case errors.Is(err, contract.ErrMissingScope):
+                // 令牌可信但资源级 scope 不足 → 403 insufficient_scope（不是 401）
+                c.Header("WWW-Authenticate", `Bearer error="insufficient_scope", scope="orders.read"`)
+                c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "insufficient_scope"})
+            default:
+                // 过期/坏签名/错 iss/错 aud/typ 或 token_profile 不符/缺必填 claim/未知 kid 等 → 401
+                c.Header("WWW-Authenticate", `Bearer error="invalid_token"`)
+                c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid_token"})
+            }
+            return
+        }
+        // 业务授权（不是验签）：用 identity.TenantID / UserID / PersonID / HasScope 做本资源自己的判定；
+        // 缺失 → 403，不要把它当 401。
+        if !identity.HasScope("orders.read") {
+            c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "insufficient_scope"})
+            return
+        }
+        c.Set("identity", identity)
+        c.Next()
+    }
+}
+```
+
+- 自建 `KeySource`（自定义 HTTP client、fallback JWKS 等）时：`keys, err := rp.NewKeys(...)` → `verifier, err := rp.NewResourceVerifier(keys, issuer, resource, opts...)`；选项为 `WithResourceRequiredScopes` / `WithResourceLeeway` / `WithResourceAlgorithms`（默认 RS256、30s 容差）。
+- 若确有通用场景要同时接受多种 profile，用 `rp.NewVerifierFromJWKS(..., rp.WithIssuer(issuer), rp.WithAudiences(resource), rp.WithTokenProfiles(contract.TokenProfileLegacy, contract.TokenProfileResourceDelegated))` 显式写全集；**不要**把 `ResourceVerifier` 当默认 legacy 校验器使用。
+- **必检项（`ResourceVerifier` 已强制）**：RS256（白名单）、header `kid` 存在且可解析、`typ=at+jwt`、`token_profile=resource_delegated`（未知 profile 拒绝）、`iss` 精确、`aud` 唯一且精确、`exp/nbf`（含 leeway）、`sub` 为 `person:<id>`、非空 `tenant_id`/`user_id`（租户成员 ID）/`scope`。错误可用 `errors.Is` 对齐 `contract` sentinel：`ErrTokenProfileMismatch` / `ErrUnknownTokenProfile` / `ErrBadTokenType` / `ErrBadIssuer` / `ErrBadAudience` / `ErrBadSignature` / `ErrExpired` / `ErrNotYetValid` / `ErrUnknownKid` / `ErrMalformedToken` / `ErrMissingClaim` / `ErrKeySourceUnavailable` / `ErrMissingScope`。
+- **401 / 403 / 503 语义**：无令牌、过期、坏签名、错 `iss`/`aud`/`typ`/`token_profile`、缺必填 claim、未知 `kid` → **401**（可带 `WWW-Authenticate`）；令牌有效但缺 `WithResourceRequiredScopes` 的 scope 或业务授权不满足 → **403**（`insufficient_scope` / `access_denied`）；密钥源整体不可用 → **503**（不要伪装成 401，也不要用过期 JWKS 强行放行）。
+- `identity` 字段：`PersonID`（自然人）、`TenantID`（**使用租户**）、`UserID`（租户成员）、`ClientID`、`Scopes`、`TokenProfile=resource_delegated`；`IsMachine=false`、`Groups` 为空。`WWW-Authenticate` 的具体 `error` 字段是建议写法，资源服务器可按自身框架实现，但 401/403 边界应与上表一致。
+- 资源服务器**不要**用 ID Token 或旧 OIDC access token 做认证（`ResourceVerifier` 会拒绝）；旧 RP 也**不要**用默认 `Verifier` 接受资源令牌。
+
+### 14.8 撤销、刷新族与失效边界
+
+- **RFC 7009 撤销**：`POST /oidc/revoke`，form 带 `client_id`、`token`、可选 `token_type_hint=refresh_token|access_token`；只有 token 所属客户端（`client_id` 匹配）可以撤；成功返回 `200`。资源 profile 的 refresh 撤销会撤销该刷新族（`request_id` 维度）并使其立即 `invalid_grant`；access token 撤销删除其存根，内省立即 `active:false`；**已签发的离线 JWT 仍可验签直到 `exp`（≤900s）**，这是无状态 JWT 的固有窗口。
+- **管理面与联动撤销 grant**（立即生效）：个人中心（本人授权）`POST /v1/auth/me/oauth-grants/{grantID}/revoke`；租户台 `POST /v1/tenant/oauth-grants/{grantID}/revoke` 或 `POST /v1/tenant/oauth-grants/revoke-by-resource`；平台台 `POST /v1/platform/oauth-grants/revoke`。撤销使 `grant.version+1`、`status=revoked`、`revoked_by` 记录来源（`user` / `tenant` / `platform` / `resource` / `member_removed`；已撤销行再次撤销幂等，不再 `version+1`），同事务停用该 grant 的全部 refresh 族（刷新立即 `invalid_grant`）并删除 access 存根。联动触发：取消订阅 → 该租户该资源全部 active grant `revoked_by=tenant`；停用/删除资源 → 该资源全部 active grant `revoked_by=resource`；停用/删除 scope → 同事务从 active grant 收缩该 scope 并 `version+1`；成员挂起 → 该成员在本租户全部 active grant `revoked_by=member_removed`。重新同意复用同一行（`version+1`、回 `active`），但不会恢复旧 code/refresh；重新启用成员/重新订阅也不会自动复活已撤销 grant，需重新同意。
+- **失效边界**：修改/停用资源、scope、订阅、应用准入、成员/租户状态，对**新换码/新刷新**立即生效；已签发 access JWT 无状态有效到 `exp`（≤900s）。`/oidc/revoke` 与 grant 撤销**不依赖**旧 OIDC 的 SSO 会话 / SLO；旧 OIDC 登出（`/oidc/end_session`、`/v1/auth/logout`、back-channel logout）**不会**自动撤销 MCP grant（两套状态独立，见 §14.1）。
+- **内省** `POST /oidc/oauth/introspect`：RFC 7662，需要客户端认证（public 客户端不调用）；按 token 所属 profile 返回 `active` 及对应字段；撤销/过期/轮换后 `active:false`。只对持有 token 的前端/测试/自有服务使用，不要作为 MCP 资源每请求的依赖（用本地验签）。
+
+### 14.9 配置、开关与已知边界
+
+| 配置（`oidc.*`） | 默认 | 行为 |
+|---|---|---|
+| `resourceProfileEnabled` | `false` | 资源委托授权总开关。关闭时：带 `resource` 的 authorize 返回 **404 JSON**（`resource authorization profile is disabled`）、同意入口 GET/POST 404、资源 code/refresh 经旧 handler 拒绝（`invalid_grant`，不签发）；旧 OIDC 行为不变；issuer 级元数据能力（RFC 9207 / CIMD 声明）不撤回；已签发数据保留，重新开启即可恢复（不会删除 grant / token） |
+| `resourceConsentAllowedOrigins` | `[]` | 同意入口额外允许的跨源 Origin（完整 origin）；同源始终允许，`FrontendLoginURL` 的 origin 自动并入白名单；不放开任意 Origin |
+| `frontendLoginURL` | 本仓默认配置 `http://localhost:4000/login` | 同意页地址 = 去尾斜杠的 `frontendLoginURL` + `/consent`（默认 `/login/consent`）；为空时同意入口沿默认派生的 API URL（仅非浏览器/测试场景） |
+| `oidc.corsAllowOrigins` | `[]` | 只作用于 `/oidc/*`；**不**作用于同意入口（同意入口不继承 `/oidc` 的动态回显 CORS） |
+
+- **资源 profile 只挂在平台 issuer**，由非 D 专用实例构造（`dedicatedD`/`pinnedTenant` 实例不构建适配器、不挂 `/oauth/resource/consent`、不注册 RFC 8414）；自定义域 issuer 保持既有 OIDC。平台部署（`gateway` 或独立 `auth`）通过配置开启。
+- 旧 OIDC 的 CIMD 策略绑定（`iam_oauth_cimd_policy`）与资源 profile 的 CIMD 信任域（`iam_oauth_trust_domain`）**相互独立**；旧 OIDC CIMD 只在平台 issuer 生效。信任域/配额管理见 [api-reference.md](api-reference.md)；配额接口 `GET /v1/platform/oauth-quota` 返回 `cimdFetchRatePerMinute` / `cimdMaxDocumentBytes` / `cimdFetchTimeoutSeconds` / `maxResourcesPerTenant` / `maxScopesPerResource` 等值；CIMD 抓取实现当前固定 5s 超时 / 5 KiB / 5 分钟缓存，不承诺额外的限流语义。
+- **已知未覆盖（当前实现边界）**：不使用租户选择入口的资源 profile 仅按既有登录会话自动选定唯一成员租户（零个/多个租户 fail-closed，不采信客户端参数；多租户成员当前需要先以单成员身份登录，选租户入口未提供）；不做 DCR；一次请求只支持一个 `resource`（不支持多受众）；`openid` + `resource` 不双发令牌；不支持 `request` / `request_uri`（资源 authorize 预检直接拒绝）；旧 OIDC 的 ID Token 与旧 access token 未按 `token_use` 区分（旧链路既有缺口）；不做工具级权限/对象级授权（业务端自行判定）；资源令牌不携带 `groups`；CIMD 不支持 `private_key_jwt`、不扩展额外 native redirect 形态；`pending` 资源没有手工验证接口（依赖域名已验证自动通过）；真实第三方 MCP 客户端、原生 loopback 实机与公网 CIMD 文档的兼容性以实际接入联调为准，不在本文作已验证承诺。

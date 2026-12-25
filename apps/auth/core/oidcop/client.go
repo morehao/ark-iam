@@ -17,6 +17,14 @@ type OIDCClient struct {
 	clientEntity *model.ApplicationClientEntity
 	// issuer 为 OP 的 issuer，用于构造 LoginURL（由组装方注入）。
 	issuer string
+
+	// cimd 标记该客户端是「URL client_id + iam_oauth_cimd_policy 绑定」的旧 OIDC CIMD
+	// 客户端：AuthMethod 强制 none、PKCE 强制 S256、scope 只接受交集集合（cimdScopes），
+	// clientEntity 是绑定策略 ∩ CIMD 文档的交集结果（Code=URL；ID 等取绑定 client）。
+	cimd              bool
+	cimdPolicyID      string
+	cimdBoundClientID string
+	cimdScopes        map[string]struct{}
 }
 
 var _ op.Client = (*OIDCClient)(nil)
@@ -43,6 +51,10 @@ func (c *OIDCClient) ApplicationType() op.ApplicationType {
 }
 
 func (c *OIDCClient) AuthMethod() oidc.AuthMethod {
+	if c.cimd {
+		// CIMD 客户端恒为公共客户端：token_endpoint_auth_method=none，无 client_secret。
+		return oidc.AuthMethodNone
+	}
 	switch c.clientEntity.TokenEndpointAuthMethod {
 	case model.TokenEndpointAuthMethodPost:
 		return oidc.AuthMethodPost
@@ -120,6 +132,12 @@ func (c *OIDCClient) RestrictAdditionalAccessTokenScopes() func(scopes []string)
 }
 
 func (c *OIDCClient) IsScopeAllowed(scope string) bool {
+	if c.cimd {
+		// 旧 OIDC CIMD：只允许绑定策略 DefaultScopes ∪ 标准 scope 与 CIMD 文档 scope
+		// 的交集；文档没有声明的 scope（含标准 scope）一律拒绝，不得放宽。
+		_, ok := c.cimdScopes[scope]
+		return ok
+	}
 	for _, s := range c.clientEntity.DefaultScopes {
 		if s == scope {
 			return true

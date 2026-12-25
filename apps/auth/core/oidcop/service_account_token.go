@@ -18,16 +18,17 @@ const ServiceAccountAccessTokenTTL = 900 * time.Second
 
 // ServiceAccountTokenRequest 是服务账号 client_credentials 令牌请求（实现 op.TokenRequest）。
 //
-// 服务账号 token 的 claim 契约（设计 §令牌 claims 契约）：
+// 服务账号 token 的 claim 契约（设计 §1.2 resource_client_credentials 令牌）：
+//   - token_profile = resource_client_credentials（header typ=at+jwt，RFC 9068）
 //   - sub = sa:<iam_user.id>（contract.BuildServiceAccountSubject）
 //   - client_id = sa_<iam_user.id>（本次认证的 OAuth client 标识）
 //   - tenant_id / user_id = 服务账号租户 / iam_user.id
-//   - token_usage = machine
-//   - aud = api_resource.audience 原值（单值）
+//   - aud = api_resource.audience 原值（唯一值）
 //   - scope = 请求的 scope 集合（空格分隔，去重后）
 //   - groups = 该服务账号在 resource.app_id 下的角色 code 去重集合（仅 app-bound）
 //
-// 不携带 sid / person_id / act（机器无会话、无自然人、创建人不进令牌）。
+// **不写 token_usage**（新契约删掉该判据）、**不写 person_id**（机器没有自然人主体）；
+// 不携带 sid / act。
 type ServiceAccountTokenRequest struct {
 	TenantID string
 	UserID   string
@@ -46,14 +47,17 @@ func (r *ServiceAccountTokenRequest) GetClientID() string   { return r.ClientID 
 func (r *ServiceAccountTokenRequest) GetTenantID() string   { return r.TenantID }
 
 // privateClaims 产出服务账号 token 的私有 claim（签发侧 OIDCPrivateClaims 的同一份契约）。
+//
+// token_profile=resource_client_credentials 是机器身份的判据（TokenClaims.IsMachine 由它
+// 推导）；不再写 token_usage（旧 legacy 判据退场，设计 D8）；不写 person_id。
 func (r *ServiceAccountTokenRequest) privateClaims() map[string]any {
 	return contract.TokenClaims{
-		TokenUsage: contract.TokenUsageMachine,
-		TenantID:   r.TenantID,
-		UserID:     r.UserID,
-		ClientID:   r.ClientID,
-		Scope:      strings.Join(r.Scopes, " "),
-		Groups:     r.Groups,
+		TokenProfile: contract.TokenProfileResourceClientCredentials,
+		TenantID:     r.TenantID,
+		UserID:       r.UserID,
+		ClientID:     r.ClientID,
+		Scope:        strings.Join(r.Scopes, " "),
+		Groups:       r.Groups,
 	}.OIDCPrivateClaims()
 }
 

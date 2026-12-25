@@ -7,10 +7,10 @@ import (
 	"time"
 
 	"github.com/morehao/ark-iam/apps/auth/testutil"
+	"github.com/morehao/ark-iam/contract"
 	"github.com/morehao/ark-iam/pkg/dao"
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/model"
-	"github.com/morehao/ark-iam/pkg/object/objauth"
 	"github.com/morehao/golib/dbaccess/gormdao"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -235,7 +235,10 @@ func TestAppAccessTokenGateSkipsMachineChannels(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, f.tenantID, claims["tenant_id"])
 	require.Equal(t, f.memberID, claims["user_id"])
-	require.Equal(t, objauth.TokenUsageMachine, claims["token_usage"])
+	// 新契约：token_profile=resource_client_credentials，不再写 token_usage（D8）。
+	require.Equal(t, contract.TokenProfileResourceClientCredentials, claims["token_profile"])
+	_, hasTokenUsage := claims["token_usage"]
+	require.False(t, hasTokenUsage, "新 profile 服务账号 token 不再写 token_usage")
 	require.Equal(t, "app.write", claims["scope"])
 	require.Equal(t, []string{"operator"}, claims["groups"])
 }

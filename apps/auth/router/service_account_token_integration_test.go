@@ -22,12 +22,16 @@ import (
 	"github.com/morehao/ark-iam/sdk/rp"
 )
 
+// 服务账号 token 已切到 token_profile=resource_client_credentials：通用 Verifier 默认只
+// legacy，测试需显式写完整 accepted 集合（legacy + resource_client_credentials）。
 func (e *saTokenEnv) verifier() *rp.Verifier {
-	return rp.NewVerifier(e.ctr.KeySource(), rp.WithIssuer(e.issuer))
+	return rp.NewVerifier(e.ctr.KeySource(), rp.WithIssuer(e.issuer),
+		rp.WithTokenProfiles(contract.TokenProfileLegacy, contract.TokenProfileResourceClientCredentials))
 }
 
 func (e *saTokenEnv) audienceVerifier(aud string) *rp.Verifier {
-	return rp.NewVerifier(e.ctr.KeySource(), rp.WithIssuer(e.issuer), rp.WithAudiences(aud))
+	return rp.NewVerifier(e.ctr.KeySource(), rp.WithIssuer(e.issuer), rp.WithAudiences(aud),
+		rp.WithTokenProfiles(contract.TokenProfileLegacy, contract.TokenProfileResourceClientCredentials))
 }
 
 // ---- A1 / A14: client_secret 成功签发 ----
@@ -85,10 +89,19 @@ func TestServiceAccountToken_ClientSecret_Success_A1_A14(t *testing.T) {
 	assert.Equal(t, "sa_sa-user-1", raw["client_id"])
 	assert.Equal(t, "t1", raw["tenant_id"])
 	assert.Equal(t, "sa-user-1", raw["user_id"])
-	assert.Equal(t, "machine", raw["token_usage"])
+	// 新契约：token_profile=resource_client_credentials（不再写 token_usage），header typ=at+jwt。
+	assert.Equal(t, "resource_client_credentials", raw["token_profile"])
+	_, hasTokenUsage := raw["token_usage"]
+	assert.False(t, hasTokenUsage, "新 profile token 不再写 token_usage")
 	assert.Equal(t, "directory.read", raw["scope"])
 	assert.Equal(t, env.issuer, raw["iss"])
 	assert.Equal(t, float64(900), raw["exp"].(float64)-raw["iat"].(float64), "exp-iat=900")
+	// JWT header typ=at+jwt（RFC 9068）。
+	if hdr, _, err := jwt.NewParser().ParseUnverified(accessToken, jwt.MapClaims{}); err == nil {
+		assert.Equal(t, "at+jwt", hdr.Header["typ"])
+	} else {
+		assert.Failf(t, "parse header", "err=%v", err)
+	}
 	_, hasAct := raw["act"]
 	assert.False(t, hasAct, "act 已移除")
 	_, hasSid := raw["sid"]
@@ -537,6 +550,11 @@ func resignWithExpired(t *testing.T, env *saTokenEnv, token string) string {
 	if hdrRaw, _, err := jwt.NewParser().ParseUnverified(token, jwt.MapClaims{}); err == nil {
 		if kid, ok := hdrRaw.Header["kid"].(string); ok {
 			tok.Header["kid"] = kid
+		}
+		// 保留原 header typ（新 profile 的 access token 是 at+jwt；否则会在 profile 校验
+		// 阶段先报 ErrBadTokenType，测不到 exp 过期）。
+		if typ, ok := hdrRaw.Header["typ"].(string); ok && typ != "" {
+			tok.Header["typ"] = typ
 		}
 	}
 	signer, _, err := env.ctr.Provider().SigningKey(context.Background())

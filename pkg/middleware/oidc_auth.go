@@ -121,6 +121,11 @@ type VerifierBuilder func(keySource contract.KeySource, issuer string, audiences
 // WithVerifierBuilder 注入验签器构造器（与 WithOIDCKeySource / WithOIDCIssuer /
 // WithOIDCAudiences 组合使用：中间件用 keySource+issuer+audiences 构造 verifier）。
 // 若已用 WithVerifier 注入具体实现，则本 builder 不生效（显式实现优先）。
+//
+// 令牌 profile 策略：本中间件只服务既有 OIDC / 服务账号 access token，装配层注入的
+// verifier 必须保持 sdk/rp 的默认 legacy 策略（不传 WithTokenProfile）。新 MCP
+// resource_delegated 令牌会被拒绝并落到 401；MCP 资源侧不要复用本中间件，应使用
+// sdk/rp.NewResourceVerifier 的显式入口校验 profile / typ / 唯一 aud / tenant/member。
 func WithVerifierBuilder(builder VerifierBuilder) AuthOption {
 	return func(c *authConfig) {
 		if builder != nil {
@@ -233,7 +238,8 @@ func newVerifier(cfg *authConfig) (contract.Verifier, error) {
 
 // setOIDCContext 把校验通过的 identity 注入 gin 上下文：
 //   - person token：注入 personID + tenantID + authToken + userID + client_id；
-//   - 机器凭证（token_usage=machine）：同样注入 user_id（机器主体），不做租户成员反查。
+//   - 机器凭证（已验证 token_profile=resource_client_credentials，Identity.IsMachine）：
+//     同样注入 user_id（机器主体），不做租户成员反查。
 //
 // user_id 自「令牌增加 user_id 声明」起由 OP 直接下发，因此不再需要每次请求查库反查
 // user 表（既省一次查询，也消除了"缓存层一旦读不到就误判非成员"的降级风险）。

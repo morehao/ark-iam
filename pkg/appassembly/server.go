@@ -3,6 +3,7 @@ package appassembly
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/morehao/ark-iam/apps/tenantadmin"
 	"github.com/morehao/ark-iam/contract"
 	dirpkg "github.com/morehao/ark-iam/pkg/appassembly/directory"
+	"github.com/morehao/ark-iam/pkg/appassembly/mcp"
 	pkgconfig "github.com/morehao/ark-iam/pkg/config"
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/model"
@@ -206,20 +208,80 @@ func (a *App) MountDirectory(engine *gin.Engine) error {
 	return nil
 }
 
+// MountMCP 挂载 /mcp/v1 的同进程薄 MCP server 路由（E1 tenant-directory 起）。
+//
+// 这是**独立**的顶层路由组：不挂 /v1 业务组、不挂 OIDCAuth / RequireAppAccess，也不进
+// OIDC/OAuth discovery（设计 D-10）。每个 resource 一个端点：POST /mcp/v1/<resource 名>。
+// 仅全量装配进程（gateway，ProcessAll）挂载；resources 为空则不挂任何路由（返回 nil）。
+//
+// 依赖 a.keySource（同进程 auth 域提供的进程内公钥来源）与 Config.ResourceVerifierBuilder
+// （组合根注入的 sdk/rp 资源验签器构造器）——缺一 fail-closed 返回错误，绝不挂裸路由。
+// 候选 audience 来自 iam_api_resource（mcp），按请求 path 精确匹配（见 mcp.APIResourceAudienceSource）。
+func (a *App) MountMCP(engine *gin.Engine, resources ...mcp.Resource) error {
+	if len(resources) == 0 {
+		return nil
+	}
+	if a.cfg.Process != ProcessAll {
+		return errors.New("pkg/appassembly: mount mcp requires the ProcessAll (gateway) process")
+	}
+	if a.cfg.ResourceVerifierBuilder == nil {
+		return errors.New("pkg/appassembly: mount mcp requires a resource verifier builder")
+	}
+	if a.keySource == nil {
+		return errors.New("pkg/appassembly: mount mcp requires an OIDC key source")
+	}
+	issuer := a.mcpIssuer()
+	if issuer == "" {
+		return errors.New("pkg/appassembly: mount mcp requires an issuer")
+	}
+	rt, err := mcp.NewRuntime(mcp.RuntimeOptions{
+		Issuer:      issuer,
+		KeySource:   a.keySource,
+		NewVerifier: a.cfg.ResourceVerifierBuilder,
+		Audiences:   mcp.NewAPIResourceAudienceSource(a.dbGetter),
+		Resources:   resources,
+		ServerName:  "ark-iam-mcp",
+	})
+	if err != nil {
+		return fmt.Errorf("pkg/appassembly: mount mcp: %w", err)
+	}
+	rt.Mount(engine)
+	return nil
+}
+
+// mcpIssuer 返回 MCP resource 验签的期望 issuer：平台 issuer（资源 profile 只在平台 issuer
+// 签发，设计「只在平台 issuer」）。优先完整配置的 OIDC.Issuer，其次 Config.Issuer。
+func (a *App) mcpIssuer() string {
+	if conf := a.rawConfig(); conf != nil && strings.TrimSpace(conf.OIDC.Issuer) != "" {
+		return strings.TrimSpace(conf.OIDC.Issuer)
+	}
+	return strings.TrimSpace(a.cfg.Issuer)
+}
+
 // mountAuth 装配 auth 域：注入配置与 DB，注册业务路由与协议端点，返回 OP 进程内 KeySource。
 func (a *App) mountAuth(authRG *gin.RouterGroup, engine *gin.RouterGroup, keep map[Domain]bool) {
 	cfg := a.rawConfig()
-	opts := auth.Options{
+	opts := a.authMountOptions(keep)
+	if !opts.CoreAuth && !opts.Install {
+		return // 未选任何 auth 子域
+	}
+	a.keySource = auth.Mount(authRG, engine, a.dbGetter, cfg, opts, a.authVerifierBuilder)
+}
+
+// authMountOptions 构造 auth 子域挂载选项。
+// 关键：DedicatedD / PinnedTenant 必须是 a.cfg 上的**有效值**（FromPkgConfig 已应用
+// IAM_DEDICATED_D / IAM_PINNED_TENANT env 覆盖）；auth/router 用它们判断是否启用平台 issuer
+// 快照 / RFC 8414 / 资源 profile（D 专用实例必须回退旧 OIDC，见 T11 R10）。
+func (a *App) authMountOptions(keep map[Domain]bool) auth.Options {
+	return auth.Options{
 		OnLogoutWorkerStarted: func(stop func()) { a.stopLogoutWorker = stop },
 		CoreAuth:              keep[DomainCoreAuth],
 		Install:               keep[DomainInstall],
 		Connector:             keep[DomainConnector],
 		SelfService:           keep[DomainSelfService],
+		DedicatedD:            a.cfg.DedicatedD,
+		PinnedTenant:          a.cfg.PinnedTenant,
 	}
-	if !opts.CoreAuth && !opts.Install {
-		return // 未选任何 auth 子域
-	}
-	a.keySource = auth.Mount(authRG, engine, a.dbGetter, cfg, opts, a.authVerifierBuilder)
 }
 
 // authVerifierBuilder 是注入 apps/auth 的验签器构造器：在本装配层用 Config.VerifierBuilder

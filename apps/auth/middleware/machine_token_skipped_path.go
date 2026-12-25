@@ -17,8 +17,13 @@ import (
 // 设计 §「/v1/auth/* 的 machine token 边界」仍要求该路由逐条拒绝 machine token：
 // 本中间件只在「无 OIDC identity 且请求带了 machine token」时 403，否则原样放行。
 //
-// 只做未验签的 payload 识别（token_usage=machine）——真正的验签仍由 OIDCAuth 负责；
-// 这里仅用于把「带机器 token 打 skip 路由」挡在业务处理之前，不改变无 token 回调的行为。
+// 只做未验签的 payload 识别（token_profile=resource_client_credentials 的机器身份）——真正的
+// 验签仍由 OIDCAuth 负责；这里仅用于把「带机器 token 打 skip 路由」挡在业务处理之前，不改变
+// 无 token 回调的行为。
+//
+// 判据是 contract.TokenClaims.IsMachine()：D8 起由 token_profile 推导（只有
+// token_profile=resource_client_credentials 是机器身份）；旧 legacy 的 token_usage=machine
+// 不再被判为 machine（它没有 token_profile，归 legacy，不是此契约下的机器身份）。
 func RejectMachineTokenOnSkippedAuthPath() gin.HandlerFunc {
 	return func(ctx *gin.Context) {
 		if identity.OIDCIdentityFromContext(ctx) != nil {

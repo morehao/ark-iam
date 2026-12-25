@@ -5,7 +5,17 @@ import { MainLayout, SsoLoginPage, tokens, menuIcon, AppShell } from '@ark-iam/u
 import type { MainMenuItems } from '@ark-iam/ui'
 import type { MenuItem } from '@ark-iam/types'
 import { getMyMenuTree, getTenantMenuTree } from '@ark-iam/api'
-import { OAUTH_CLIENT_DETAIL_ROUTE, SERVICE_ACCOUNT_CREDENTIALS_PATH } from './routes'
+import {
+  OAUTH_CLIENT_DETAIL_ROUTE,
+  PLATFORM_OAUTH_AUDIT_PATH,
+  PLATFORM_OAUTH_QUOTA_PATH,
+  PLATFORM_OAUTH_REVOKE_PATH,
+  PLATFORM_OAUTH_TRUST_PATH,
+  SERVICE_ACCOUNT_CREDENTIALS_PATH,
+  TENANT_MCP_CATALOG_PATH,
+  TENANT_MCP_GRANTS_PATH,
+  TENANT_MCP_RESOURCES_PATH,
+} from './routes'
 
 import Dashboard from './pages/platform/dashboard'
 import ApplicationList from './pages/platform/application'
@@ -17,6 +27,10 @@ import DomainList from './pages/platform/domain'
 import SettingPage from './pages/platform/setting'
 import ConnectorList from './pages/platform/connector'
 import ApiResourceList from './pages/platform/apiResource'
+import PlatformOAuthTrustDomainPage from './pages/platform/oauthTrustDomain'
+import PlatformOAuthQuotaPage from './pages/platform/oauthQuota'
+import PlatformOAuthAuditPage from './pages/platform/oauthAudit'
+import PlatformOAuthRevokePage from './pages/platform/oauthRevoke'
 
 import DepartmentList from './pages/tenant/department'
 import TenantUserList from './pages/tenant/user'
@@ -25,6 +39,9 @@ import TenantServiceAccountList from './pages/tenant/serviceAccount'
 import TenantServiceAccountCredentialsPage from './pages/tenant/serviceAccount/credentials'
 import TenantDomainList from './pages/tenant/domain'
 import TenantMenuList from './pages/tenant/menu'
+import TenantMcpCatalogPage from './pages/tenant/mcpCatalog'
+import TenantMcpResourcesPage from './pages/tenant/mcpResource'
+import TenantMcpGrantsPage from './pages/tenant/mcpGrant'
 
 /**
  * 页面级门面包对外配置（宿主一字接入的最小画像）。
@@ -66,6 +83,11 @@ const PLATFORM_COMPONENT_MAP: Record<string, { Component: React.ComponentType; d
   '/settings': { Component: SettingPage, domain: 'setting' },
   '/connector': { Component: ConnectorList, domain: 'connector' },
   '/api-resources': { Component: ApiResourceList },
+  // 授权治理（T8 seed 菜单 path 冻结）：信任域 / 配额 / 授权审计 / 兜底撤销
+  [PLATFORM_OAUTH_TRUST_PATH]: { Component: PlatformOAuthTrustDomainPage },
+  [PLATFORM_OAUTH_QUOTA_PATH]: { Component: PlatformOAuthQuotaPage },
+  [PLATFORM_OAUTH_AUDIT_PATH]: { Component: PlatformOAuthAuditPage },
+  [PLATFORM_OAUTH_REVOKE_PATH]: { Component: PlatformOAuthRevokePage },
   // 详情页（不进侧边栏菜单，由静态路由单独注册；path 取自 routes.ts 单一真相源）
   [OAUTH_CLIENT_DETAIL_ROUTE]: { Component: OAuthClientDetail, domain: 'oauth-client' },
 }
@@ -82,7 +104,29 @@ const TENANT_COMPONENT_MAP: Record<string, { Component: React.ComponentType; dom
   '/menu': { Component: TenantMenuList, domain: 'menu' },
   // 域名/证书只读展示（v3 T9）：path 与后端 tenant-admin 菜单 path=/domain 一致。
   '/domain': { Component: TenantDomainList, domain: 'domain' },
+  // 授权管理（T8 seed 菜单 path 冻结）：资源目录 / 自有资源 / 授权记录
+  [TENANT_MCP_CATALOG_PATH]: { Component: TenantMcpCatalogPage },
+  [TENANT_MCP_RESOURCES_PATH]: { Component: TenantMcpResourcesPage },
+  [TENANT_MCP_GRANTS_PATH]: { Component: TenantMcpGrantsPage },
 }
+
+/**
+ * T5 骨架期静态直达入口：后端菜单尚未 seed 这些新 path 时，仍可直接输入 URL 演示页面
+ * （不渲染侧边栏菜单，菜单仍严格由后端按角色下发）。菜单出现后对应静态项自动退出，由
+ * `collectRoutes` 走动态路由渲染同一组件；是否长期保留静态入口由 T15 决定。
+ */
+const PLATFORM_STATIC_MCP_ROUTES: { path: string; Component: React.ComponentType }[] = [
+  { path: PLATFORM_OAUTH_TRUST_PATH, Component: PlatformOAuthTrustDomainPage },
+  { path: PLATFORM_OAUTH_QUOTA_PATH, Component: PlatformOAuthQuotaPage },
+  { path: PLATFORM_OAUTH_AUDIT_PATH, Component: PlatformOAuthAuditPage },
+  { path: PLATFORM_OAUTH_REVOKE_PATH, Component: PlatformOAuthRevokePage },
+]
+
+const TENANT_STATIC_MCP_ROUTES: { path: string; Component: React.ComponentType }[] = [
+  { path: TENANT_MCP_CATALOG_PATH, Component: TenantMcpCatalogPage },
+  { path: TENANT_MCP_RESOURCES_PATH, Component: TenantMcpResourcesPage },
+  { path: TENANT_MCP_GRANTS_PATH, Component: TenantMcpGrantsPage },
+]
 
 /** 平台端 / 租户端的形态级差异（标题、登录页副标题、菜单拉取、组件白名单）。 */
 interface VariantMeta {
@@ -160,6 +204,19 @@ function collectRoutes(list: MenuItem[], map: Record<string, { Component: React.
   }
   walk(list)
   return result
+}
+
+// 收集后端菜单树里出现的全部 path（用于避免静态直达入口与动态路由重复注册）。
+function collectMenuPaths(list: MenuItem[]): string[] {
+  const out: string[] = []
+  const walk = (items: MenuItem[]) => {
+    items.forEach((m) => {
+      if (m.path) out.push(m.path)
+      if (m.children?.length) walk(m.children)
+    })
+  }
+  walk(list)
+  return out
 }
 
 // 找到第一个可渲染的菜单 path，作为默认首页重定向目标；无可用菜单时返回空串（渲染空态）。
@@ -310,6 +367,8 @@ export function IamRoutes({ config, routes }: { config?: IamConsoleConfig; route
   const sidebarMenu = useMemo(() => buildMenuItems(effectiveTree, componentMap), [effectiveTree, componentMap])
   const dynamicRoutes = useMemo(() => collectRoutes(effectiveTree, componentMap), [effectiveTree, componentMap])
   const defaultPath = useMemo(() => firstRoutablePath(effectiveTree, componentMap), [effectiveTree, componentMap])
+  // T5 骨架期：新页面尚未 seed 进后端菜单时静态直达；菜单下发后自动让位给动态路由（避免同 path 重复）。
+  const menuPaths = useMemo(() => new Set(collectMenuPaths(effectiveTree)), [effectiveTree])
 
   if (auth.isLoading || auth.activeNavigator) return <FullPageSpinner />
   // 回调/登录失败：必须给出可见的错误与恢复入口，绝不无限转圈。
@@ -327,6 +386,10 @@ export function IamRoutes({ config, routes }: { config?: IamConsoleConfig; route
     resolved.variant === 'tenant' && componentMap[SERVICE_ACCOUNT_CREDENTIALS_PATH]
       ? SERVICE_ACCOUNT_CREDENTIALS_PATH
       : null
+
+  const staticMcpRoutes = (resolved.variant === 'platform' ? PLATFORM_STATIC_MCP_ROUTES : TENANT_STATIC_MCP_ROUTES).filter(
+    (r) => !menuPaths.has(r.path) && !!componentMap[r.path],
+  )
 
   return (
     <Routes>
@@ -352,6 +415,10 @@ export function IamRoutes({ config, routes }: { config?: IamConsoleConfig; route
             element={<TenantServiceAccountCredentialsPage />}
           />
         ) : null}
+        {staticMcpRoutes.map((r) => {
+          const Comp = r.Component
+          return <Route key={`static-mcp:${r.path}`} path={r.path} element={<Comp />} />
+        })}
       </Route>
     </Routes>
   )

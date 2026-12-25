@@ -27,6 +27,13 @@ export default defineConfig({
         target: 'http://localhost:8100',
         changeOrigin: true,
       },
+      // T15：同意页（页面路由 /login/consent）同源 fetch `/oauth/resource/consent`
+      // （GET ?consent_token= → JSON context；POST {consentToken,decision} → {continueURL}）。
+      // 生产 nginx 同样需要把 `/oauth/` 代理到 gateway（写在 T15/T16 回报中交 ops 同步）。
+      '/oauth': {
+        target: 'http://localhost:8100',
+        changeOrigin: true,
+      },
       // 初始化向导的两个接口（GET /install/status、POST /install/initialize）由 auth 应用提供，
       // 与 /v1、/oidc 一样经 gateway(:8100) 代理。
       //

@@ -16,6 +16,8 @@ type ApplicationClientCond struct {
 	Name     string
 	Source   model.ApplicationClientSource
 	Status   model.ApplicationClientStatus
+	// AllowResourceAuthorization 按资源委托授权启用位筛选（T8 管理面用）。
+	AllowResourceAuthorization model.ClientResourceAuthorizationPolicy
 }
 
 func (c *ApplicationClientCond) BuildCondition(db *gorm.DB, tableName string) {
@@ -43,6 +45,9 @@ func (c *ApplicationClientCond) BuildCondition(db *gorm.DB, tableName string) {
 	}
 	if c.Status != "" {
 		db.Where(clause.Eq{Column: col("status"), Value: c.Status})
+	}
+	if c.AllowResourceAuthorization != "" {
+		db.Where(clause.Eq{Column: col("allow_resource_authorization"), Value: c.AllowResourceAuthorization})
 	}
 }
 

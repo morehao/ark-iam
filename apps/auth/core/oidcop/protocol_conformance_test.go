@@ -194,14 +194,13 @@ func TestSetIntrospectionFromTokenReturnsFullResponse(t *testing.T) {
 	issuedAt := time.Now().Add(-time.Minute)
 	expiresAt := time.Now().Add(15 * time.Minute)
 	storeAccessTokenMeta(context.Background(), tokenID, accessTokenMeta{
-		Subject:    BuildSubject("88"),
-		ClientID:   "client-1",
-		Scopes:     []string{oidc.ScopeOpenID, oidc.ScopeProfile},
-		IssuedAt:   issuedAt,
-		ExpiresAt:  expiresAt,
-		TenantID:   "7",
-		SessionID:  "sid-1",
-		TokenUsage: "",
+		Subject:   BuildSubject("88"),
+		ClientID:  "client-1",
+		Scopes:    []string{oidc.ScopeOpenID, oidc.ScopeProfile},
+		IssuedAt:  issuedAt,
+		ExpiresAt: expiresAt,
+		TenantID:  "7",
+		SessionID: "sid-1",
 	})
 
 	resp := &oidc.IntrospectionResponse{}

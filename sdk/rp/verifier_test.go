@@ -83,6 +83,31 @@ func jwksServer(t *testing.T, body func() []byte, requests *int32) *httptest.Ser
 	return srv
 }
 
+// signProfileTokenTyp 是 signToken 的变体：设置 RFC 9068 header typ（resource profile
+// 令牌要求 typ=at+jwt；signToken 的默认 header 是 JWT，仅 legacy 令牌形态）。
+func signProfileTokenTyp(t *testing.T, k testKey, headerTyp string, mutate func(jwt.MapClaims)) string {
+	t.Helper()
+	claims := jwt.MapClaims{
+		"sub":       "person:person-1",
+		"tenant_id": "tenant-1",
+		"user_id":   "user-1",
+		"client_id": testAudience,
+		"iss":       testIssuer,
+		"aud":       testAudience,
+		"exp":       time.Now().Add(time.Hour).Unix(),
+		"iat":       time.Now().Unix(),
+	}
+	if mutate != nil {
+		mutate(claims)
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+	token.Header["kid"] = k.kid
+	token.Header[contract.HeaderTyp] = headerTyp
+	signed, err := token.SignedString(k.key)
+	require.NoError(t, err)
+	return signed
+}
+
 // signToken 用指定密钥签发 access token。
 func signToken(t *testing.T, k testKey, mutate func(jwt.MapClaims)) string {
 	t.Helper()
@@ -142,7 +167,32 @@ func TestVerify_AcceptsPersonToken(t *testing.T) {
 
 func TestVerify_AcceptsMachineToken(t *testing.T) {
 	k := newTestKey(t, "kid-1")
-	v := newTestVerifier(t, newKeysFromKeyset(t, k))
+	v := newTestVerifier(t, newKeysFromKeyset(t, k),
+		WithTokenProfiles(contract.TokenProfileLegacy, contract.TokenProfileResourceClientCredentials))
+
+	token := signProfileTokenTyp(t, k, contract.AccessTokenTyp, func(c jwt.MapClaims) {
+		c["sub"] = "sa:machine-user-1"
+		c["token_profile"] = string(contract.TokenProfileResourceClientCredentials)
+		c["tenant_id"] = "tenant-1"
+		c["scope"] = "directory.read"
+		c["user_id"] = "machine-user-1"
+		c["client_id"] = "sa_machine-user-1"
+	})
+	id, err := v.Verify(context.Background(), token)
+	require.NoError(t, err)
+	assert.True(t, id.IsMachine, "IsMachine 由已验证 token_profile=resource_client_credentials 推导")
+	assert.Equal(t, contract.TokenProfileResourceClientCredentials, id.TokenProfile)
+	assert.Equal(t, "machine-user-1", id.UserID)
+	assert.Equal(t, "sa_machine-user-1", id.ClientID)
+	assert.Equal(t, "", id.PersonID, "机器令牌无自然人 ID")
+}
+
+// TestVerify_LegacyTokenUsageMachineIsNoLongerMachine 锁定「token_usage 不再是判据」：
+// 旧 legacy 服务账号令牌（token_usage=machine、无 token_profile）在默认 legacy 验签器
+// 下不再被判为机器身份；它也不再是合法验签结果（既非 person 也非 machine → ErrMissingClaim）。
+func TestVerify_LegacyTokenUsageMachineIsNoLongerMachine(t *testing.T) {
+	k := newTestKey(t, "kid-1")
+	v := newTestVerifier(t, newKeysFromKeyset(t, k)) // 默认 legacy
 
 	token := signToken(t, k, func(c jwt.MapClaims) {
 		c["sub"] = "sa:machine-user-1"
@@ -150,12 +200,9 @@ func TestVerify_AcceptsMachineToken(t *testing.T) {
 		c["user_id"] = "machine-user-1"
 		c["client_id"] = "sa_machine-user-1"
 	})
-	id, err := v.Verify(context.Background(), token)
-	require.NoError(t, err)
-	assert.True(t, id.IsMachine)
-	assert.Equal(t, "machine-user-1", id.UserID)
-	assert.Equal(t, "sa_machine-user-1", id.ClientID)
-	assert.Equal(t, "", id.PersonID, "机器令牌无自然人 ID")
+	_, err := v.Verify(context.Background(), token)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, contract.ErrMissingClaim, "无 token_profile 的旧机器令牌不再是身份")
 }
 
 // TestVerify_MachineTokenAuthorizationIsSeparate 确认 Verify 成功不等于已授权：
@@ -163,11 +210,13 @@ func TestVerify_AcceptsMachineToken(t *testing.T) {
 // （RP 必须据此自行返回 403，不能仅凭 Verify 通过就放行）。
 func TestVerify_MachineTokenAuthorizationIsSeparate(t *testing.T) {
 	k := newTestKey(t, "kid-1")
-	v := newTestVerifier(t, newKeysFromKeyset(t, k))
+	v := newTestVerifier(t, newKeysFromKeyset(t, k),
+		WithTokenProfiles(contract.TokenProfileLegacy, contract.TokenProfileResourceClientCredentials))
 
-	token := signToken(t, k, func(c jwt.MapClaims) {
+	token := signProfileTokenTyp(t, k, contract.AccessTokenTyp, func(c jwt.MapClaims) {
 		c["sub"] = "sa:machine-user-1"
-		c["token_usage"] = "machine"
+		c["token_profile"] = string(contract.TokenProfileResourceClientCredentials)
+		c["tenant_id"] = "tenant-1"
 		c["user_id"] = "machine-user-1"
 		c["client_id"] = "sa_machine-user-1"
 		c["scope"] = "directory.read"

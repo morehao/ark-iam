@@ -84,6 +84,10 @@ func platformDomains() []appassembly.Domain {
 }
 
 // verifierBuilder 用 sdk/rp 构造 contract.Verifier（装配层注入，pkg 不 import sdk）。
+//
+// 显式接受「legacy + resource_client_credentials」：普通 API 的服务账号 token 换为
+// token_profile=resource_client_credentials 后，OIDCAuth 中间件仍需能验签（M11）。
+// 通用 Verifier 默认仍只 legacy，不自动接受新 profile，故这里必须显式写出完整集合。
 func verifierBuilder(ks contract.KeySource, issuer string, audiences []string) contract.Verifier {
 	var opts []rp.VerifierOption
 	if issuer != "" {
@@ -92,6 +96,8 @@ func verifierBuilder(ks contract.KeySource, issuer string, audiences []string) c
 	if len(audiences) > 0 {
 		opts = append(opts, rp.WithAudiences(audiences...))
 	}
+	opts = append(opts, rp.WithTokenProfiles(
+		contract.TokenProfileLegacy, contract.TokenProfileResourceClientCredentials))
 	return rp.NewVerifier(ks, opts...)
 }
 

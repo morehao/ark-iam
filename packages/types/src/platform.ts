@@ -46,6 +46,12 @@ export type ClientPKCEPolicy = 'enable' | 'disable'
 export type ClientAuthTimeClaimPolicy = 'enable' | 'disable'
 
 /**
+ * 客户端「允许资源委托授权」开关（V2：application_client.allow_resource_authorization）：
+ * enable-允许发起 resource_delegated 授权 / disable-不允许（默认）。预注册客户端专用；CIMD 不受此字段控制。
+ */
+export type ClientResourceAuthorizationPolicy = 'enable' | 'disable'
+
+/**
  * 应用角色模板项：本应用对外提供的一个跨系统授权契约值。
  * 下游按「claim_prefix + code」认策略名（策略在下游是全局命名实体、全租户共用一条），
  * 故 code 由应用方在这里定义一次，租户只能"授权"、不能造值（后端 model.RoleTemplateItem）。
@@ -131,6 +137,11 @@ export interface OAuthClientItem {
   status: ApplicationClientStatus
   grantTypes: GrantType[]
   tokenEndpointAuthMethod: TokenEndpointAuthMethod
+  /**
+   * 允许资源委托授权（V2：application_client.allow_resource_authorization）：enable/disable，默认 disable。
+   * T8 列表 DTO 尚未回传（lead 协调 C/T14 补）；缺省按 disable 处理，不得用真值判断。
+   */
+  allowResourceAuthorization?: ClientResourceAuthorizationPolicy
   createdAt?: number
   updatedAt?: number
 }
@@ -152,6 +163,8 @@ export interface OAuthClientDetail extends OAuthClientItem {
   requirePKCE: ClientPKCEPolicy
   /** 是否要求 id_token 带 auth_time（后端 model.ClientAuthTimeClaimPolicy）：enable/disable。 */
   requireAuthTime: ClientAuthTimeClaimPolicy
+  /** 允许资源委托授权（V2：allow_resource_authorization）：enable/disable，默认 disable。 */
+  allowResourceAuthorization?: ClientResourceAuthorizationPolicy
   defaultScopes: string[]
   accessTokenTTL: number
   refreshTokenTTL: number
@@ -178,6 +191,8 @@ export interface OAuthClientCreateReq {
   /** 规则开关（后端具名类型 ClientPKCEPolicy）：enable/disable */
   requirePKCE?: ClientPKCEPolicy
   requireAuthTime?: ClientAuthTimeClaimPolicy
+  /** 允许资源委托授权（V2：allow_resource_authorization）：enable/disable；不传按 disable。 */
+  allowResourceAuthorization?: ClientResourceAuthorizationPolicy
   defaultScopes?: string[]
   accessTokenTTL?: number
   refreshTokenTTL?: number
@@ -205,6 +220,8 @@ export interface OAuthClientUpdateReq {
   /** 规则开关（后端具名类型 ClientPKCEPolicy）：enable/disable */
   requirePKCE?: ClientPKCEPolicy
   requireAuthTime?: ClientAuthTimeClaimPolicy
+  /** 允许资源委托授权（V2：allow_resource_authorization）：enable/disable；不传表示不修改。 */
+  allowResourceAuthorization?: ClientResourceAuthorizationPolicy
   defaultScopes?: string[]
   accessTokenTTL?: number
   refreshTokenTTL?: number
@@ -657,6 +674,12 @@ export interface SettingGroupMeta {
 /** API 资源启停状态（后端具名类型 model.ApiResourceStatus）：enable-启用 / disable-停用。 */
 export type ApiResourceStatus = 'enable' | 'disable'
 
+/** 资源种类（V1：iam_api_resource.resource_kind）：api-服务账号 audience / mcp-可被用户委托授权。 */
+export type ApiResourceKind = 'api' | 'mcp'
+
+/** 资源域名控制权验证状态（V1：iam_api_resource.verification_status）：pending / verified / failed。 */
+export type ResourceVerificationStatus = 'pending' | 'verified' | 'failed'
+
 /** 平台端 API 资源列表项（GET /v1/platform/api-resources）。 */
 export interface PlatformApiResourceItem {
   apiResourceID: string
@@ -669,6 +692,12 @@ export interface PlatformApiResourceItem {
   status: ApiResourceStatus
   /** 是否内置（app-less 内置资源，如 rpapi / iam_exchange）。 */
   builtin: boolean
+  /** 资源种类（V1 新增）：api / mcp；缺省未知（旧后端）。 */
+  resourceKind?: ApiResourceKind
+  /** 域名控制权验证状态（V1 新增）；缺省未知。 */
+  verificationStatus?: ResourceVerificationStatus
+  /** 该资源已定义的 scope 数（列表回显）；缺省显示 '-'。 */
+  scopeCount?: number
   createdAt: number
   updatedAt: number
 }

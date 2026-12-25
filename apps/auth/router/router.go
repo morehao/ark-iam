@@ -29,6 +29,13 @@ type Options struct {
 	Connector bool
 	// SelfService 挂多租户自助（joinTenant/me-tenants/registerPerson/createTenant，可关）。
 	SelfService bool
+
+	// DedicatedD / PinnedTenant 是本进程 D 专用实例标记的**有效值**（装配层已应用
+	// IAM_DEDICATED_D / IAM_PINNED_TENANT env 覆盖）。仅非 D 专用实例（两者均为零值）
+	// 才启用平台 issuer 快照 / RFC 8414 / 资源 profile 路由（T11 R10）；D 专用实例
+	// 回退既有 OIDC discovery，不声明 CIMD，不挂资源同意入口。
+	DedicatedD   bool
+	PinnedTenant string
 }
 
 // Register 装配 auth 域全部路由，返回本进程 OP 的进程内 KeySource（contract.KeySource，
@@ -80,6 +87,8 @@ func registerRouter(authRG *gin.RouterGroup, protocolEngine *gin.RouterGroup, db
 	if opts.CoreAuth {
 		authRouter(authRG, db)
 		personRouter(authRG, db)
+		// 个人中心「我的授权」：登录身份只可见/撤销本人 grant（对象级过滤在 service 层）。
+		InitOAuthGrant(authRG, db)
 		userSessionRouter(authRG, db)
 		// 外部主体换取入口（服务端 m2m）：需进程内 OP provider 供 op 签发 token。
 		externalExchangeRouter(authRG, db, oidcCtr.Provider())
@@ -88,7 +97,21 @@ func registerRouter(authRG *gin.RouterGroup, protocolEngine *gin.RouterGroup, db
 		if opts.Connector {
 			connectorRouter(authRG, db)
 		}
-		InitOIDC(protocolEngine, oidcCtr)
+		// T13 资源 profile 接线（仅非 D 专用实例）：在装配根构造 oauthas.Adapter，
+		// 把 adapter handlers 包装成 ProfileRoutes 交给单 issuer 门面；同意入口挂协议根组。
+		// D 专用实例返回 (nil, 零值 routes)，不构造 adapter、不挂 consent（R10）。
+		adapter, routes := buildResourceProfileWiring(oidcCtr, db, opts)
+		InitOIDCWithOptions(protocolEngine, oidcCtr, IssuerOptions{
+			ProfileRoutes: routes,
+			DedicatedD:    opts.DedicatedD,
+			PinnedTenant:  opts.PinnedTenant,
+		})
+		if adapter != nil {
+			// 同意入口是独立路由（/oauth/resource/consent，严格 CORS），必须挂 engine 根组/
+			// 协议挂载组：protocolEngine 在内嵌形态下带 /iam 前缀，与 adapter 由 issuer 派生的
+			// ConsentURL 一致。
+			InitOAuthConsent(protocolEngine, adapter)
+		}
 	}
 	if opts.Install {
 		installRouter(protocolEngine, ctrinstall.NewInstallCtr(db))

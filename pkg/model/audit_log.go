@@ -32,6 +32,25 @@ const (
 	AuditActionServiceAccountDelete           AuditAction = "service_account.delete"            // 删除服务账号
 	AuditActionAPIResourceCreate              AuditAction = "api_resource.create"               // 创建 API 资源
 	AuditActionAPIResourceUpdate              AuditAction = "api_resource.update"               // 修改 API 资源
+	// MCP 用户委托授权审计动作（见 V1 设计 §审计留痕 / §数据模型「审计动作枚举」）
+	AuditActionConsentApprove          AuditAction = "consent.approve"           // 同意授权（带新 version）
+	AuditActionConsentDeny             AuditAction = "consent.deny"              // 拒绝授权
+	AuditActionOAuthGrantRevoke        AuditAction = "oauth_grant.revoke"        // 撤销授权
+	AuditActionOAuthResourceCreate     AuditAction = "oauth_resource.create"     // 创建 MCP 资源
+	AuditActionOAuthResourceUpdate     AuditAction = "oauth_resource.update"     // 修改 MCP 资源
+	AuditActionOAuthResourceDelete     AuditAction = "oauth_resource.delete"     // 删除 MCP 资源
+	AuditActionOAuthScopeCreate        AuditAction = "oauth_scope.create"        // 创建资源 scope
+	AuditActionOAuthScopeUpdate        AuditAction = "oauth_scope.update"        // 修改资源 scope
+	AuditActionOAuthScopeDelete        AuditAction = "oauth_scope.delete"        // 删除资源 scope
+	AuditActionOAuthTrustDomainCreate  AuditAction = "oauth_trust_domain.create" // 创建平台信任域
+	AuditActionOAuthTrustDomainUpdate  AuditAction = "oauth_trust_domain.update" // 修改平台信任域
+	AuditActionOAuthTrustDomainDelete  AuditAction = "oauth_trust_domain.delete" // 删除平台信任域
+	AuditActionOAuthSubscriptionCreate AuditAction = "oauth_subscription.create" // 租户订阅资源
+	AuditActionOAuthSubscriptionUpdate AuditAction = "oauth_subscription.update" // 修改租户订阅
+	AuditActionOAuthSubscriptionDelete AuditAction = "oauth_subscription.delete" // 取消租户订阅
+	AuditActionOAuthCIMDPolicyCreate   AuditAction = "oauth_cimd_policy.create"  // 创建 CIMD 旧 OIDC 策略绑定
+	AuditActionOAuthCIMDPolicyUpdate   AuditAction = "oauth_cimd_policy.update"  // 修改 CIMD 旧 OIDC 策略绑定
+	AuditActionOAuthCIMDPolicyDelete   AuditAction = "oauth_cimd_policy.delete"  // 删除 CIMD 旧 OIDC 策略绑定
 )
 
 // AuditResult 审计结果。
@@ -59,6 +78,13 @@ const (
 	AuditTargetTypeServiceAccountScope      AuditTargetType = "service_account_scope"      // 服务账号 scope 授权
 	AuditTargetTypeServiceAccount           AuditTargetType = "service_account"            // 服务账号
 	AuditTargetTypeAPIResource              AuditTargetType = "api_resource"               // API 资源
+	// MCP 用户委托授权审计目标类型
+	AuditTargetTypeOAuthGrant        AuditTargetType = "oauth_grant"         // 授权（同意）记录
+	AuditTargetTypeAPIResourceScope  AuditTargetType = "api_resource_scope"  // 资源 scope 定义
+	AuditTargetTypeOAuthCIMDClient   AuditTargetType = "oauth_cimd_client"   // CIMD 客户端缓存
+	AuditTargetTypeOAuthTrustDomain  AuditTargetType = "oauth_trust_domain"  // 平台信任域
+	AuditTargetTypeTenantAPIResource AuditTargetType = "tenant_api_resource" // 租户资源订阅
+	AuditTargetTypeOAuthCIMDPolicy   AuditTargetType = "oauth_cimd_policy"   // CIMD 旧 OIDC 策略绑定
 )
 
 // AuditLogEntity 审计日志（追加型、只读查询，不设更新/删除入口）。
@@ -69,20 +95,24 @@ const (
 // 事实源见 automigrate.go 的 performanceIndexes（AutoMigrate 后显式执行、幂等）。
 type AuditLogEntity struct {
 	gormdao.BaseEntity
-	ActorPersonID string          `gorm:"column:actor_person_id;type:varchar(36);not null;default:'';comment:操作人person id"`
-	ActorUserID   string          `gorm:"column:actor_user_id;type:varchar(36);not null;default:'';comment:操作人user id"`
-	TenantID      string          `gorm:"column:tenant_id;type:varchar(36);not null;default:'';comment:租户id"`
-	ClientID      string          `gorm:"column:client_id;type:varchar(64);not null;default:'';comment:客户端id"`
-	Action        AuditAction     `gorm:"column:action;type:varchar(64);not null;default:'';comment:动作标识"`
-	TargetType    AuditTargetType `gorm:"column:target_type;type:varchar(64);not null;default:'';comment:目标类型"`
-	TargetID      string          `gorm:"column:target_id;type:varchar(36);not null;default:'';comment:目标id"`
-	Result        AuditResult     `gorm:"column:result;type:varchar(16);not null;default:'';comment:结果 success/failure"`
-	IP            string          `gorm:"column:ip;type:varchar(64);not null;default:'';comment:IP"`
-	UserAgent     string          `gorm:"column:user_agent;type:varchar(512);not null;default:'';comment:UA"`
-	Detail        string          `gorm:"column:detail;type:text;comment:详情"`
-	CreatedBy     string          `gorm:"column:created_by;type:varchar(36);not null;default:'';comment:创建人id"`
-	UpdatedBy     string          `gorm:"column:updated_by;type:varchar(36);not null;default:'';comment:更新人id"`
-	DeletedBy     string          `gorm:"column:deleted_by;type:varchar(36);not null;default:'';comment:删除人id"`
+	ActorPersonID string `gorm:"column:actor_person_id;type:varchar(36);not null;default:'';comment:操作人person id"`
+	ActorUserID   string `gorm:"column:actor_user_id;type:varchar(36);not null;default:'';comment:操作人user id"`
+	TenantID      string `gorm:"column:tenant_id;type:varchar(36);not null;default:'';comment:租户id"`
+	ClientID      string `gorm:"column:client_id;type:varchar(64);not null;default:'';comment:客户端id"`
+	// ClientIDHash 客户端标识摘要：CIMD client_id 是 HTTPS URL（最长 512 字节），既有
+	// client_id 列仅 varchar(64) 装不下，按技术方案 §审计留痕 新增 sha256(client_id) 列；
+	// 既有 client_id 列保持不动，审计详情可回查 grant.client_id。禁止写入原始凭证。
+	ClientIDHash string          `gorm:"column:client_id_hash;type:varchar(64);not null;default:'';comment:客户端id摘要(sha256,用于CIMD长client_id)"`
+	Action       AuditAction     `gorm:"column:action;type:varchar(64);not null;default:'';comment:动作标识"`
+	TargetType   AuditTargetType `gorm:"column:target_type;type:varchar(64);not null;default:'';comment:目标类型"`
+	TargetID     string          `gorm:"column:target_id;type:varchar(36);not null;default:'';comment:目标id"`
+	Result       AuditResult     `gorm:"column:result;type:varchar(16);not null;default:'';comment:结果 success/failure"`
+	IP           string          `gorm:"column:ip;type:varchar(64);not null;default:'';comment:IP"`
+	UserAgent    string          `gorm:"column:user_agent;type:varchar(512);not null;default:'';comment:UA"`
+	Detail       string          `gorm:"column:detail;type:text;comment:详情"`
+	CreatedBy    string          `gorm:"column:created_by;type:varchar(36);not null;default:'';comment:创建人id"`
+	UpdatedBy    string          `gorm:"column:updated_by;type:varchar(36);not null;default:'';comment:更新人id"`
+	DeletedBy    string          `gorm:"column:deleted_by;type:varchar(36);not null;default:'';comment:删除人id"`
 }
 
 func (AuditLogEntity) TableName() string { return TableNameAuditLog }

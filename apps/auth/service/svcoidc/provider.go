@@ -283,20 +283,33 @@ func SetupOIDCProvider() (*OIDCProvider, error) {
 
 // SetupOIDCProviderWithDB 同 SetupOIDCProvider，但注入数据访问器（可嵌入 IAM 库用；nil 回退全局）。
 func SetupOIDCProviderWithDB(db func(ctx context.Context) *gorm.DB) (*OIDCProvider, error) {
+	return setupOIDCProvider(db)
+}
+
+// SetupOIDCProviderWithDBAndOptions 同 SetupOIDCProviderWithDB，并透传额外的 PersistentStore
+// 选项（如 oidcop.WithCIMDResolver，仅测试注入测试 CA / 回环 CIMD 解析器用）。生产装配
+// 不需要传：NewPersistentStore 会自动构造默认的共享 CIMD 解析器（信任域/缓存/SSRF）。
+func SetupOIDCProviderWithDBAndOptions(db func(ctx context.Context) *gorm.DB, extra ...oidcop.PersistentStoreOption) (*OIDCProvider, error) {
+	return setupOIDCProvider(db, extra...)
+}
+
+func setupOIDCProvider(db func(ctx context.Context) *gorm.DB, extra ...oidcop.PersistentStoreOption) (*OIDCProvider, error) {
 	issuer := resolveIssuer()
 	keys, err := loadSigningKeys()
 	if err != nil {
 		return nil, fmt.Errorf("failed to load OIDC signing key: %w", err)
 	}
 
+	psOpts := []oidcop.PersistentStoreOption{
+		oidcop.WithDB(db),
+		oidcop.WithIssuer(issuer),
+		// 应用准入门禁（默认关）：配置项 oidc.enforceAppAccess 三步上线的第三阶段才打开
+		oidcop.WithAppAccessEnforcement(appconfig.Conf != nil && appconfig.Conf.OIDC.EnforceAppAccess),
+	}
+	psOpts = append(psOpts, extra...)
 	storage := oidcop.NewOIDCStorage(
 		oidcop.NewRedisProtocolStateStore(protocolStateTTLOptions()...),
-		oidcop.NewPersistentStore(
-			oidcop.WithDB(db),
-			oidcop.WithIssuer(issuer),
-			// 应用准入门禁（默认关）：配置项 oidc.enforceAppAccess 三步上线的第三阶段才打开
-			oidcop.WithAppAccessEnforcement(appconfig.Conf != nil && appconfig.Conf.OIDC.EnforceAppAccess),
-		),
+		oidcop.NewPersistentStore(psOpts...),
 		keys.ActiveKey, keys.ActiveKeyID, keys.Published,
 	)
 
@@ -316,7 +329,11 @@ func SetupOIDCProviderWithDB(db func(ctx context.Context) *gorm.DB) (*OIDCProvid
 		GrantTypeRefreshToken:             true,
 		BackChannelLogoutSupported:        true,
 		BackChannelLogoutSessionSupported: true,
-		SupportedUILocales:                []language.Tag{language.Chinese, language.English},
+		// RFC 9207：由 zitadel/oidc 在成功/错误授权响应中生成 iss，并在现有 OIDC Discovery
+		// 声明 authorization_response_iss_parameter_supported=true。iss 取请求上下文 issuer
+		// （customIssuerFromRequest：oidcctx 的 Host issuer 优先，否则静态 issuer），禁止手写。
+		AuthorizationResponseIssParameterSupported: true,
+		SupportedUILocales:                         []language.Tag{language.Chinese, language.English},
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -421,8 +438,17 @@ func (p *OIDCProvider) RedirectURIVerifier() func(ctx context.Context, clientID,
 		if clientID == "" || redirectURI == "" {
 			return false
 		}
-		// client_id 全局唯一，且本校验发生在「租户确定之前」的授权请求入口：
-		// 必须显式声明「全租户」作用域，跨租户可见性不能来自缺失作用域。
+		// 多 issuer：(issuer, code) 才唯一。本校验发生在 provider 的 IssuerFromRequest 拦截器
+		// 之前（prompt=none 由中间件短路），必须按请求 issuer 显式补齐 op ctx：
+		// oidcctx 的 Host issuer 优先，未命中回落静态 issuer；否则会按空 issuer 跨域匹配
+		// 同名 client（自定义域 prompt=none 可能借平台 client 的 redirect_uri 跳转）。
+		issuer := p.issuer
+		if v, ok := oidcctx.IssuerFromContext(ctx); ok && v != "" {
+			issuer = v
+		}
+		ctx = op.ContextWithIssuer(ctx, issuer)
+		// 本校验发生在「租户确定之前」的授权请求入口：必须显式声明「全租户」作用域，
+		// 跨租户可见性不能来自缺失作用域。
 		client, err := storage.GetClientByClientID(dbclient.CrossTenantContext(ctx), clientID)
 		if err != nil {
 			return false

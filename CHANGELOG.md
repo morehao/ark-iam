@@ -29,6 +29,9 @@
 ### Features
 
 - **menu**: 菜单维护权下放到**应用归属租户**。新增 `application.owner_type`/`owner_tenant_id`（归属唯一租户，immutable；内置应用归属平台租户 `t_platform`）；租户侧新增应用菜单维护接口 `POST/GET/PUT/DELETE /v1/tenant/applications/{appID}/menus`（仅归属租户系统管理员可写，非归属报 `100606`）；新增 `GET /v1/tenant/applications/owned`（归属当前租户应用列表）。前端菜单管理页由平台控制台迁到租户控制台；平台管理员维护内置应用菜单改在租户控制台进行。
+- **mcp-auth**: 新增 MCP 用户委托授权（单 issuer）：平台 issuer 同时承载既有 OIDC 与 `resource_delegated` profile。新增 RFC 8414 元数据 `GET /.well-known/oauth-authorization-server/oidc`（与 OIDC Discovery 同一快照）；授权成功/错误响应（含 `prompt=none` 中间件路径）返回 RFC 9207 `iss`；`/oidc/authorize` 支持唯一 `resource`（RFC 8707）与 S256 PKCE；新增同意入口 `GET/POST /oauth/resource/consent`（JSON，一次性 `consentToken` 绑定会话/授权请求/scope/TTL）及 login-web 同意页 `/login/consent`（首次/新增权限/拒绝/错误态）；新增资源 access token（`typ=at+jwt`、`token_profile=resource_delegated`、`aud`=唯一资源 URI）与 refresh/revoke/introspect、仅资源 profile 的 loopback 动态端口；CIMD URL 客户端共享解析与旧 OIDC 策略绑定（`iam_oauth_cimd_policy`，旧 OIDC 默认无绑定即拒）；资源 profile 总开关 `oidc.resourceProfileEnabled`（默认 `false`）。
+- **mcp-auth**: 新增授权管理面与页面：个人中心「我的授权」、租户台「授权管理」（资源目录 / 自有资源+scope / 授权记录，按条与按资源撤销）、平台台「授权治理」（信任域 / 配额 / 授权审计 / 兜底撤销 / API 资源 scope），以及 `allow_resource_authorization` 客户端 opt-in。新增授权、审计、资源与 scope、订阅、信任域、CIMD 策略管理 API；资源停用、scope 停用、取消订阅、成员挂起、平台兜底撤销与审计联动；内置菜单新增 9 行（授权管理 / 授权治理 2 个目录 + 7 个页面入口，按既有约定由运维补录）。
+- **sdk**: `sdk/rp` 新增 MCP 资源显式验签入口 `NewResourceVerifier` / `NewResourceVerifierFromJWKS`（只接受 `resource_delegated`，校验 `typ=at+jwt`、唯一 `aud`、issuer、`tenant_id`/`user_id`/scope 等）；默认 `NewVerifier*` 保持 legacy-only；新增 `WithTokenProfile` / `WithTokenProfiles` 期望 profile 选项。
 
 ### Breaking Changes
 
@@ -37,6 +40,15 @@
 - **appassembly**: 域依赖新增 `menu` → `application`；最小集 `DefaultConsoleDomains` 随之携带 `application` 域（外部嵌入如使用该常量，实例将额外挂载 application 域）。
 - **db**: 升级 `golib` 至 v1.41.2，适配其破坏性变更 `dbgorm.Config.URL` → `DSN`：配置键同步由 `db_configs[].url` 改为 `dsn`（**连接串的值不变**，仍是带 scheme 的 URI）。漏改 `dsn` 时 DSN 取到空串，启动报 `no registered dialector matches dsn`（gateway 更早一步在前置校验报 `config.DB.DSN is required`）；自写 dialector 需把 `MatchURL`/`ParseURL` 改名为 `MatchDSN`/`ParseDSN`（本仓无自写 dialector）。
 
+### Upgrade Notes
+
+- **mcp-auth / 开关与部署**：`oidc.resourceProfileEnabled` 默认 `false`。关闭时带 `resource` 的授权请求、资源 profile 的 token/revoke/introspect 与同意动作被拒绝且不回落旧 OIDC；旧 OIDC 行为不变，issuer 级元数据能力不随开关撤回。启用前需准备资源/scope/订阅、`allow_resource_authorization=enable` 的预注册客户端或 CIMD 信任域/策略，并保证 login-web 的 `/login/consent` 页面与 `/oauth/resource/consent` API 经同源可达；同意入口默认仅同源，`oidc.frontendLoginURL` 的 origin 自动并入允许列表，额外跨源需配置 `oidc.resourceConsentAllowedOrigins`。
+- **sdk/rp**：默认验签器（`NewVerifier` / `NewVerifierFromJWKS` 与既有 `WithIssuer`/`WithAudiences` 调用）只接受 legacy 令牌；带 `token_profile=resource_delegated` 或未知 profile 的新资源令牌会被拒绝。旧 OIDC 与服务账号调用无需修改；MCP 资源服务器必须改用 `NewResourceVerifier` / `NewResourceVerifierFromJWKS`。旧 ID Token 与旧 access token 的用途区分尚未解决——旧资源仍须配置精确 `aud`，且不得把 ID Token 送入 access-token 验签（见 `docs/TODO.md`）。
+- **deps**：`github.com/zitadel/oidc/v3` 统一升级到 `v3.56.0`（5 个 go.mod）；新增 `authelia.com/provider/oauth2 v0.4.8`（资源委托 profile 适配器）与 `authelia.com/provider/jose v0.2.1`。旧 OIDC 发现/授权流程保持兼容。
+
+### Docs
+
+- 同步 MCP 用户委托授权（单 issuer）的设计与接入文档（架构 / API / 配置 / 部署 / 接入 / 概念 / 密钥轮换 / 术语）、`sdk/README.md` 显式资源验签指南，以及根 README 中英文的 MCP 与 `e2e/mcp-auth` 入口；新增 `docs/TODO.md` 中本期未做/未核实项。
 
 ## [0.3.2] - 2026-11-14
 

@@ -24,6 +24,19 @@ describe('detectBasePath', () => {
   it('带尾随子路径 /iam/login/xxx => /iam', () => {
     expect(detectBasePath('/iam/login/xxx')).toBe('/iam')
   })
+  it('根挂载 /oauth/resource/consent => 空前缀', () => {
+    expect(detectBasePath('/oauth/resource/consent')).toBe('')
+  })
+  it('内嵌 /iam/oauth/resource/consent => /iam', () => {
+    expect(detectBasePath('/iam/oauth/resource/consent')).toBe('/iam')
+  })
+  it('多段前缀 /a/b/oauth/resource/consent => /a/b', () => {
+    expect(detectBasePath('/a/b/oauth/resource/consent')).toBe('/a/b')
+  })
+  it('同意页页面路由 /login/consent => 空前缀；/iam/login/consent => /iam', () => {
+    expect(detectBasePath('/login/consent')).toBe('')
+    expect(detectBasePath('/iam/login/consent')).toBe('/iam')
+  })
 })
 
 describe('appPath（未初始化时 appBase 为空，退化为无前缀）', () => {
