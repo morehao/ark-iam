@@ -7,9 +7,14 @@ import (
 
 	"github.com/zitadel/oidc/v3/pkg/op"
 
+	"github.com/morehao/ark-iam/apps/auth/core/oauthclient"
 	"github.com/morehao/ark-iam/apps/auth/core/oidcop"
 	"github.com/morehao/ark-iam/pkg/core/application"
+	"github.com/morehao/ark-iam/pkg/core/loginmethod"
+	"github.com/morehao/ark-iam/pkg/dao"
+	"github.com/morehao/ark-iam/pkg/model"
 	"github.com/morehao/ark-iam/pkg/object/objauth"
+	"github.com/morehao/ark-iam/pkg/oidcctx"
 	"github.com/morehao/ark-iam/pkg/sso"
 	"github.com/morehao/golib/glog"
 )
@@ -119,8 +124,63 @@ func (svc *oidcAuthSvc) resolveAllowPersonCreateTenant(ctx context.Context, clie
 	return svc.appAllowsPersonCreateTenant(ctx, clientID)
 }
 
-// requestIssuer 取本请求 issuer（op 请求 ctx 由 IssuerFromRequest 写入）。
+// requestIssuer 取本请求 issuer：优先入口 Host 解析写入 pkg/oidcctx 的请求 issuer
+// （/oidc/login、/oidc/login-config 等自定义处理器不经 OP 的 IssuerInterceptor，只有
+// oidcctx 能拿到 D 租户 Host 的 issuer）；未命中（单 issuer/单元测试）回落 OP 请求上下文。
 // P0 多 issuer：client/应用解析按 (issuer, code)，不用全局 code。
 func requestIssuer(ctx context.Context) string {
+	if issuer, ok := oidcctx.IssuerFromContext(ctx); ok && issuer != "" {
+		return issuer
+	}
 	return op.IssuerFromContext(ctx)
+}
+
+// resolveLoginPolicy 计算本次登录请求的生效登录方式：应用级（按 issuer + client_id 解析）
+// 与 D 租户级（按请求 issuer 命中 dedicated 租户）取交集。登录门禁与 login-config 共用此入口。
+func (svc *oidcAuthSvc) resolveLoginPolicy(ctx context.Context, clientID string) (*loginmethod.Policy, error) {
+	return loginmethod.ResolveWithApplicationResolver(ctx, svc.db, requestIssuer(ctx), clientID, svc.resolveLoginApplication)
+}
+
+// resolveLoginApplication 解析登录方式应用级策略所属的应用：
+//  1. 预注册客户端：按 (issuer, code) 查 application_client → application（既有口径）；
+//  2. CIMD URL 客户端（client_id 为 HTTPS URL）：经协议存储的 ResolveClientAppID 解析
+//     iam_oauth_cimd_policy → 绑定 application_client → app_id，再读应用。
+//     否则 CIMD 客户端会因没有 application_client.code 行而漏掉应用级登录方式限制。
+//
+// 未解析到应用返回 (nil, nil)（该层不施加限制）；绑定失效/查询失败返回 error 由上层 fail-closed。
+func (svc *oidcAuthSvc) resolveLoginApplication(ctx context.Context, issuer, clientID string) (*model.ApplicationEntity, error) {
+	appEntity, err := application.GetByClientIDWithDB(svc.db, ctx, issuer, clientID)
+	if err != nil || appEntity != nil {
+		return appEntity, err
+	}
+	if clientID == "" || !oauthclient.IsCIMDClientID(clientID) || svc.provider == nil || svc.provider.Storage == nil {
+		return nil, nil
+	}
+	lookupCtx := ctx
+	if issuer != "" {
+		// 自定义 /oidc/login* 处理器不经 OP IssuerInterceptor，ResolveClientAppID 依赖 op 请求上下文
+		// 的 issuer 判定 CIMD 仅平台 issuer 可用；这里用本次请求 issuer 补齐。
+		lookupCtx = op.ContextWithIssuer(ctx, issuer)
+	}
+	appID, err := svc.provider.Storage.ResolveClientAppID(lookupCtx, clientID)
+	if err != nil {
+		glog.Errorf(ctx, "[oidcAuthSvc.resolveLoginApplication] resolve CIMD client app fail, err:%v, clientID:%s", err, clientID)
+		return nil, err
+	}
+	if appID == "" {
+		return nil, nil
+	}
+	var opts []dao.DaoOption
+	if svc.db != nil {
+		opts = append(opts, dao.WithDBGetter(svc.db))
+	}
+	appEntity, err = dao.NewApplicationDao(opts...).GetByID(ctx, appID)
+	if err != nil {
+		glog.Errorf(ctx, "[oidcAuthSvc.resolveLoginApplication] dao application GetByID fail, err:%v, appID:%s", err, appID)
+		return nil, err
+	}
+	if appEntity == nil || appEntity.ID == "" {
+		return nil, nil
+	}
+	return appEntity, nil
 }

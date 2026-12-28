@@ -95,6 +95,13 @@ type ApplicationEntity struct {
 	OwnerTenantID           string                      `gorm:"column:owner_tenant_id;type:varchar(36);not null;default:'';comment:归属租户id(owner_type=tenant 时非空)" json:"ownerTenantID"`
 	AllowPersonCreateTenant AppPersonCreateTenantPolicy `gorm:"column:allow_person_create_tenant;type:varchar(16);not null;default:'disable';comment:个人是否可自助创建租户(enable/disable)" json:"allowPersonCreateTenant"`
 	AllowJoinByInvite       AppJoinByInvitePolicy       `gorm:"column:allow_join_by_invite;type:varchar(16);not null;default:'disable';comment:是否允许通过邀请加入租户(enable/disable)" json:"allowJoinByInvite"`
+	// AllowUsernamePasswordLogin / AllowEmailPasswordLogin / AllowPhonePasswordLogin
+	// 应用级密码登录方式开关（标识类型 × password）。默认全部 enable（保持既有三种标识 + 密码均可登录）；
+	// 空值/历史行按启用，显式 disable 或无法识别的非法存储值按关闭（fail-closed）。
+	// 与 D 租户级策略取交集生效。后续验证码方式（email_otp / phone_otp）另加独立开关列（默认 disable）。
+	AllowUsernamePasswordLogin AppUsernamePasswordLoginPolicy `gorm:"column:allow_username_password_login;type:varchar(16);not null;default:'enable';comment:是否允许用户名+密码登录(enable/disable)" json:"allowUsernamePasswordLogin"`
+	AllowEmailPasswordLogin    AppEmailPasswordLoginPolicy    `gorm:"column:allow_email_password_login;type:varchar(16);not null;default:'enable';comment:是否允许邮箱+密码登录(enable/disable)" json:"allowEmailPasswordLogin"`
+	AllowPhonePasswordLogin    AppPhonePasswordLoginPolicy    `gorm:"column:allow_phone_password_login;type:varchar(16);not null;default:'enable';comment:是否允许手机号+密码登录(enable/disable)" json:"allowPhonePasswordLogin"`
 	// RoleTemplate 应用角色模板：本应用对外提供的跨系统授权契约值清单（code + 展示名）。
 	//
 	// 契约值的**唯一来源**（产品锚点除外）：下游按「claim_prefix + code」认策略名，策略在下游是
@@ -117,6 +124,62 @@ type ApplicationEntity struct {
 }
 
 func (ApplicationEntity) TableName() string { return TableNameApplication }
+
+// AppUsernamePasswordLoginPolicy application.allow_username_password_login。
+type AppUsernamePasswordLoginPolicy string
+
+// 应用级「用户名 + 密码」登录开关取值（禁止硬编码）。
+const (
+	AppUsernamePasswordLoginPolicyEnable  AppUsernamePasswordLoginPolicy = "enable"
+	AppUsernamePasswordLoginPolicyDisable AppUsernamePasswordLoginPolicy = "disable"
+)
+
+// AppEmailPasswordLoginPolicy application.allow_email_password_login。
+type AppEmailPasswordLoginPolicy string
+
+// 应用级「邮箱 + 密码」登录开关取值（禁止硬编码）。
+const (
+	AppEmailPasswordLoginPolicyEnable  AppEmailPasswordLoginPolicy = "enable"
+	AppEmailPasswordLoginPolicyDisable AppEmailPasswordLoginPolicy = "disable"
+)
+
+// AppPhonePasswordLoginPolicy application.allow_phone_password_login。
+type AppPhonePasswordLoginPolicy string
+
+// 应用级「手机号 + 密码」登录开关取值（禁止硬编码）。
+const (
+	AppPhonePasswordLoginPolicyEnable  AppPhonePasswordLoginPolicy = "enable"
+	AppPhonePasswordLoginPolicyDisable AppPhonePasswordLoginPolicy = "disable"
+)
+
+// AllowedLoginMethods 返回本应用允许的登录方式（固定顺序）。
+// nil 视为不限制（全部允许）；零值/历史空值按启用处理，显式 disable 或非法存储值按关闭（fail-closed）。
+func (e *ApplicationEntity) AllowedLoginMethods() LoginMethodList {
+	if e == nil {
+		return AllLoginMethods()
+	}
+	return loginMethodFlags(
+		e.AllowUsernamePasswordLogin == "" || e.AllowUsernamePasswordLogin == AppUsernamePasswordLoginPolicyEnable,
+		e.AllowEmailPasswordLogin == "" || e.AllowEmailPasswordLogin == AppEmailPasswordLoginPolicyEnable,
+		e.AllowPhonePasswordLogin == "" || e.AllowPhonePasswordLogin == AppPhonePasswordLoginPolicyEnable,
+	)
+}
+
+// SetLoginMethods 把规范化后的登录方式集合写入三个密码方式开关列（三者均显式落 enable/disable）。
+func (e *ApplicationEntity) SetLoginMethods(methods LoginMethodList) {
+	e.AllowUsernamePasswordLogin = AppUsernamePasswordLoginPolicyDisable
+	if methods.Contains(LoginMethodUsernamePassword) {
+		e.AllowUsernamePasswordLogin = AppUsernamePasswordLoginPolicyEnable
+	}
+	e.AllowEmailPasswordLogin = AppEmailPasswordLoginPolicyDisable
+	if methods.Contains(LoginMethodEmailPassword) {
+		e.AllowEmailPasswordLogin = AppEmailPasswordLoginPolicyEnable
+	}
+	e.AllowPhonePasswordLogin = AppPhonePasswordLoginPolicyDisable
+	if methods.Contains(LoginMethodPhonePassword) {
+		e.AllowPhonePasswordLogin = AppPhonePasswordLoginPolicyEnable
+	}
+}
 
 type ApplicationEntityList []ApplicationEntity
 

@@ -66,15 +66,30 @@ echo "   install 引导完成"
 
 echo "== 5) seed 一个 D 租户 + active primary(login.acme.test) + enable tenant binding =="
 TID=$(python3 -c "import uuid;print(uuid.uuid4())"); DID=$(python3 -c "import uuid;print(uuid.uuid4())"); BID=$(python3 -c "import uuid;print(uuid.uuid4())")
+CID=$(python3 -c "import uuid;print(uuid.uuid4())")
 DISS="http://${D_HOST}:${D_PORT}/oidc"
 docker exec -i "$PG" psql -U postgres -d iam >/dev/null <<SQL
 UPDATE iam_console_binding SET host='${PLATFORM_HOST}' WHERE kind='platform' AND host='${PLATFORM_HOST}:${PUBLIC_PORT}';
-INSERT INTO iam_tenant (id, created_at, updated_at, code, name, status, isolation_mode, issuer, type, domain_epoch)
-  VALUES ('$TID', now(), now(), 't_d_e2e', 'D E2E 租户', 'active', 'dedicated', '$DISS', 'customer', 1);
+INSERT INTO iam_tenant (id, created_at, updated_at, code, name, status, isolation_mode, issuer, type, domain_epoch,
+  allow_username_password_login, allow_email_password_login, allow_phone_password_login)
+  VALUES ('$TID', now(), now(), 't_d_e2e', 'D E2E 租户', 'active', 'dedicated', '$DISS', 'customer', 1,
+  'disable', 'enable', 'disable');
 INSERT INTO iam_domain (id, created_at, updated_at, tenant_id, domain, domain_role, domain_usage, target_domain_id, status, verification_method)
   VALUES ('$DID', now(), now(), '$TID', '${D_HOST}', 'primary', 'login', '', 'active', 'manual');
 INSERT INTO iam_console_binding (id, created_at, updated_at, host, tenant_id, issuer, client_id, audience, redirect_uri, kind, status)
   VALUES ('$BID', now(), now(), '${D_HOST}', '$TID', '$DISS', 'tenant_console', 'tenant_console', 'http://${D_HOST}:${D_PORT}/admin/callback', 'tenant', 'enable');
+-- D 控制台 client（tenant_console，issuer=D）：activate 的 SQL 等价物（dualhost 不跑 activate 流程）。
+INSERT INTO iam_application_client (id, created_at, updated_at, tenant_id, app_id, code, issuer, name,
+  redirect_uris, post_logout_redirect_uris, grant_types, response_types, token_endpoint_auth_method,
+  require_pkce, default_scopes, access_token_ttl, refresh_token_ttl, source, status)
+SELECT '$CID', now(), now(), '$TID', id, 'tenant_console', '$DISS', '租户管理控制台',
+  '["http://${D_HOST}:${D_PORT}/auth/callback"]'::json,
+  '["http://${D_HOST}:${D_PORT}/login"]'::json,
+  '["authorization_code"]'::json, '["code"]'::json, 'none',
+  'enable', '["openid","profile","email"]'::json, 900, 2592000, 'builtin', 'enable'
+FROM iam_application WHERE seed_key='tenant_admin' LIMIT 1;
+-- 应用级登录方式（tenant_admin 应用）：关 phone → 与 D 租户级(email) 交集 = ['email_password']
+UPDATE iam_application SET allow_phone_password_login='disable' WHERE seed_key='tenant_admin';
 SQL
 echo "   seed 完成 TID=$TID"
 
@@ -86,6 +101,7 @@ sed -i.bak \
   -e "s#http://${PLATFORM_HOST}:${PUBLIC_PORT}/oidc#http://${D_HOST}:${D_PORT}/oidc#" \
   -e "s/^  dedicatedD: .*/  dedicatedD: true/" \
   -e "s/^  pinnedTenant: .*/  pinnedTenant: \"${TID}\"/" \
+  -e 's#^  frontendLoginURL: .*#  frontendLoginURL: ""#' \
   "$CFG_D"
 rm -f "$CFG_D.bak"
 

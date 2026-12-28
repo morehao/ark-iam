@@ -323,6 +323,9 @@ func (s *OIDCStorage) tenantTokenGate(ctx context.Context, tenantID string, susp
 // 供 auth 登录期应用准入读路径（svcoidc）复用：CIMD URL client 经 iam_oauth_cimd_policy
 // 映射到绑定 application_client 的 app_id；无法解析 / 绑定失效返回 error 或空串（fail-closed）。
 func (s *OIDCStorage) ResolveClientAppID(ctx context.Context, clientID string) (string, error) {
+	if s == nil || s.persistentStore == nil {
+		return "", fmt.Errorf("oidc storage: persistent store unavailable")
+	}
 	return s.persistentStore.resolveClientAppID(ctx, clientID)
 }
 

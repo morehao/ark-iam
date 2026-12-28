@@ -12,15 +12,17 @@ import (
 
 type TenantCond struct {
 	*gormdao.BaseCond
-	IDs       []string // 批量按主键取（名称回填等场景）
-	CreatedBy string
-	DbUser    string
-	DeletedBy string
-	Keyword   string // 模糊搜索：租户名 LIKE
-	Name      string
-	Status    model.TenantStatus // 空值表示不过滤
-	Tag       string
-	UpdatedBy string
+	IDs           []string // 批量按主键取（名称回填等场景）
+	CreatedBy     string
+	DbUser        string
+	DeletedBy     string
+	Issuer        string // 按派生缓存 issuer 精确匹配（D 租户登录方式策略解析等）
+	Keyword       string // 模糊搜索：租户名 LIKE
+	Name          string
+	IsolationMode model.TenantIsolationMode // 空值表示不过滤
+	Status        model.TenantStatus        // 空值表示不过滤
+	Tag           string
+	UpdatedBy     string
 }
 
 func (c *TenantCond) BuildCondition(db *gorm.DB, tableName string) {
@@ -39,6 +41,12 @@ func (c *TenantCond) BuildCondition(db *gorm.DB, tableName string) {
 	}
 	if c.DeletedBy != "" {
 		db.Where(clause.Eq{Column: col("deleted_by"), Value: c.DeletedBy})
+	}
+	if c.Issuer != "" {
+		db.Where(clause.Eq{Column: col("issuer"), Value: c.Issuer})
+	}
+	if c.IsolationMode != "" {
+		db.Where(clause.Eq{Column: col("isolation_mode"), Value: c.IsolationMode})
 	}
 	if c.Status != "" {
 		db.Where(clause.Eq{Column: col("status"), Value: c.Status})

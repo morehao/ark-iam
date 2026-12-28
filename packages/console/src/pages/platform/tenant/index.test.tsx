@@ -7,13 +7,14 @@ import type { TenantItem } from '@ark-iam/types'
 const mockGetTenantPageList = vi.fn()
 const mockCreateTenant = vi.fn()
 const mockResetTenantAdminPassword = vi.fn()
+const mockUpdateTenant = vi.fn()
 vi.mock('@ark-iam/api', () => ({
   createTenant: (...args: unknown[]) => mockCreateTenant(...args),
   deleteTenant: vi.fn(),
   getTenantPageList: (...args: unknown[]) => mockGetTenantPageList(...args),
   offboardTenant: vi.fn(),
   resetTenantAdminPassword: (...args: unknown[]) => mockResetTenantAdminPassword(...args),
-  updateTenant: vi.fn(),
+  updateTenant: (...args: unknown[]) => mockUpdateTenant(...args),
 }))
 
 const TenantList = (await import('./index')).default
@@ -51,6 +52,7 @@ describe('租户列表', () => {
     mockGetTenantPageList.mockReset()
     mockCreateTenant.mockReset()
     mockResetTenantAdminPassword.mockReset()
+    mockUpdateTenant.mockReset().mockResolvedValue(undefined)
   })
 
   it('按 status 枚举渲染状态列，并同时展示创建时间与更新时间', async () => {
@@ -129,6 +131,8 @@ describe('租户列表', () => {
     })
     expect(mockCreateTenant.mock.calls[0][0]).not.toHaveProperty('password')
     expect(mockCreateTenant.mock.calls[0][0].admin).not.toHaveProperty('password')
+    // shared 租户创建不得提交 loginMethods（后端对 shared 传非 nil 会报错）
+    expect(mockCreateTenant.mock.calls[0][0]).not.toHaveProperty('loginMethods')
 
     // 初始临时密码仅在弹窗中一次性展示
     expect(await screen.findByText('Temp1234')).toBeInTheDocument()
@@ -156,6 +160,154 @@ describe('租户列表', () => {
       expect(mockResetTenantAdminPassword).toHaveBeenCalledWith('t1')
     })
     expect(await screen.findByText('Reset5678')).toBeInTheDocument()
+  })
+})
+
+describe('登录方式配置（仅 dedicated 租户）', () => {
+  beforeEach(() => {
+    mockGetTenantPageList.mockReset()
+    mockCreateTenant.mockReset()
+    mockResetTenantAdminPassword.mockReset()
+    mockUpdateTenant.mockReset().mockResolvedValue(undefined)
+  })
+
+  const dedicatedTenant: TenantItem = {
+    tenantID: 'td1',
+    code: 't_dedicated001',
+    name: 'Dedicated Co',
+    // D 租户新建后默认 provisioning；编辑 loginMethods 必须回传原 status 才能通过后端 D 守卫
+    status: 'provisioning',
+    type: 'customer',
+    tag: 'default',
+    dbUser: 'dedicated',
+    isolationMode: 'dedicated',
+    loginMethods: ['email_password'],
+    createdAt,
+    updatedAt,
+  }
+
+  it('编辑 D 租户：回显 loginMethods 并按变更后的子集提交（回传原 status 以通过 D 守卫）', async () => {
+    mockGetTenantPageList.mockResolvedValue({ list: [dedicatedTenant], total: 1 })
+    render(
+      <AntdApp>
+        <TenantList />
+      </AntdApp>,
+    )
+    await screen.findByText('Dedicated Co')
+
+    fireEvent.click(screen.getByText('编辑'))
+    const usernameCheckbox = (await screen.findByRole('checkbox', { name: '用户名 + 密码' })) as HTMLInputElement
+    const emailCheckbox = screen.getByRole('checkbox', { name: '邮箱 + 密码' }) as HTMLInputElement
+    const phoneCheckbox = screen.getByRole('checkbox', { name: '手机号 + 密码' }) as HTMLInputElement
+    expect(usernameCheckbox).not.toBeChecked()
+    expect(emailCheckbox).toBeChecked()
+    expect(phoneCheckbox).not.toBeChecked()
+
+    // 勾选用户名 + 密码后提交，应归一为固定顺序 username_password → email_password
+    fireEvent.click(usernameCheckbox)
+    fireEvent.click(screen.getByRole('button', { name: 'OK' }))
+
+    await waitFor(() =>
+      expect(mockUpdateTenant).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tenantID: 'td1',
+          loginMethods: ['username_password', 'email_password'],
+        }),
+      ),
+    )
+    const payload = mockUpdateTenant.mock.calls[0][0] as Record<string, unknown>
+    expect(payload.status).toBe('provisioning')
+  })
+
+  it('编辑旧后端缺失 loginMethods 的 D 租户：默认全选并提交全部三项', async () => {
+    const { loginMethods: _omit, ...legacyDedicated } = dedicatedTenant
+    void _omit
+    mockGetTenantPageList.mockResolvedValue({ list: [legacyDedicated], total: 1 })
+    render(
+      <AntdApp>
+        <TenantList />
+      </AntdApp>,
+    )
+    await screen.findByText('Dedicated Co')
+
+    fireEvent.click(screen.getByText('编辑'))
+    expect(await screen.findByRole('checkbox', { name: '用户名 + 密码' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '邮箱 + 密码' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '手机号 + 密码' })).toBeChecked()
+
+    fireEvent.click(screen.getByRole('button', { name: 'OK' }))
+    await waitFor(() =>
+      expect(mockUpdateTenant).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tenantID: 'td1',
+          loginMethods: ['username_password', 'email_password', 'phone_password'],
+        }),
+      ),
+    )
+  })
+
+  it('编辑 shared 租户：不显示登录方式且提交 payload 不含 loginMethods', async () => {
+    mockGetTenantPageList.mockResolvedValue({ list: [tenants[0]], total: 1 })
+    render(
+      <AntdApp>
+        <TenantList />
+      </AntdApp>,
+    )
+    await screen.findByText('Acme Corp')
+
+    fireEvent.click(screen.getByText('编辑'))
+    await screen.findByPlaceholderText('租户名称')
+    expect(screen.queryByText('登录方式')).not.toBeInTheDocument()
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'OK' }))
+    await waitFor(() => expect(mockUpdateTenant).toHaveBeenCalled())
+    const payload = mockUpdateTenant.mock.calls[0][0] as Record<string, unknown>
+    expect(payload).not.toHaveProperty('loginMethods')
+    expect(payload.tenantID).toBe('t1')
+  })
+
+  it('新建 D 租户：默认全选并随创建提交 loginMethods', async () => {
+    mockGetTenantPageList.mockResolvedValue({ list: tenants, total: tenants.length })
+    mockCreateTenant.mockResolvedValue({ tenantID: 't9', adminUserID: 'u9', adminInitialPassword: 'Temp1234' })
+
+    render(
+      <AntdApp>
+        <TenantList />
+      </AntdApp>,
+    )
+    await screen.findByText('Acme Corp')
+
+    fireEvent.click(screen.getByRole('button', { name: /新建租户/ }))
+    // 默认 shared 不显示登录方式
+    expect(screen.queryByText('登录方式')).not.toBeInTheDocument()
+
+    // 切换隔离模式为 dedicated：显示登录方式且默认全选
+    const isolationSelector = (await screen.findByText('共享（shared）')).closest('.ant-select-content') as HTMLElement
+    fireEvent.mouseDown(isolationSelector)
+    fireEvent.click(await screen.findByTitle('专属（dedicated）'))
+
+    expect(await screen.findByText('登录方式')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: '用户名 + 密码' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '邮箱 + 密码' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '手机号 + 密码' })).toBeChecked()
+
+    fireEvent.change(screen.getByPlaceholderText('租户名称'), { target: { value: 'Dedicated New' } })
+    fireEvent.change(screen.getByPlaceholderText('如：tenant.example.com'), { target: { value: 'ded.example.com' } })
+    fireEvent.change(screen.getByPlaceholderText('管理员姓名'), { target: { value: '李四' } })
+    fireEvent.change(screen.getByPlaceholderText('用于登录与密码交接'), { target: { value: 'admin@ded.example.com' } })
+    fireEvent.click(screen.getByRole('button', { name: 'OK' }))
+
+    await waitFor(() =>
+      expect(mockCreateTenant).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'Dedicated New',
+          isolationMode: 'dedicated',
+          primaryDomain: 'ded.example.com',
+          loginMethods: ['username_password', 'email_password', 'phone_password'],
+        }),
+      ),
+    )
   })
 })
 

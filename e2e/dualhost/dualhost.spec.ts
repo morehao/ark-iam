@@ -47,6 +47,25 @@ async function gotoJSON(page: Page, url: string): Promise<{ status: number; body
   return { status, body };
 }
 
+/**
+ * 导航并返回 HTTP 状态码。
+ *
+ * 不能用 `const r = await page.goto(url); r.status()`：新版 Playwright/Chromium 对
+ * 「HTTP 4xx + 空 body」的响应会以 net::ERR_HTTP_RESPONSE_CODE_FAILURE 抛错（hostresolve 的
+ * 404 正是空 body）。改为从响应事件拿状态码，goto 的异常吞掉（页面会停 chrome-error，无妨）。
+ */
+async function gotoStatus(page: Page, url: string): Promise<number> {
+  const [resp] = await Promise.all([
+    page.waitForResponse((r) => r.url() === url),
+    page.goto(url, { waitUntil: 'domcontentloaded' }).catch(() => null),
+  ]);
+  // goto 抛错后页面停在 chrome-error://chromewebdata/：等它落定，否则下一次 goto 会被它打断
+  // （"Navigation ... is interrupted by another navigation to chrome-error://chromewebdata/"）。
+  await page.waitForTimeout(200);
+  await page.goto('about:blank', { waitUntil: 'domcontentloaded' }).catch(() => {});
+  return resp.status();
+}
+
 test.describe('真·双 Host（自定义域浏览器级，v3 拓扑）', () => {
   test('平台域走公共实例、D 域走专用实例，各自 issuer/clientId；公共拒 D；D 拒平台路径', async ({ page }) => {
     // 1) 平台域 /config.json（公共实例，真实浏览器导航）
@@ -63,16 +82,13 @@ test.describe('真·双 Host（自定义域浏览器级，v3 拓扑）', () => {
     expect(d.body?.issuer).not.toBe(p.body?.issuer);
 
     // 3) 公共实例收到 D Host → 404（v3：公共不接 D）。D 域指向公共端口。
-    const publicReceivesD = await page.goto(`http://login.acme.test:${PUBLIC_PORT}/config.json`, { waitUntil: 'domcontentloaded' });
-    expect(publicReceivesD?.status(), '公共实例收到 D Host 应 404').toBe(404);
+    expect(await gotoStatus(page, `http://login.acme.test:${PUBLIC_PORT}/config.json`), '公共实例收到 D Host 应 404').toBe(404);
 
     // 4) D 专用实例收到平台专属路径 → 404。
-    const dPlatform = await page.goto(`http://${D_HOST}/v1/platform/tenants`, { waitUntil: 'domcontentloaded' });
-    expect(dPlatform?.status(), 'D Host 访问 /v1/platform/* 应 404').toBe(404);
+    expect(await gotoStatus(page, `http://${D_HOST}/v1/platform/tenants`), 'D Host 访问 /v1/platform/* 应 404').toBe(404);
 
     // 5) 未知 Host → 404。
-    const unknown = await page.goto(`http://unknown-host.test:${PUBLIC_PORT}/config.json`, { waitUntil: 'domcontentloaded' });
-    expect(unknown?.status(), '未知 Host 应 404').toBe(404);
+    expect(await gotoStatus(page, `http://unknown-host.test:${PUBLIC_PORT}/config.json`), '未知 Host 应 404').toBe(404);
 
     // 6) OIDC discovery 按 Host 分发各自 issuer。
     const dp = await gotoJSON(page, `http://${PLATFORM_HOST}/oidc/.well-known/openid-configuration`);

@@ -114,6 +114,21 @@ func TestV6_CIMDLoginAppAccessUsesBoundApplication(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, allowed)
 
+	// 登录方式应用级策略同样通过 CIMD 绑定应用生效（不能被 CIMD URL client_id 绕过）：
+	// 应用仅开放邮箱登录时，CIMD 与预注册 client 解析出的应用级允许集合一致。
+	app.SetLoginMethods(model.LoginMethodList{model.LoginMethodEmailPassword})
+	require.NoError(t, raw().Save(app).Error)
+	policy, err := svc.resolveLoginPolicy(ctx, docURL)
+	require.NoError(t, err)
+	require.NotNil(t, policy.Application)
+	require.Equal(t, app.ID, policy.Application.ID)
+	require.Equal(t, model.LoginMethodList{model.LoginMethodEmailPassword}, policy.Allowed)
+	policy, err = svc.resolveLoginPolicy(ctx, bound.Code)
+	require.NoError(t, err)
+	require.NotNil(t, policy.Application)
+	require.Equal(t, app.ID, policy.Application.ID)
+	require.Equal(t, model.LoginMethodList{model.LoginMethodEmailPassword}, policy.Allowed)
+
 	// policy 停用 → 解析失败（fail-closed；不回落）。
 	require.NoError(t, raw().Model(&model.OAuthCIMDPolicyEntity{}).Where("client_id = ?", docURL).Update("status", model.OAuthCIMDPolicyStatusDisable).Error)
 	allowed, err = svc.canUseClientApp(ctx, docURL, option)

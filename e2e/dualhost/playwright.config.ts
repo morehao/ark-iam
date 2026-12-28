@@ -14,6 +14,8 @@ export default defineConfig({
   use: {
     headless: true,
     browserName: 'chromium',
+    // 与主 e2e 配置一致：本机 playwright chromium 版本对不上时用系统 Chrome（E2E_BROWSER_CHANNEL=chrome）。
+    channel: (process.env.E2E_BROWSER_CHANNEL || undefined) as 'chrome' | 'msedge' | undefined,
     ignoreHTTPSErrors: true,
     viewport: { width: 1280, height: 720 },
   },

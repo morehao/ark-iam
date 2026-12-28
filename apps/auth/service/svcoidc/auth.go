@@ -12,6 +12,7 @@ import (
 	"github.com/morehao/ark-iam/apps/auth/service/svcauth"
 	"github.com/morehao/ark-iam/pkg/audit"
 	"github.com/morehao/ark-iam/pkg/code"
+	"github.com/morehao/ark-iam/pkg/core/loginmethod"
 	"github.com/morehao/ark-iam/pkg/core/persondomain"
 	"github.com/morehao/ark-iam/pkg/model"
 	"github.com/morehao/ark-iam/pkg/object/objauth"
@@ -121,6 +122,42 @@ func (svc *oidcAuthSvc) CompleteLogin(ctx context.Context, req *dtooidc.OIDCLogi
 	if err != nil {
 		return nil, mapAuthRequestError(err)
 	}
+	// 票据 issuer 绑定：禁止把 A issuer 的授权票据提交到 B issuer 的登录入口（否则策略按 B
+	// 求值解析不到应用/租户而回落全部允许，绕过登录方式门禁）。不匹配按无效票据处理。
+	if !svc.authRequestIssuerBound(ctx, authReq) {
+		glog.Warnf(ctx, "[oidcAuthSvc.CompleteLogin] auth request issuer mismatch, authRequestID:%s", req.AuthRequestID)
+		return nil, code.GetError(code.OIDCSessionNotFound)
+	}
+	// 登录方式门禁（应用级 ∩ D 租户级）：在密码校验之前按「标识类型 × password」组合方式判定，
+	// 拒绝当前未开放的登录方式；不建会话、不发授权码；判定集合与 /oidc/login-config 同源
+	// （loginmethod.Resolve）。本期 /oidc/login 恒为密码凭证，后续验证码端点另按
+	// email_otp / phone_otp 组合方式判定，不复用密码开关。
+	clientID := clientIDFromAuthRequest(authReq)
+	loginPolicy, policyErr := svc.resolveLoginPolicy(ctx, clientID)
+	if policyErr != nil {
+		glog.Errorf(ctx, "[oidcAuthSvc.CompleteLogin] resolve login method policy fail, err:%v, clientID:%s", policyErr, clientID)
+		return nil, code.GetError(code.OIDCServerError)
+	}
+	if identifierType := loginmethod.ClassifyIdentifier(req.Identifier); identifierType != "" {
+		method, ok := model.LoginMethodFor(identifierType, model.LoginCredentialPassword)
+		// 未实现的组合（ok=false）同样拒绝（fail-closed），不得放行到密码校验。
+		if !ok || !loginPolicy.Allowed.Contains(method) {
+			methodLabel := string(method)
+			if methodLabel == "" {
+				methodLabel = string(identifierType)
+			}
+			glog.Warnf(ctx, "[oidcAuthSvc.CompleteLogin] login method not allowed, method:%s, clientID:%s", methodLabel, clientID)
+			audit.WriteAudit(ctx, audit.AuditEntry{
+				Action:     audit.ActionLogin,
+				Result:     model.AuditResultFailure,
+				TargetType: model.AuditTargetTypePerson,
+				ClientID:   safeAuditClientID(clientID),
+				Detail:     fmt.Sprintf("method:%s, reason:login method not allowed", methodLabel),
+				Operator:   req.Operator,
+			})
+			return nil, code.GetError(code.AuthLoginMethodNotAllowedError)
+		}
+	}
 	personEntity, userEntity, tenants, err := svc.authSvc.AuthenticatePassword(ctx, req.Operator, req.Identifier, req.Password)
 	if err != nil {
 		return nil, err
@@ -163,7 +200,6 @@ func (svc *oidcAuthSvc) CompleteLogin(ctx context.Context, req *dtooidc.OIDCLogi
 	}
 	// 应用准入（P5-4/P5-5）：只把「本次登录客户端所属应用下已被准入」的租户呈现给用户，
 	// 避免选中一个必然失败的租户；一个都没有时当场早拒（不发 code、不建 SSO 会话）。
-	clientID := clientIDFromAuthRequest(authReq)
 	usableTenants, fErr := svc.filterTenantsByClientApp(ctx, clientID, tenants)
 	if fErr != nil {
 		glog.Errorf(ctx, "[oidcAuthSvc.CompleteLogin] filter tenants by app access fail, err:%v, clientID:%s", fErr, clientID)

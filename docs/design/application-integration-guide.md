@@ -161,6 +161,8 @@ curl -X POST http://localhost:8082/v1/platform/applications \
 > `code` 即应用编码：**下划线连接**，以小写字母开头，仅含小写字母、数字与下划线（如 `my_app`、`platform_admin`；`AppCodePattern`），连字符/大写会被服务端拒绝。创建入参**不含 `status`**：控制台创建的应用来源固定为 `third_party`、状态固定 `enable`，之后用 `PUT /v1/platform/applications/{appID}` 改状态。
 >
 > **应用归属（`ownerTenantID`）**：应用归属**唯一租户**（`owner_type=tenant`），该租户才拥有该应用的**菜单维护权**。`ownerTenantID` 必填且须为已存在租户；归属创建后 **immutable**（不可改，改归属=删旧建新）。归属租户的系统管理员在**租户控制台**「菜单管理」页（`/v1/tenant/applications/{appID}/menus`）维护该应用菜单；其他租户订阅使用该应用时菜单只读。若该应用**不需要菜单**（如纯 SSO 接入的 gitea 类应用），建应用后不建任何菜单即可，无需额外配置。
+>
+> **登录方式配置（`loginMethods`）**：应用可限制允许的登录方式，元素为**组合方式** `username_password` / `email_password` / `phone_password`（`<标识类型>_<password>`；当前仅实现密码组合，验证码 `email_otp` / `phone_otp` 尚未实现且写入会被拒）。create/update 字段 `loginMethods`（省略/`null` 语义见 [api-reference.md](api-reference.md) §5.6）；创建缺省为全部允许，显式 `[]` 为全部关闭，非法值报 `100767`（文案「登录方式配置不合法（当前仅支持 username_password/email_password/phone_password）」）。D（dedicated）租户还可在租户上配置一层 `loginMethods`（同样为组合方式取值；仅 D 可写，非法值报 `100213`），两层取**交集**生效（见 [system-design.md](system-design.md) §5.2）。接入方自定义登录页必须按 `/oidc/login-config` 返回的 `loginMethods` 展示允许的登录方式并据此推导标识类型（§13.3）。
 
 ### 3.2 创建 OAuth 客户端（Application Client）
 
@@ -1443,13 +1445,32 @@ createRoot(el).render(<IamConsoleApp config={{ variant: 'tenant' }} />)
 
 | 步骤 | 调用 | 说明 |
 |---|---|---|
-| 取策略 / 品牌 | `POST /oidc/login-config` `{authRequestID}` | `allowPersonCreateTenant`、`appName`、`appLogoURL`、`appHomepageURL` |
+| 取策略 / 品牌 | `POST /oidc/login-config` `{authRequestID}` | `loginMethods`、`allowPersonCreateTenant`、`appName`、`appLogoURL`、`appHomepageURL` |
 | 提交账密 | `POST /oidc/login` `{authRequestID, identifier, password}` | 返回 `OIDCLoginResp` |
 | 选租户 | `POST /oidc/login/selectTenant` `{authRequestID, tenantID}` | `requiresTenantSelection=true` 时 |
 | 首次改密 | `POST /oidc/login/changePassword` `{authRequestID, currentPassword, newPassword}` | `requiresPasswordChange=true` 时 |
 | 自助注册 | `POST /oidc/registerPerson` | 由 `login-config.allowPersonCreateTenant` 决定是否展示 |
 | 建租户 | `POST /oidc/createTenant` → 再 `selectTenant` | 零租户 person + `allowPersonCreateTenant` |
 | 完成 | `window.location.assign(resp.continueURL)` | 唯一出口 |
+
+**`POST /oidc/login-config` 返回字段**：
+
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `loginMethods` | string[] | 本次登录**生效的登录方式**（**组合方式**，非单一标识类型），固定顺序 `username_password` → `email_password` → `phone_password`；当前仅密码组合，未来验证码为 `email_otp` / `phone_otp`。取值 = 应用级允许集合 ∩ D 租户级允许集合（中央/共享 issuer 无租户层）。**空数组表示当前不允许任何登录方式** |
+| `allowPersonCreateTenant` | boolean | 是否允许自助注册 / 自助建租户（通道 A 门禁） |
+| `appName` | string | 应用展示名（品牌） |
+| `appLogoURL` | string | 应用 Logo（品牌） |
+| `appHomepageURL` | string | 应用主页（品牌） |
+
+**自定义登录页必须按 `loginMethods` 展示**：
+
+- `loginMethods` 元素是**组合方式** `<标识类型>_<凭证方式>`（当前只有密码组合）：`username_password` → 标识类型 `username`、`email_password` → `email`、`phone_password` → `phone`。**当前密码组合列表**可按如下方式渲染：从每个组合方式推导出标识类型（如去掉 `_password` 后缀得到 `username` / `email` / `phone` 再映射到中文标签），据此展示允许的输入项与标签/占位符；也可拆分为用户名/邮箱/手机号输入项，只展示当前生效组合对应的项。**不要写死三种标识类型**——当前页面只有密码表单（`identifier + password`），`loginMethods: []` 时禁用登录提交并提示「当前未开放任何登录方式，请联系管理员」。内置 `LoginPage` 用单一 `identifier` 输入框，标签/占位符由生效密码组合推导的标识类型动态决定。
+- **未来 OTP 分组**：验证码方式 `email_otp`（邮箱 + 验证码）/ `phone_otp`（手机号 + 验证码）尚未实现，当前不会出现在 `loginMethods` 中，配置写入也会被拒；落地后 `loginMethods` 会同时包含密码组合与验证码组合，页面须按**凭证方式分组**（「密码登录」/「验证码登录」）展示各自允许的标识类型，并分别调用对应的密码/验证码登录端点（不复用密码表单）。同一标识类型可同时存在密码与验证码两种方式，二者开关相互独立。
+- `/oidc/login-config` 请求失败（业务错误/网络异常，除 `107004` 跳安装页外）时必须 **fail-closed**：提示「加载登录配置失败，请刷新页面重试」并禁用登录提交，不要回落为三种方式全部允许；该接口还会拒绝与请求 issuer 不一致的授权票据（`OIDCSessionNotFound`）。
+- 用户提交的 `identifier` 由 IAM 按固定规则判型（含 `@` → 邮箱；长度 ≥ 11 且以 `1` 开头 → 手机号；其余非空 → 用户名），再与凭证方式（`/oidc/login` 恒为 `password`）组合为完整登录方式；标识判型与查库分流是同一实现，页面输入提示应与该判型一致。
+- `/oidc/login` 在**密码校验之前**执行同一登录方式门禁（按组合方式在应用级 ∩ D 租户级生效集合内判定）。未开放时返回业务错误码 **`110019`**（`AuthLoginMethodNotAllowedError`，HTTP 200 + 信封 code，`msg` 为「当前登录方式未开放，请更换登录方式或联系管理员」），**不建 SSO 会话、不签发授权码**，并写登录失败审计；页面展示 `msg`，引导用户改用允许的登录方式或联系管理员。
+- 登录方式限制的是**组合方式**（标识类型 × 凭证方式），当前只有密码凭证（`identifier + password`），不涉及 connector、验证码或用户个人设置。
 
 **必须覆盖的 `OIDCLoginResp` 分支**：
 
@@ -1459,8 +1480,9 @@ createRoot(el).render(<IamConsoleApp config={{ variant: 'tenant' }} />)
 | `requiresTenantSelection: true` + `tenants[]` | 展示租户列表（`recommendedTenantID` 可高亮）→ `/oidc/login/selectTenant` → `continueURL` |
 | `personID` 有值、`tenants` 空、`allowPersonCreateTenant: true` | 引导建租户 `/oidc/createTenant` → `selectTenant` |
 | `login-config.allowPersonCreateTenant` | 是否展示自助注册入口 |
+| `login-config.loginMethods` | 按允许的**组合方式**推导标识类型渲染密码表单输入项；`[]` 时禁用登录并提示；未来按凭证方式分组展示（见上） |
 | `continueURL` | 整页跳转；不要自己拼 `redirect_uri` |
-| 非零业务码（HTTP 200 + 信封 code） | 展示 `msg`；107004 = 系统未初始化，去 `/install` |
+| 非零业务码（HTTP 200 + 信封 code） | 展示 `msg`；107004 = 系统未初始化，去 `/install`；110019 = 当前登录方式未开放 |
 
 > 可以复用 `@ark-iam/login` 导出的 `oidcLogin` / `oidcSelectTenant` / `oidcChangePassword` / `registerPerson` / `createTenant` / `getLoginConfig` 与类型（`packages/login/src/api.ts`），不用自己写请求层。
 

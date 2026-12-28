@@ -90,6 +90,98 @@ describe('LoginPage', () => {
     expect(apiMock.oidcLogin).toHaveBeenCalledWith({ authRequestID: 'req-1', identifier: 'admin', password: 'secret' })
   })
 
+  it('②b 旧后端未下发 loginMethods → 按全部三项密码组合兼容展示并可登录', async () => {
+    setSearch('authRequestID=req-1')
+    apiMock.getLoginConfig.mockResolvedValue({ allowPersonCreateTenant: false } as OIDCLoginConfigResp)
+    apiMock.oidcLogin.mockResolvedValue({ continueURL: 'https://app/callback?code=ok' } as OIDCLoginResp)
+    const onLoggedIn = vi.fn()
+    render(<LoginPage onLoggedIn={onLoggedIn} />)
+
+    expect(await screen.findByText('用户名 / 邮箱 / 手机号')).toBeTruthy()
+    expect(screen.getByPlaceholderText('请输入用户名')).toBeTruthy()
+
+    fireEvent.change(screen.getByPlaceholderText('请输入用户名'), { target: { value: 'admin' } })
+    fireEvent.change(screen.getByPlaceholderText('请输入密码'), { target: { value: 'secret' } })
+    fireEvent.click(screen.getByRole('button', { name: /登\s*录/ }))
+
+    await waitFor(() => expect(onLoggedIn).toHaveBeenCalledWith('https://app/callback?code=ok'))
+  })
+
+  it('②c 仅开放邮箱 + 密码登录 → label/placeholder 按邮箱展示并提交', async () => {
+    setSearch('authRequestID=req-1')
+    apiMock.getLoginConfig.mockResolvedValue({
+      allowPersonCreateTenant: false,
+      loginMethods: ['email_password'],
+    } as OIDCLoginConfigResp)
+    apiMock.oidcLogin.mockResolvedValue({ continueURL: 'https://app/callback?code=mail' } as OIDCLoginResp)
+    const onLoggedIn = vi.fn()
+    render(<LoginPage onLoggedIn={onLoggedIn} />)
+
+    const identifierInput = await screen.findByPlaceholderText('请输入邮箱')
+    expect(screen.getByText('邮箱')).toBeTruthy()
+    expect(screen.queryByText('用户名 / 邮箱 / 手机号')).toBeNull()
+    expect(screen.queryByPlaceholderText('请输入用户名')).toBeNull()
+
+    fireEvent.change(identifierInput, { target: { value: 'user@example.com' } })
+    fireEvent.change(screen.getByPlaceholderText('请输入密码'), { target: { value: 'secret' } })
+    fireEvent.click(screen.getByRole('button', { name: /登\s*录/ }))
+
+    await waitFor(() => expect(onLoggedIn).toHaveBeenCalledWith('https://app/callback?code=mail'))
+    expect(apiMock.oidcLogin).toHaveBeenCalledWith({
+      authRequestID: 'req-1',
+      identifier: 'user@example.com',
+      password: 'secret',
+    })
+  })
+
+  it('②c2 多类子集 → label/placeholder 按标识类型固定顺序拼接', async () => {
+    setSearch('authRequestID=req-1')
+    apiMock.getLoginConfig.mockResolvedValue({
+      allowPersonCreateTenant: false,
+      // 响应顺序打乱，页面按 username → email → phone 固定顺序归一展示
+      loginMethods: ['phone_password', 'email_password'],
+    } as OIDCLoginConfigResp)
+    render(<LoginPage />)
+
+    expect(await screen.findByPlaceholderText('请输入邮箱 / 手机号')).toBeTruthy()
+    expect(screen.getByText('邮箱 / 手机号')).toBeTruthy()
+    expect(screen.queryByText('用户名 / 邮箱 / 手机号')).toBeNull()
+    expect(screen.queryByPlaceholderText('请输入用户名')).toBeNull()
+  })
+
+  it('②d loginMethods 为空数组 → 展示警告、禁用登录且不发请求', async () => {
+    setSearch('authRequestID=req-1')
+    apiMock.getLoginConfig.mockResolvedValue({
+      allowPersonCreateTenant: false,
+      loginMethods: [],
+    } as OIDCLoginConfigResp)
+    render(<LoginPage />)
+
+    expect(await screen.findByText('当前未开放任何登录方式，请联系管理员')).toBeTruthy()
+    const identifierInput = screen.getByPlaceholderText('当前未开放登录方式') as HTMLInputElement
+    const passwordInput = screen.getByPlaceholderText('请输入密码') as HTMLInputElement
+    const loginButton = screen.getByRole('button', { name: /登\s*录/ }) as HTMLButtonElement
+    expect(identifierInput.disabled).toBe(true)
+    expect(passwordInput.disabled).toBe(true)
+    expect(loginButton.disabled).toBe(true)
+
+    fireEvent.click(loginButton)
+    expect(apiMock.oidcLogin).not.toHaveBeenCalled()
+  })
+
+  it('②e login-config 加载失败 → fail-closed 提示并禁用登录', async () => {
+    setSearch('authRequestID=req-1')
+    apiMock.getLoginConfig.mockRejectedValue(new Error('OIDC server error'))
+    render(<LoginPage />)
+
+    expect(await screen.findByText('加载登录配置失败，请刷新页面重试')).toBeTruthy()
+    const loginButton = screen.getByRole('button', { name: /登\s*录/ }) as HTMLButtonElement
+    expect(loginButton.disabled).toBe(true)
+
+    fireEvent.click(loginButton)
+    expect(apiMock.oidcLogin).not.toHaveBeenCalled()
+  })
+
   it('③ 登录失败时展示后端错误文案', async () => {
     setSearch('authRequestID=req-1')
     apiMock.oidcLogin.mockRejectedValue(new Error('账号或密码错误'))

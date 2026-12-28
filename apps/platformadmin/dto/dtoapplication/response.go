@@ -21,6 +21,7 @@ type ApplicationDetailResp struct {
 	OwnerTenantID           string                            `json:"ownerTenantID"`           // 归属租户 id（owner_type=tenant 时非空；immutable，仅展示）
 	AllowPersonCreateTenant model.AppPersonCreateTenantPolicy `json:"allowPersonCreateTenant"` // 个人是否可自助创建租户(enable/disable)
 	AllowJoinByInvite       model.AppJoinByInvitePolicy       `json:"allowJoinByInvite"`       // 是否允许通过邀请加入租户(enable/disable)
+	LoginMethods            model.LoginMethodList             `json:"loginMethods"`            // 允许的登录方式（组合方式：username_password/email_password/phone_password）
 	RoleTemplate            []model.RoleTemplateItem          `json:"roleTemplate"`            // 应用角色模板（跨系统授权契约值：code + 展示名）
 	CreatedAt               int64                             `json:"createdAt"`               // 创建时间(unix 秒)
 }
@@ -37,6 +38,7 @@ type PageListItem struct {
 	OwnerTenantID           string                            `json:"ownerTenantID"`           // 归属租户 id（owner_type=tenant 时非空；immutable，仅展示）
 	AllowPersonCreateTenant model.AppPersonCreateTenantPolicy `json:"allowPersonCreateTenant"` // 个人是否可自助创建租户(enable/disable)
 	AllowJoinByInvite       model.AppJoinByInvitePolicy       `json:"allowJoinByInvite"`       // 是否允许通过邀请加入租户(enable/disable)
+	LoginMethods            model.LoginMethodList             `json:"loginMethods"`            // 允许的登录方式（组合方式：username_password/email_password/phone_password）
 	RoleTemplate            []model.RoleTemplateItem          `json:"roleTemplate"`            // 应用角色模板（跨系统授权契约值：code + 展示名）
 	CreatedAt               int64                             `json:"createdAt"`               // 创建时间(unix 秒)
 	UpdatedAt               int64                             `json:"updatedAt"`               // 更新时间(unix 秒)

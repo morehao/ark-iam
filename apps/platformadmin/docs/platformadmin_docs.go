@@ -154,6 +154,182 @@ const docTemplateplatformadmin = `{
                 }
             }
         },
+        "/v1/platform/api-resources/{apiResourceID}/scopes": {
+            "get": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API资源"
+                ],
+                "summary": "API 资源 scope 定义列表",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "API资源ID",
+                        "name": "apiResourceID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dtooauthas.APIScopeListResp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API资源"
+                ],
+                "summary": "新增 API 资源 scope 定义",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "API资源ID",
+                        "name": "apiResourceID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "新增 scope",
+                        "name": "req",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dtooauthas.APIScopeCreateReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dtooauthas.APIScopeCreateResp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/platform/api-resources/{apiResourceID}/scopes/{scopeID}": {
+            "put": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API资源"
+                ],
+                "summary": "编辑 / 启停 API 资源 scope（code 不可改；停用收缩已有同意并 version+1）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "API资源ID",
+                        "name": "apiResourceID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "scope ID",
+                        "name": "scopeID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "编辑 scope",
+                        "name": "req",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dtooauthas.APIScopeUpdateReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gincontext.DtoRender"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API资源"
+                ],
+                "summary": "删除 API 资源 scope（同事务从 active grant 移除并 version+1）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "API资源ID",
+                        "name": "apiResourceID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "scope ID",
+                        "name": "scopeID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gincontext.DtoRender"
+                        }
+                    }
+                }
+            }
+        },
         "/v1/platform/application-clients": {
             "get": {
                 "consumes": [
@@ -890,7 +1066,25 @@ const docTemplateplatformadmin = `{
                             "service_account.role_replace",
                             "service_account.delete",
                             "api_resource.create",
-                            "api_resource.update"
+                            "api_resource.update",
+                            "consent.approve",
+                            "consent.deny",
+                            "oauth_grant.revoke",
+                            "oauth_resource.create",
+                            "oauth_resource.update",
+                            "oauth_resource.delete",
+                            "oauth_scope.create",
+                            "oauth_scope.update",
+                            "oauth_scope.delete",
+                            "oauth_trust_domain.create",
+                            "oauth_trust_domain.update",
+                            "oauth_trust_domain.delete",
+                            "oauth_subscription.create",
+                            "oauth_subscription.update",
+                            "oauth_subscription.delete",
+                            "oauth_cimd_policy.create",
+                            "oauth_cimd_policy.update",
+                            "oauth_cimd_policy.delete"
                         ],
                         "type": "string",
                         "x-enum-comments": {
@@ -901,9 +1095,27 @@ const docTemplateplatformadmin = `{
                             "AuditActionApplicationClientCreate": "创建 OAuth 客户端",
                             "AuditActionApplicationClientCreateSecret": "创建 OAuth 客户端密钥",
                             "AuditActionApplicationCreate": "创建应用",
+                            "AuditActionConsentApprove": "同意授权（带新 version）",
+                            "AuditActionConsentDeny": "拒绝授权",
                             "AuditActionInstallationInitialize": "系统首次初始化",
                             "AuditActionLogin": "登录",
                             "AuditActionLogout": "登出",
+                            "AuditActionOAuthCIMDPolicyCreate": "创建 CIMD 旧 OIDC 策略绑定",
+                            "AuditActionOAuthCIMDPolicyDelete": "删除 CIMD 旧 OIDC 策略绑定",
+                            "AuditActionOAuthCIMDPolicyUpdate": "修改 CIMD 旧 OIDC 策略绑定",
+                            "AuditActionOAuthGrantRevoke": "撤销授权",
+                            "AuditActionOAuthResourceCreate": "创建 MCP 资源",
+                            "AuditActionOAuthResourceDelete": "删除 MCP 资源",
+                            "AuditActionOAuthResourceUpdate": "修改 MCP 资源",
+                            "AuditActionOAuthScopeCreate": "创建资源 scope",
+                            "AuditActionOAuthScopeDelete": "删除资源 scope",
+                            "AuditActionOAuthScopeUpdate": "修改资源 scope",
+                            "AuditActionOAuthSubscriptionCreate": "租户订阅资源",
+                            "AuditActionOAuthSubscriptionDelete": "取消租户订阅",
+                            "AuditActionOAuthSubscriptionUpdate": "修改租户订阅",
+                            "AuditActionOAuthTrustDomainCreate": "创建平台信任域",
+                            "AuditActionOAuthTrustDomainDelete": "删除平台信任域",
+                            "AuditActionOAuthTrustDomainUpdate": "修改平台信任域",
                             "AuditActionServiceAccountCredentialCreate": "创建服务账号凭据",
                             "AuditActionServiceAccountCredentialRevoke": "撤销服务账号凭据",
                             "AuditActionServiceAccountDelete": "删除服务账号",
@@ -935,7 +1147,25 @@ const docTemplateplatformadmin = `{
                             "服务账号角色替换",
                             "删除服务账号",
                             "创建 API 资源",
-                            "修改 API 资源"
+                            "修改 API 资源",
+                            "同意授权（带新 version）",
+                            "拒绝授权",
+                            "撤销授权",
+                            "创建 MCP 资源",
+                            "修改 MCP 资源",
+                            "删除 MCP 资源",
+                            "创建资源 scope",
+                            "修改资源 scope",
+                            "删除资源 scope",
+                            "创建平台信任域",
+                            "修改平台信任域",
+                            "删除平台信任域",
+                            "租户订阅资源",
+                            "修改租户订阅",
+                            "取消租户订阅",
+                            "创建 CIMD 旧 OIDC 策略绑定",
+                            "修改 CIMD 旧 OIDC 策略绑定",
+                            "删除 CIMD 旧 OIDC 策略绑定"
                         ],
                         "x-enum-varnames": [
                             "AuditActionLogin",
@@ -957,7 +1187,25 @@ const docTemplateplatformadmin = `{
                             "AuditActionServiceAccountRoleReplace",
                             "AuditActionServiceAccountDelete",
                             "AuditActionAPIResourceCreate",
-                            "AuditActionAPIResourceUpdate"
+                            "AuditActionAPIResourceUpdate",
+                            "AuditActionConsentApprove",
+                            "AuditActionConsentDeny",
+                            "AuditActionOAuthGrantRevoke",
+                            "AuditActionOAuthResourceCreate",
+                            "AuditActionOAuthResourceUpdate",
+                            "AuditActionOAuthResourceDelete",
+                            "AuditActionOAuthScopeCreate",
+                            "AuditActionOAuthScopeUpdate",
+                            "AuditActionOAuthScopeDelete",
+                            "AuditActionOAuthTrustDomainCreate",
+                            "AuditActionOAuthTrustDomainUpdate",
+                            "AuditActionOAuthTrustDomainDelete",
+                            "AuditActionOAuthSubscriptionCreate",
+                            "AuditActionOAuthSubscriptionUpdate",
+                            "AuditActionOAuthSubscriptionDelete",
+                            "AuditActionOAuthCIMDPolicyCreate",
+                            "AuditActionOAuthCIMDPolicyUpdate",
+                            "AuditActionOAuthCIMDPolicyDelete"
                         ],
                         "description": "Action 动作标识（空=不限）；取值白名单见 model.AuditAction*。",
                         "name": "action",
@@ -2163,6 +2411,651 @@ const docTemplateplatformadmin = `{
                 }
             }
         },
+        "/v1/platform/oauth-audit-logs": {
+            "get": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "MCP授权治理"
+                ],
+                "summary": "授权审计列表（consent / deny / revoke / 管理动作；不含原始凭证）",
+                "parameters": [
+                    {
+                        "enum": [
+                            "consent",
+                            "deny",
+                            "revoke",
+                            "admin"
+                        ],
+                        "type": "string",
+                        "x-enum-varnames": [
+                            "OAuthAuditActionTypeConsent",
+                            "OAuthAuditActionTypeDeny",
+                            "OAuthAuditActionTypeRevoke",
+                            "OAuthAuditActionTypeAdmin"
+                        ],
+                        "name": "actionType",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "name": "endTime",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "name": "keyword",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "name": "pageSize",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "name": "startTime",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dtooauthas.OAuthAuditLogListResp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/platform/oauth-cimd-policies": {
+            "get": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "MCP授权治理"
+                ],
+                "summary": "CIMD → 旧 OIDC 显式策略绑定列表（无行/停用即拒绝）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "name": "keyword",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "name": "pageSize",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dtooauthas.CIMDPolicyListResp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "MCP授权治理"
+                ],
+                "summary": "新增 CIMD 策略绑定（复用 application_client 配置，不复制其字段）",
+                "parameters": [
+                    {
+                        "description": "新增策略绑定",
+                        "name": "req",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dtooauthas.CIMDPolicyCreateReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dtooauthas.CIMDPolicyCreateResp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/platform/oauth-cimd-policies/{policyID}": {
+            "get": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "MCP授权治理"
+                ],
+                "summary": "CIMD 策略绑定详情",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "策略绑定ID",
+                        "name": "policyID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dtooauthas.CIMDPolicyItem"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "put": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "MCP授权治理"
+                ],
+                "summary": "编辑 CIMD 策略绑定",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "策略绑定ID",
+                        "name": "policyID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "编辑策略绑定",
+                        "name": "req",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dtooauthas.CIMDPolicyUpdateReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gincontext.DtoRender"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "MCP授权治理"
+                ],
+                "summary": "删除 CIMD 策略绑定（软删后同 client_id 可重建）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "策略绑定ID",
+                        "name": "policyID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gincontext.DtoRender"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/platform/oauth-cimd-policies/{policyID}/status": {
+            "patch": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "MCP授权治理"
+                ],
+                "summary": "启停 CIMD 策略绑定",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "策略绑定ID",
+                        "name": "policyID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "启停策略绑定",
+                        "name": "req",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dtooauthas.CIMDPolicyStatusUpdateReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gincontext.DtoRender"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/platform/oauth-grants/revoke": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "MCP授权治理"
+                ],
+                "summary": "平台兜底撤销（跨租户按条件批量撤销；至少填写一个条件）",
+                "parameters": [
+                    {
+                        "description": "兜底撤销条件",
+                        "name": "req",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dtooauthas.OAuthGrantRevokeReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dtooauthas.OAuthGrantRevokeResp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/platform/oauth-quota": {
+            "get": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "MCP授权治理"
+                ],
+                "summary": "平台授权配额（CIMD 抓取约束 / 每租户资源上限 / 每资源 scope 上限）",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dtooauthas.OAuthQuotaResp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/platform/oauth-trust-domains": {
+            "get": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "MCP授权治理"
+                ],
+                "summary": "平台信任域列表（CIMD 来源 / 资源共享域）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "name": "keyword",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "name": "pageSize",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dtooauthas.TrustDomainListResp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "MCP授权治理"
+                ],
+                "summary": "新增平台信任域（(domain, purpose) 唯一）",
+                "parameters": [
+                    {
+                        "description": "新增信任域",
+                        "name": "req",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dtooauthas.TrustDomainCreateReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dtooauthas.TrustDomainCreateResp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/platform/oauth-trust-domains/{trustDomainID}": {
+            "get": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "MCP授权治理"
+                ],
+                "summary": "平台信任域详情",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "信任域ID",
+                        "name": "trustDomainID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dtooauthas.TrustDomainItem"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "put": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "MCP授权治理"
+                ],
+                "summary": "编辑平台信任域",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "信任域ID",
+                        "name": "trustDomainID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "编辑信任域",
+                        "name": "req",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dtooauthas.TrustDomainUpdateReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gincontext.DtoRender"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "MCP授权治理"
+                ],
+                "summary": "删除平台信任域（软删后同 (domain, purpose) 可重建）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "信任域ID",
+                        "name": "trustDomainID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gincontext.DtoRender"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/platform/oauth-trust-domains/{trustDomainID}/status": {
+            "patch": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "MCP授权治理"
+                ],
+                "summary": "启停平台信任域",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "信任域ID",
+                        "name": "trustDomainID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "启停信任域",
+                        "name": "req",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dtooauthas.TrustDomainStatusUpdateReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gincontext.DtoRender"
+                        }
+                    }
+                }
+            }
+        },
         "/v1/platform/settings": {
             "get": {
                 "consumes": [
@@ -3152,6 +4045,18 @@ const docTemplateplatformadmin = `{
                     "description": "资源展示名",
                     "type": "string"
                 },
+                "resourceKind": {
+                    "description": "ResourceKind 资源种类（api/mcp；缺省 api）",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.APIResourceKind"
+                        }
+                    ]
+                },
+                "scopeCount": {
+                    "description": "ScopeCount 该资源已定义的未删除 scope 数（含停用；列表回显用）",
+                    "type": "integer"
+                },
                 "status": {
                     "description": "状态",
                     "allOf": [
@@ -3163,6 +4068,14 @@ const docTemplateplatformadmin = `{
                 "updatedAt": {
                     "description": "更新时间(unix秒)",
                     "type": "integer"
+                },
+                "verificationStatus": {
+                    "description": "VerificationStatus 域名控制权验证状态（pending/verified/failed）",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.APIResourceVerificationStatus"
+                        }
+                    ]
                 }
             }
         },
@@ -3248,6 +4161,13 @@ const docTemplateplatformadmin = `{
                 "homepageUrl": {
                     "description": "应用主页",
                     "type": "string"
+                },
+                "loginMethods": {
+                    "description": "LoginMethods 允许的登录方式（组合方式：username_password/email_password/phone_password；当前仅密码登录）：\n省略/null 表示全部允许，[] 表示全部关闭。",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/model.LoginMethod"
+                    }
                 },
                 "logoUrl": {
                     "description": "应用logo",
@@ -3341,6 +4261,13 @@ const docTemplateplatformadmin = `{
                 "homepageUrl": {
                     "description": "应用主页",
                     "type": "string"
+                },
+                "loginMethods": {
+                    "description": "允许的登录方式（组合方式：username_password/email_password/phone_password）",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/model.LoginMethod"
+                    }
                 },
                 "logoUrl": {
                     "description": "应用logo",
@@ -3438,6 +4365,13 @@ const docTemplateplatformadmin = `{
                     "description": "应用主页",
                     "type": "string"
                 },
+                "loginMethods": {
+                    "description": "LoginMethods 允许的登录方式（组合方式：username_password/email_password/phone_password；当前仅密码登录）：\nnull 表示不修改，[] 表示全部关闭。",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/model.LoginMethod"
+                    }
+                },
                 "logoUrl": {
                     "description": "应用logo",
                     "type": "string"
@@ -3510,6 +4444,13 @@ const docTemplateplatformadmin = `{
                     "description": "应用描述",
                     "type": "string"
                 },
+                "loginMethods": {
+                    "description": "允许的登录方式（组合方式：username_password/email_password/phone_password）",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/model.LoginMethod"
+                    }
+                },
                 "name": {
                     "description": "应用名称",
                     "type": "string"
@@ -3570,6 +4511,14 @@ const docTemplateplatformadmin = `{
                 "accessTokenTTL": {
                     "description": "访问令牌有效期(秒)",
                     "type": "integer"
+                },
+                "allowResourceAuthorization": {
+                    "description": "AllowResourceAuthorization 是否允许发起 MCP 资源委托授权（enable/disable，留空按 disable）。\n字段落 iam_application_client.allow_resource_authorization；旧 OIDC flow 不受该列影响。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.ClientResourceAuthorizationPolicy"
+                        }
+                    ]
                 },
                 "allowedOrigins": {
                     "description": "CORS白名单",
@@ -3698,6 +4647,14 @@ const docTemplateplatformadmin = `{
                 "accessTokenTTL": {
                     "description": "访问令牌有效期(秒)",
                     "type": "integer"
+                },
+                "allowResourceAuthorization": {
+                    "description": "AllowResourceAuthorization 是否允许发起 MCP 资源委托授权（enable/disable）",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.ClientResourceAuthorizationPolicy"
+                        }
+                    ]
                 },
                 "allowedOrigins": {
                     "description": "CORS白名单",
@@ -3854,6 +4811,14 @@ const docTemplateplatformadmin = `{
                     "description": "访问令牌有效期(秒)",
                     "type": "integer"
                 },
+                "allowResourceAuthorization": {
+                    "description": "AllowResourceAuthorization 是否允许发起 MCP 资源委托授权（enable/disable，留空表示不修改）。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.ClientResourceAuthorizationPolicy"
+                        }
+                    ]
+                },
                 "allowedOrigins": {
                     "description": "CORS白名单",
                     "type": "array",
@@ -3969,6 +4934,14 @@ const docTemplateplatformadmin = `{
         "dtoapplicationclient.PageListItem": {
             "type": "object",
             "properties": {
+                "allowResourceAuthorization": {
+                    "description": "是否允许发起 MCP 资源委托授权",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.ClientResourceAuthorizationPolicy"
+                        }
+                    ]
+                },
                 "appID": {
                     "description": "所属应用ID",
                     "type": "string"
@@ -4806,6 +5779,428 @@ const docTemplateplatformadmin = `{
                 }
             }
         },
+        "dtooauthas.APIScopeCreateReq": {
+            "type": "object",
+            "required": [
+                "code"
+            ],
+            "properties": {
+                "code": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "operator": {
+                    "$ref": "#/definitions/objidentity.Operator"
+                }
+            }
+        },
+        "dtooauthas.APIScopeCreateResp": {
+            "type": "object",
+            "properties": {
+                "scopeID": {
+                    "type": "string"
+                }
+            }
+        },
+        "dtooauthas.APIScopeItem": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string"
+                },
+                "createdAt": {
+                    "type": "integer"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "resourceID": {
+                    "type": "string"
+                },
+                "scopeID": {
+                    "type": "string"
+                },
+                "status": {
+                    "$ref": "#/definitions/model.APIResourceScopeStatus"
+                },
+                "updatedAt": {
+                    "type": "integer"
+                }
+            }
+        },
+        "dtooauthas.APIScopeListResp": {
+            "type": "object",
+            "properties": {
+                "list": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dtooauthas.APIScopeItem"
+                    }
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "dtooauthas.APIScopeUpdateReq": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "operator": {
+                    "$ref": "#/definitions/objidentity.Operator"
+                },
+                "status": {
+                    "$ref": "#/definitions/model.APIResourceScopeStatus"
+                }
+            }
+        },
+        "dtooauthas.CIMDPolicyCreateReq": {
+            "type": "object",
+            "required": [
+                "applicationClientID",
+                "clientID"
+            ],
+            "properties": {
+                "applicationClientID": {
+                    "type": "string"
+                },
+                "clientID": {
+                    "type": "string"
+                },
+                "operator": {
+                    "$ref": "#/definitions/objidentity.Operator"
+                }
+            }
+        },
+        "dtooauthas.CIMDPolicyCreateResp": {
+            "type": "object",
+            "properties": {
+                "policyID": {
+                    "type": "string"
+                }
+            }
+        },
+        "dtooauthas.CIMDPolicyItem": {
+            "type": "object",
+            "properties": {
+                "applicationClientID": {
+                    "type": "string"
+                },
+                "applicationClientName": {
+                    "type": "string"
+                },
+                "clientID": {
+                    "type": "string"
+                },
+                "createdAt": {
+                    "type": "integer"
+                },
+                "createdBy": {
+                    "type": "string"
+                },
+                "policyID": {
+                    "type": "string"
+                },
+                "status": {
+                    "$ref": "#/definitions/model.OAuthCIMDPolicyStatus"
+                },
+                "updatedAt": {
+                    "type": "integer"
+                }
+            }
+        },
+        "dtooauthas.CIMDPolicyListResp": {
+            "type": "object",
+            "properties": {
+                "list": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dtooauthas.CIMDPolicyItem"
+                    }
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "dtooauthas.CIMDPolicyStatusUpdateReq": {
+            "type": "object",
+            "required": [
+                "status"
+            ],
+            "properties": {
+                "operator": {
+                    "$ref": "#/definitions/objidentity.Operator"
+                },
+                "status": {
+                    "$ref": "#/definitions/model.OAuthCIMDPolicyStatus"
+                }
+            }
+        },
+        "dtooauthas.CIMDPolicyUpdateReq": {
+            "type": "object",
+            "properties": {
+                "applicationClientID": {
+                    "type": "string"
+                },
+                "clientID": {
+                    "type": "string"
+                },
+                "operator": {
+                    "$ref": "#/definitions/objidentity.Operator"
+                }
+            }
+        },
+        "dtooauthas.OAuthAuditActionType": {
+            "type": "string",
+            "enum": [
+                "consent",
+                "deny",
+                "revoke",
+                "admin"
+            ],
+            "x-enum-varnames": [
+                "OAuthAuditActionTypeConsent",
+                "OAuthAuditActionTypeDeny",
+                "OAuthAuditActionTypeRevoke",
+                "OAuthAuditActionTypeAdmin"
+            ]
+        },
+        "dtooauthas.OAuthAuditActorRole": {
+            "type": "string",
+            "enum": [
+                "user",
+                "tenant_admin",
+                "platform_admin",
+                "system"
+            ],
+            "x-enum-varnames": [
+                "OAuthAuditActorRoleUser",
+                "OAuthAuditActorRoleTenantAdmin",
+                "OAuthAuditActorRolePlatformAdmin",
+                "OAuthAuditActorRoleSystem"
+            ]
+        },
+        "dtooauthas.OAuthAuditLogItem": {
+            "type": "object",
+            "properties": {
+                "actionType": {
+                    "$ref": "#/definitions/dtooauthas.OAuthAuditActionType"
+                },
+                "actorName": {
+                    "type": "string"
+                },
+                "actorRole": {
+                    "$ref": "#/definitions/dtooauthas.OAuthAuditActorRole"
+                },
+                "auditLogID": {
+                    "type": "string"
+                },
+                "createdAt": {
+                    "type": "integer"
+                },
+                "detail": {
+                    "type": "string"
+                },
+                "target": {
+                    "type": "string"
+                },
+                "tenantName": {
+                    "type": "string"
+                }
+            }
+        },
+        "dtooauthas.OAuthAuditLogListResp": {
+            "type": "object",
+            "properties": {
+                "list": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dtooauthas.OAuthAuditLogItem"
+                    }
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "dtooauthas.OAuthGrantRevokeReq": {
+            "type": "object",
+            "properties": {
+                "clientID": {
+                    "type": "string"
+                },
+                "operator": {
+                    "$ref": "#/definitions/objidentity.Operator"
+                },
+                "personID": {
+                    "type": "string"
+                },
+                "resourceID": {
+                    "type": "string"
+                },
+                "tenantID": {
+                    "type": "string"
+                }
+            }
+        },
+        "dtooauthas.OAuthGrantRevokeResp": {
+            "type": "object",
+            "properties": {
+                "revokedGrants": {
+                    "type": "integer"
+                },
+                "revokedRefreshTokens": {
+                    "type": "integer"
+                }
+            }
+        },
+        "dtooauthas.OAuthQuotaResp": {
+            "type": "object",
+            "properties": {
+                "cimdFetchRatePerMinute": {
+                    "type": "integer"
+                },
+                "cimdFetchTimeoutSeconds": {
+                    "type": "integer"
+                },
+                "cimdMaxDocumentBytes": {
+                    "type": "integer"
+                },
+                "maxResourcesPerTenant": {
+                    "type": "integer"
+                },
+                "maxScopesPerResource": {
+                    "type": "integer"
+                }
+            }
+        },
+        "dtooauthas.TrustDomainCreateReq": {
+            "type": "object",
+            "required": [
+                "domain",
+                "purpose"
+            ],
+            "properties": {
+                "domain": {
+                    "type": "string"
+                },
+                "note": {
+                    "type": "string"
+                },
+                "operator": {
+                    "$ref": "#/definitions/objidentity.Operator"
+                },
+                "purpose": {
+                    "$ref": "#/definitions/model.OAuthTrustDomainPurpose"
+                },
+                "verifiedBy": {
+                    "type": "string"
+                }
+            }
+        },
+        "dtooauthas.TrustDomainCreateResp": {
+            "type": "object",
+            "properties": {
+                "trustDomainID": {
+                    "type": "string"
+                }
+            }
+        },
+        "dtooauthas.TrustDomainItem": {
+            "type": "object",
+            "properties": {
+                "createdAt": {
+                    "type": "integer"
+                },
+                "domain": {
+                    "type": "string"
+                },
+                "note": {
+                    "type": "string"
+                },
+                "purpose": {
+                    "$ref": "#/definitions/model.OAuthTrustDomainPurpose"
+                },
+                "status": {
+                    "$ref": "#/definitions/model.OAuthTrustDomainStatus"
+                },
+                "trustDomainID": {
+                    "type": "string"
+                },
+                "updatedAt": {
+                    "type": "integer"
+                },
+                "verifiedBy": {
+                    "type": "string"
+                }
+            }
+        },
+        "dtooauthas.TrustDomainListResp": {
+            "type": "object",
+            "properties": {
+                "list": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dtooauthas.TrustDomainItem"
+                    }
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "dtooauthas.TrustDomainStatusUpdateReq": {
+            "type": "object",
+            "required": [
+                "status"
+            ],
+            "properties": {
+                "operator": {
+                    "$ref": "#/definitions/objidentity.Operator"
+                },
+                "status": {
+                    "$ref": "#/definitions/model.OAuthTrustDomainStatus"
+                }
+            }
+        },
+        "dtooauthas.TrustDomainUpdateReq": {
+            "type": "object",
+            "required": [
+                "domain",
+                "purpose"
+            ],
+            "properties": {
+                "domain": {
+                    "type": "string"
+                },
+                "note": {
+                    "type": "string"
+                },
+                "operator": {
+                    "$ref": "#/definitions/objidentity.Operator"
+                },
+                "purpose": {
+                    "$ref": "#/definitions/model.OAuthTrustDomainPurpose"
+                },
+                "verifiedBy": {
+                    "type": "string"
+                }
+            }
+        },
         "dtopermission.MenuDetailResp": {
             "type": "object",
             "required": [
@@ -5487,6 +6882,13 @@ const docTemplateplatformadmin = `{
                     "description": "Issuer D 租户派生缓存 issuer（active 时 = active primary host 派生）；S/平台为空。只读回显。",
                     "type": "string"
                 },
+                "loginMethods": {
+                    "description": "LoginMethods 登录方式配置（组合方式 username_password/email_password/phone_password；当前仅密码登录）：D（dedicated）租户专用，\n请求 issuer 命中该租户 issuer 时与申请应用级策略取交集；shared 租户不可配置（传非 nil 被拒），\n出参恒为全部允许。\n创建/更新省略（null）分别表示按默认全部允许 / 不修改；显式 [] 表示关闭全部登录方式。",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/model.LoginMethod"
+                    }
+                },
                 "name": {
                     "description": "租户名称",
                     "type": "string"
@@ -5577,6 +6979,13 @@ const docTemplateplatformadmin = `{
                     "description": "Issuer D 租户派生缓存 issuer（active 时 = active primary host 派生）；S/平台为空。只读回显。",
                     "type": "string"
                 },
+                "loginMethods": {
+                    "description": "LoginMethods 登录方式配置（组合方式 username_password/email_password/phone_password；当前仅密码登录）：D（dedicated）租户专用，\n请求 issuer 命中该租户 issuer 时与申请应用级策略取交集；shared 租户不可配置（传非 nil 被拒），\n出参恒为全部允许。\n创建/更新省略（null）分别表示按默认全部允许 / 不修改；显式 [] 表示关闭全部登录方式。",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/model.LoginMethod"
+                    }
+                },
                 "name": {
                     "description": "租户名称",
                     "type": "string"
@@ -5645,6 +7054,13 @@ const docTemplateplatformadmin = `{
                 "issuer": {
                     "description": "Issuer D 租户派生缓存 issuer（active 时 = active primary host 派生）；S/平台为空。只读回显。",
                     "type": "string"
+                },
+                "loginMethods": {
+                    "description": "LoginMethods 登录方式配置（组合方式 username_password/email_password/phone_password；当前仅密码登录）：D（dedicated）租户专用，\n请求 issuer 命中该租户 issuer 时与申请应用级策略取交集；shared 租户不可配置（传非 nil 被拒），\n出参恒为全部允许。\n创建/更新省略（null）分别表示按默认全部允许 / 不修改；显式 [] 表示关闭全部登录方式。",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/model.LoginMethod"
+                    }
                 },
                 "name": {
                     "description": "租户名称",
@@ -5722,6 +7138,13 @@ const docTemplateplatformadmin = `{
                 "issuer": {
                     "description": "Issuer D 租户派生缓存 issuer（active 时 = active primary host 派生）；S/平台为空。只读回显。",
                     "type": "string"
+                },
+                "loginMethods": {
+                    "description": "LoginMethods 登录方式配置（组合方式 username_password/email_password/phone_password；当前仅密码登录）：D（dedicated）租户专用，\n请求 issuer 命中该租户 issuer 时与申请应用级策略取交集；shared 租户不可配置（传非 nil 被拒），\n出参恒为全部允许。\n创建/更新省略（null）分别表示按默认全部允许 / 不修改；显式 [] 表示关闭全部登录方式。",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/model.LoginMethod"
+                    }
                 },
                 "name": {
                     "description": "租户名称",
@@ -6013,6 +7436,28 @@ const docTemplateplatformadmin = `{
                 }
             }
         },
+        "model.APIResourceKind": {
+            "type": "string",
+            "enum": [
+                "api",
+                "mcp"
+            ],
+            "x-enum-varnames": [
+                "APIResourceKindAPI",
+                "APIResourceKindMCP"
+            ]
+        },
+        "model.APIResourceScopeStatus": {
+            "type": "string",
+            "enum": [
+                "enable",
+                "disable"
+            ],
+            "x-enum-varnames": [
+                "APIResourceScopeStatusEnable",
+                "APIResourceScopeStatusDisable"
+            ]
+        },
         "model.APIResourceStatus": {
             "type": "string",
             "enum": [
@@ -6022,6 +7467,19 @@ const docTemplateplatformadmin = `{
             "x-enum-varnames": [
                 "APIResourceStatusEnable",
                 "APIResourceStatusDisable"
+            ]
+        },
+        "model.APIResourceVerificationStatus": {
+            "type": "string",
+            "enum": [
+                "pending",
+                "verified",
+                "failed"
+            ],
+            "x-enum-varnames": [
+                "APIResourceVerificationStatusPending",
+                "APIResourceVerificationStatusVerified",
+                "APIResourceVerificationStatusFailed"
             ]
         },
         "model.AppJoinByInvitePolicy": {
@@ -6163,7 +7621,25 @@ const docTemplateplatformadmin = `{
                 "service_account.role_replace",
                 "service_account.delete",
                 "api_resource.create",
-                "api_resource.update"
+                "api_resource.update",
+                "consent.approve",
+                "consent.deny",
+                "oauth_grant.revoke",
+                "oauth_resource.create",
+                "oauth_resource.update",
+                "oauth_resource.delete",
+                "oauth_scope.create",
+                "oauth_scope.update",
+                "oauth_scope.delete",
+                "oauth_trust_domain.create",
+                "oauth_trust_domain.update",
+                "oauth_trust_domain.delete",
+                "oauth_subscription.create",
+                "oauth_subscription.update",
+                "oauth_subscription.delete",
+                "oauth_cimd_policy.create",
+                "oauth_cimd_policy.update",
+                "oauth_cimd_policy.delete"
             ],
             "x-enum-comments": {
                 "AuditActionAPIResourceCreate": "创建 API 资源",
@@ -6173,9 +7649,27 @@ const docTemplateplatformadmin = `{
                 "AuditActionApplicationClientCreate": "创建 OAuth 客户端",
                 "AuditActionApplicationClientCreateSecret": "创建 OAuth 客户端密钥",
                 "AuditActionApplicationCreate": "创建应用",
+                "AuditActionConsentApprove": "同意授权（带新 version）",
+                "AuditActionConsentDeny": "拒绝授权",
                 "AuditActionInstallationInitialize": "系统首次初始化",
                 "AuditActionLogin": "登录",
                 "AuditActionLogout": "登出",
+                "AuditActionOAuthCIMDPolicyCreate": "创建 CIMD 旧 OIDC 策略绑定",
+                "AuditActionOAuthCIMDPolicyDelete": "删除 CIMD 旧 OIDC 策略绑定",
+                "AuditActionOAuthCIMDPolicyUpdate": "修改 CIMD 旧 OIDC 策略绑定",
+                "AuditActionOAuthGrantRevoke": "撤销授权",
+                "AuditActionOAuthResourceCreate": "创建 MCP 资源",
+                "AuditActionOAuthResourceDelete": "删除 MCP 资源",
+                "AuditActionOAuthResourceUpdate": "修改 MCP 资源",
+                "AuditActionOAuthScopeCreate": "创建资源 scope",
+                "AuditActionOAuthScopeDelete": "删除资源 scope",
+                "AuditActionOAuthScopeUpdate": "修改资源 scope",
+                "AuditActionOAuthSubscriptionCreate": "租户订阅资源",
+                "AuditActionOAuthSubscriptionDelete": "取消租户订阅",
+                "AuditActionOAuthSubscriptionUpdate": "修改租户订阅",
+                "AuditActionOAuthTrustDomainCreate": "创建平台信任域",
+                "AuditActionOAuthTrustDomainDelete": "删除平台信任域",
+                "AuditActionOAuthTrustDomainUpdate": "修改平台信任域",
                 "AuditActionServiceAccountCredentialCreate": "创建服务账号凭据",
                 "AuditActionServiceAccountCredentialRevoke": "撤销服务账号凭据",
                 "AuditActionServiceAccountDelete": "删除服务账号",
@@ -6207,7 +7701,25 @@ const docTemplateplatformadmin = `{
                 "服务账号角色替换",
                 "删除服务账号",
                 "创建 API 资源",
-                "修改 API 资源"
+                "修改 API 资源",
+                "同意授权（带新 version）",
+                "拒绝授权",
+                "撤销授权",
+                "创建 MCP 资源",
+                "修改 MCP 资源",
+                "删除 MCP 资源",
+                "创建资源 scope",
+                "修改资源 scope",
+                "删除资源 scope",
+                "创建平台信任域",
+                "修改平台信任域",
+                "删除平台信任域",
+                "租户订阅资源",
+                "修改租户订阅",
+                "取消租户订阅",
+                "创建 CIMD 旧 OIDC 策略绑定",
+                "修改 CIMD 旧 OIDC 策略绑定",
+                "删除 CIMD 旧 OIDC 策略绑定"
             ],
             "x-enum-varnames": [
                 "AuditActionLogin",
@@ -6229,7 +7741,25 @@ const docTemplateplatformadmin = `{
                 "AuditActionServiceAccountRoleReplace",
                 "AuditActionServiceAccountDelete",
                 "AuditActionAPIResourceCreate",
-                "AuditActionAPIResourceUpdate"
+                "AuditActionAPIResourceUpdate",
+                "AuditActionConsentApprove",
+                "AuditActionConsentDeny",
+                "AuditActionOAuthGrantRevoke",
+                "AuditActionOAuthResourceCreate",
+                "AuditActionOAuthResourceUpdate",
+                "AuditActionOAuthResourceDelete",
+                "AuditActionOAuthScopeCreate",
+                "AuditActionOAuthScopeUpdate",
+                "AuditActionOAuthScopeDelete",
+                "AuditActionOAuthTrustDomainCreate",
+                "AuditActionOAuthTrustDomainUpdate",
+                "AuditActionOAuthTrustDomainDelete",
+                "AuditActionOAuthSubscriptionCreate",
+                "AuditActionOAuthSubscriptionUpdate",
+                "AuditActionOAuthSubscriptionDelete",
+                "AuditActionOAuthCIMDPolicyCreate",
+                "AuditActionOAuthCIMDPolicyUpdate",
+                "AuditActionOAuthCIMDPolicyDelete"
             ]
         },
         "model.AuditResult": {
@@ -6264,19 +7794,31 @@ const docTemplateplatformadmin = `{
                 "service_account_credential",
                 "service_account_scope",
                 "service_account",
-                "api_resource"
+                "api_resource",
+                "oauth_grant",
+                "api_resource_scope",
+                "oauth_cimd_client",
+                "oauth_trust_domain",
+                "tenant_api_resource",
+                "oauth_cimd_policy"
             ],
             "x-enum-comments": {
                 "AuditTargetTypeAPIKey": "API Key",
                 "AuditTargetTypeAPIResource": "API 资源",
+                "AuditTargetTypeAPIResourceScope": "资源 scope 定义",
                 "AuditTargetTypeApplication": "应用",
                 "AuditTargetTypeApplicationClient": "应用客户端",
                 "AuditTargetTypeInstallation": "系统初始化（无租户/账号前的事件）",
+                "AuditTargetTypeOAuthCIMDClient": "CIMD 客户端缓存",
+                "AuditTargetTypeOAuthCIMDPolicy": "CIMD 旧 OIDC 策略绑定",
+                "AuditTargetTypeOAuthGrant": "授权（同意）记录",
+                "AuditTargetTypeOAuthTrustDomain": "平台信任域",
                 "AuditTargetTypePerson": "自然人",
                 "AuditTargetTypeServiceAccount": "服务账号",
                 "AuditTargetTypeServiceAccountCredential": "服务账号凭据",
                 "AuditTargetTypeServiceAccountScope": "服务账号 scope 授权",
                 "AuditTargetTypeTenant": "租户",
+                "AuditTargetTypeTenantAPIResource": "租户资源订阅",
                 "AuditTargetTypeUser": "租户成员"
             },
             "x-enum-descriptions": [
@@ -6290,7 +7832,13 @@ const docTemplateplatformadmin = `{
                 "服务账号凭据",
                 "服务账号 scope 授权",
                 "服务账号",
-                "API 资源"
+                "API 资源",
+                "授权（同意）记录",
+                "资源 scope 定义",
+                "CIMD 客户端缓存",
+                "平台信任域",
+                "租户资源订阅",
+                "CIMD 旧 OIDC 策略绑定"
             ],
             "x-enum-varnames": [
                 "AuditTargetTypePerson",
@@ -6303,7 +7851,13 @@ const docTemplateplatformadmin = `{
                 "AuditTargetTypeServiceAccountCredential",
                 "AuditTargetTypeServiceAccountScope",
                 "AuditTargetTypeServiceAccount",
-                "AuditTargetTypeAPIResource"
+                "AuditTargetTypeAPIResource",
+                "AuditTargetTypeOAuthGrant",
+                "AuditTargetTypeAPIResourceScope",
+                "AuditTargetTypeOAuthCIMDClient",
+                "AuditTargetTypeOAuthTrustDomain",
+                "AuditTargetTypeTenantAPIResource",
+                "AuditTargetTypeOAuthCIMDPolicy"
             ]
         },
         "model.ClientAuthTimeClaimPolicy": {
@@ -6326,6 +7880,17 @@ const docTemplateplatformadmin = `{
             "x-enum-varnames": [
                 "ClientPKCEPolicyEnable",
                 "ClientPKCEPolicyDisable"
+            ]
+        },
+        "model.ClientResourceAuthorizationPolicy": {
+            "type": "string",
+            "enum": [
+                "enable",
+                "disable"
+            ],
+            "x-enum-varnames": [
+                "ClientResourceAuthorizationPolicyEnable",
+                "ClientResourceAuthorizationPolicyDisable"
             ]
         },
         "model.ConnectorAutoCreateUserFlag": {
@@ -6658,6 +8223,29 @@ const docTemplateplatformadmin = `{
                 "GrantTypeRefreshToken"
             ]
         },
+        "model.LoginMethod": {
+            "type": "string",
+            "enum": [
+                "username_password",
+                "email_password",
+                "phone_password"
+            ],
+            "x-enum-comments": {
+                "LoginMethodEmailPassword": "邮箱 + 密码",
+                "LoginMethodPhonePassword": "手机号 + 密码",
+                "LoginMethodUsernamePassword": "用户名 + 密码"
+            },
+            "x-enum-descriptions": [
+                "用户名 + 密码",
+                "邮箱 + 密码",
+                "手机号 + 密码"
+            ],
+            "x-enum-varnames": [
+                "LoginMethodUsernamePassword",
+                "LoginMethodEmailPassword",
+                "LoginMethodPhonePassword"
+            ]
+        },
         "model.MenuExternalLinkFlag": {
             "type": "string",
             "enum": [
@@ -6754,6 +8342,47 @@ const docTemplateplatformadmin = `{
                 "MenuVisibilityPublic",
                 "MenuVisibilityMember",
                 "MenuVisibilityAdmin"
+            ]
+        },
+        "model.OAuthCIMDPolicyStatus": {
+            "type": "string",
+            "enum": [
+                "enable",
+                "disable"
+            ],
+            "x-enum-varnames": [
+                "OAuthCIMDPolicyStatusEnable",
+                "OAuthCIMDPolicyStatusDisable"
+            ]
+        },
+        "model.OAuthTrustDomainPurpose": {
+            "type": "string",
+            "enum": [
+                "cimd",
+                "resource"
+            ],
+            "x-enum-comments": {
+                "OAuthTrustDomainPurposeCIMD": "CIMD 来源域",
+                "OAuthTrustDomainPurposeResource": "资源共享域"
+            },
+            "x-enum-descriptions": [
+                "CIMD 来源域",
+                "资源共享域"
+            ],
+            "x-enum-varnames": [
+                "OAuthTrustDomainPurposeCIMD",
+                "OAuthTrustDomainPurposeResource"
+            ]
+        },
+        "model.OAuthTrustDomainStatus": {
+            "type": "string",
+            "enum": [
+                "enable",
+                "disable"
+            ],
+            "x-enum-varnames": [
+                "OAuthTrustDomainStatusEnable",
+                "OAuthTrustDomainStatusDisable"
             ]
         },
         "model.RoleCode": {

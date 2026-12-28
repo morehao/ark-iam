@@ -6,11 +6,12 @@ import type { ApplicationItem } from '@ark-iam/types'
 const mockGetApplicationPageList = vi.fn()
 const mockCreateApplication = vi.fn()
 const mockUpdateApplication = vi.fn()
+const mockGetApplicationDetail = vi.fn()
 const mockGetTenantPageList = vi.fn()
 vi.mock('@ark-iam/api', () => ({
   createApplication: (...args: unknown[]) => mockCreateApplication(...args),
   deleteApplication: vi.fn(),
-  getApplicationDetail: vi.fn(),
+  getApplicationDetail: (...args: unknown[]) => mockGetApplicationDetail(...args),
   getApplicationPageList: (...args: unknown[]) => mockGetApplicationPageList(...args),
   getTenantPageList: (...args: unknown[]) => mockGetTenantPageList(...args),
   updateApplication: (...args: unknown[]) => mockUpdateApplication(...args),
@@ -43,6 +44,7 @@ beforeEach(() => {
   mockGetApplicationPageList.mockReset().mockResolvedValue({ list: applications, total: applications.length })
   mockCreateApplication.mockReset().mockResolvedValue({ appID: 'app-2', code: 'my_app' })
   mockUpdateApplication.mockReset().mockResolvedValue(undefined)
+  mockGetApplicationDetail.mockReset().mockResolvedValue(applications[0])
   mockGetTenantPageList.mockReset().mockResolvedValue({
     list: [{ tenantID: 't-1', name: '测试租户' }],
     total: 1,
@@ -336,5 +338,114 @@ describe('归属租户', () => {
     expect(screen.getByText('归属不可修改')).toBeInTheDocument()
     // 编辑态不出现「选择归属租户」占位（无选择器）
     expect(screen.queryByText('选择归属租户')).not.toBeInTheDocument()
+  })
+})
+
+describe('登录方式配置', () => {
+  it('新建应用默认勾选全部三项并随创建提交', async () => {
+    render(<ApplicationList />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /新建应用/ }))
+    const codeInput = await screen.findByPlaceholderText('唯一编码，如 iam_web')
+    const nameInput = screen.getByPlaceholderText('应用名称')
+    fireEvent.change(codeInput, { target: { value: 'my_app' } })
+    fireEvent.change(nameInput, { target: { value: '测试应用' } })
+    fireEvent.mouseDown(await screen.findByText('选择归属租户'))
+    fireEvent.click(await screen.findByTitle('测试租户'))
+
+    expect(screen.getByRole('checkbox', { name: '用户名 + 密码' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '邮箱 + 密码' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '手机号 + 密码' })).toBeChecked()
+
+    const modal = document.querySelector('.ant-modal') as HTMLElement
+    fireEvent.click(modal.querySelector('.ant-modal-footer .ant-btn-primary') as HTMLElement)
+
+    await waitFor(() =>
+      expect(mockCreateApplication).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code: 'my_app',
+          loginMethods: ['username_password', 'email_password', 'phone_password'],
+        }),
+      ),
+    )
+  })
+
+  it('编辑时回显 loginMethods 子集，提交按固定顺序归一', async () => {
+    mockGetApplicationPageList.mockResolvedValue({
+      list: [{ ...applications[0], appID: 'app-mail', loginMethods: ['email_password'] }],
+      total: 1,
+    })
+    render(<ApplicationList />)
+
+    fireEvent.click(await screen.findByText('编辑'))
+    const usernameCheckbox = (await screen.findByRole('checkbox', { name: '用户名 + 密码' })) as HTMLInputElement
+    const emailCheckbox = screen.getByRole('checkbox', { name: '邮箱 + 密码' }) as HTMLInputElement
+    const phoneCheckbox = screen.getByRole('checkbox', { name: '手机号 + 密码' }) as HTMLInputElement
+    expect(usernameCheckbox).not.toBeChecked()
+    expect(emailCheckbox).toBeChecked()
+    expect(phoneCheckbox).not.toBeChecked()
+
+    // 再勾选用户名 + 密码，提交时按 username_password → email_password 固定顺序归一
+    fireEvent.click(usernameCheckbox)
+    const modal = document.querySelector('.ant-modal') as HTMLElement
+    fireEvent.click(modal.querySelector('.ant-modal-footer .ant-btn-primary') as HTMLElement)
+
+    await waitFor(() =>
+      expect(mockUpdateApplication).toHaveBeenCalledWith(
+        expect.objectContaining({
+          appID: 'app-mail',
+          loginMethods: ['username_password', 'email_password'],
+        }),
+      ),
+    )
+  })
+
+  it('编辑旧后端缺失 loginMethods 的记录时默认全选并提交全部三项', async () => {
+    render(<ApplicationList />)
+
+    fireEvent.click(await screen.findByText('编辑'))
+    expect(await screen.findByRole('checkbox', { name: '用户名 + 密码' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '邮箱 + 密码' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '手机号 + 密码' })).toBeChecked()
+
+    const modal = document.querySelector('.ant-modal') as HTMLElement
+    fireEvent.click(modal.querySelector('.ant-modal-footer .ant-btn-primary') as HTMLElement)
+
+    await waitFor(() =>
+      expect(mockUpdateApplication).toHaveBeenCalledWith(
+        expect.objectContaining({
+          appID: 'app-1',
+          loginMethods: ['username_password', 'email_password', 'phone_password'],
+        }),
+      ),
+    )
+  })
+
+  it('详情 Drawer 按中文标签展示登录方式', async () => {
+    const appWithMethods: ApplicationItem = {
+      ...applications[0],
+      appID: 'app-methods',
+      loginMethods: ['username_password', 'email_password'],
+    }
+    mockGetApplicationPageList.mockResolvedValue({ list: [appWithMethods], total: 1 })
+    mockGetApplicationDetail.mockResolvedValue(appWithMethods)
+    render(<ApplicationList />)
+
+    fireEvent.click(await screen.findByText('平台管理后台'))
+    expect(await screen.findByText('用户名 + 密码 / 邮箱 + 密码')).toBeInTheDocument()
+  })
+
+  it('详情 Drawer 对空登录方式展示「未开放任何登录方式」', async () => {
+    const appWithNoMethods: ApplicationItem = {
+      ...applications[0],
+      appID: 'app-no-methods',
+      loginMethods: [],
+    }
+    mockGetApplicationPageList.mockResolvedValue({ list: [appWithNoMethods], total: 1 })
+    mockGetApplicationDetail.mockResolvedValue(appWithNoMethods)
+    render(<ApplicationList />)
+
+    fireEvent.click(await screen.findByText('平台管理后台'))
+    expect(await screen.findByText('未开放任何登录方式')).toBeInTheDocument()
   })
 })

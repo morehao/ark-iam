@@ -7,8 +7,15 @@ import { adminDirectLogin } from '../helpers/oidc-helpers';
  *
  * 定位：不引入自定义域 DNS/证书，只复用既有 e2e 栈（gateway :8100 + login-web :4000 +
  * platform-admin-web :4001），用**真实浏览器登录拿 token → 同一 token 调真实后端域名 REST**
- * 的方式跑通 D 租户域名主链路：新建 D（provisioning + primary draft）→ verify → tls_ready →
- * activate（tenant active + issuer 派生）→ offboard（tenant suspended + primary disabled）。
+ * 的方式跑通 D 租户域名前置链路：新建 D（provisioning + primary draft）→ verify（→ verified）。
+ *
+ * ⚠️ 为什么不再走 tls_ready → activate → offboard：
+ *   #146 给 verified → tls_ready 加了 B6「就绪实测回执」门禁：TLSReady 必须消费
+ *   domainauto.Prober 产出的回执，而 Prober 的实现在边缘/部署侧（本仓没有实现：
+ *   svcdomain.SetReadinessProber 无调用点、apps/domainctl 的 Runner.Prober 为 nil）。
+ *   无探针时该端点**按设计 fail-closed 返回 101210**。
+ *   所以这里断言的是门禁的 fail-closed 行为；tls_ready 之后（tenant active + issuer 派生）
+ *   需要部署侧探针才能走，本 e2e 不覆盖（状态机本身由单测覆盖）。
  *
  * 为何用「浏览器拿 token 再调接口」而非点页面：管理页路由由后端菜单树派生，e2e 复用「已初始化」
  * 库，不含版本升级新增的内置菜单行（见 tenant-menu.spec.ts 的同类说明），/domains 页面路由在旧库上
@@ -57,7 +64,7 @@ async function bodyOf(resp: { json: () => Promise<any> }) {
 }
 
 test.describe('D 租户自定义域名（浏览器单 Host 冒烟）', () => {
-  test('新建 D → verify → tls_ready → activate → offboard 主链路', async ({ page, request }) => {
+  test('新建 D → verify → tls_ready 门禁 fail-closed（无就绪探针 101210）→ offboard 清理', async ({ page, request }) => {
     test.setTimeout(120000);
 
     // 真实浏览器登录平台管理台（:4001），拿真实 access token。
@@ -97,37 +104,24 @@ test.describe('D 租户自定义域名（浏览器单 Host 冒烟）', () => {
     const verifyResp = await api(request, token, 'post', `/platform/domains/${domainID}/verify`, {});
     const verifyBody = await bodyOf(verifyResp);
     expect(verifyBody?.code ?? 0, `verify 应成功：${JSON.stringify(verifyBody)}`).toBe(0);
+    const afterVerify = await bodyOf(await api(request, token, 'get', `/platform/domains/${domainID}`));
+    expect((afterVerify?.data ?? afterVerify)?.status, 'verify 后域名应为 verified').toBe('verified');
 
-    // 4) tls-ready：verified → tls_ready。
+    // 4) tls_ready：B6 门禁要求「就绪实测回执」（domainauto.Prober 由部署侧实现，本仓无）
+    //    → 无探针时按设计 fail-closed 返回 101210（不是「调用失败」，是门禁的预期行为）。
     const tlsResp = await api(request, token, 'post', `/platform/domains/${domainID}/tls-ready`, {});
     const tlsBody = await bodyOf(tlsResp);
-    expect(tlsBody?.code ?? 0, `tls-ready 应成功：${JSON.stringify(tlsBody)}`).toBe(0);
+    expect(
+      tlsBody?.code ?? 0,
+      `无就绪探针时 tls-ready 应 fail-closed 101210（B6 门禁）：${JSON.stringify(tlsBody)}`
+    ).toBe(101210);
 
-    // 5) activate：tls_ready → active，D 租户上线（tenant active + issuer 派生自 host）。
-    const actResp = await api(request, token, 'post', `/platform/domains/${domainID}/activate`, {});
-    const actBody = await bodyOf(actResp);
-    expect(actBody?.code ?? 0, `activate 应成功：${JSON.stringify(actBody)}`).toBe(0);
-
-    // 断言域名已 active + 租户 active + issuer 派生自该 host。
-    const detailResp = await api(request, token, 'get', `/platform/tenants/${tenantID}`);
-    const detailBody = await bodyOf(detailResp);
-    const tn = detailBody?.data ?? detailBody;
-    expect(tn?.status, 'D 租户 activate 后应为 active').toBe('active');
-    expect(tn?.issuer, 'D 租户 issuer 应派生自 primary host').toBe(`https://${primaryHost}/oidc`);
-
-    // 6) offboard：active → suspended，primary disabled（D 唯一停用入口）。
+    // 5) 清理：offboard（provisioning 允许）→ tenant suspended，已验证域名被 released。
     const offResp = await api(request, token, 'post', `/platform/tenants/${tenantID}/offboard`, {});
     const offBody = await bodyOf(offResp);
     expect(offBody?.code ?? 0, `offboard 应成功：${JSON.stringify(offBody)}`).toBe(0);
-
     const afterOff = await bodyOf(await api(request, token, 'get', `/platform/tenants/${tenantID}`));
     const tnOff = afterOff?.data ?? afterOff;
     expect(tnOff?.status, 'offboard 后 D 租户应为 suspended').toBe('suspended');
-    expect(tnOff?.issuer ?? '', 'offboard 后 issuer 应清空').toBe('');
-
-    // primary 应 disabled。
-    const domAfter = await bodyOf(await api(request, token, 'get', `/platform/domains/${domainID}`));
-    const d2 = domAfter?.data ?? domAfter;
-    expect(d2?.status, 'offboard 后 primary 应为 disabled').toBe('disabled');
   });
 });

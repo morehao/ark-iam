@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Button, Divider, Form, Input, message, Modal, Select, Space, Switch, Table, Tooltip } from 'antd'
+import { Button, Checkbox, Divider, Form, Input, message, Modal, Select, Space, Switch, Table, Tooltip } from 'antd'
 import { DeleteOutlined, EditOutlined, LogoutOutlined, PlusOutlined, QuestionCircleOutlined, ReloadOutlined, RollbackOutlined, SearchOutlined } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 import { actionColumn, CODE_COL_WIDTH, idColumn, InitialPasswordModal, NAME_COL_WIDTH, PageContainer, StatCard, StatRow, STATUS_COL_WIDTH, tableScrollX, TAG_COL_WIDTH, TenantStatusTag, textColumn, timeColumn, TypeTag } from '@ark-iam/ui'
 import { createTenant, deleteTenant, getTenantPageList, offboardTenant, resetTenantAdminPassword, updateTenant } from '@ark-iam/api'
 import type { TenantIsolationMode, TenantItem, TenantStatus } from '@ark-iam/types'
+import { DEFAULT_LOGIN_METHODS, LOGIN_METHOD_OPTIONS, normalizeLoginMethods } from '../../../loginMethods'
 
 // 租户状态筛选项（后端 model.TenantStatus 三值：provisioning-建租中 / active-正常 / suspended-已挂起）。
 // 「全部」由 allowClear 的空值表达，无需单独一项。
@@ -75,7 +76,8 @@ export default function TenantList() {
   const handleCreate = () => {
     setEditing(null)
     form.resetFields()
-    form.setFieldsValue({ type: 'customer', isolationMode: 'shared' })
+    // 登录方式默认全选；仅 dedicated（D）租户显示并提交，shared 提交时整体剔除该字段
+    form.setFieldsValue({ type: 'customer', isolationMode: 'shared', loginMethods: [...DEFAULT_LOGIN_METHODS] })
     setModalOpen(true)
   }
 
@@ -88,6 +90,8 @@ export default function TenantList() {
       dbUser: record.dbUser,
       // D 编辑不提交 status（表单隐藏状态项）；shared 编辑仍可切正常/挂起。
       status: record.status,
+      // D 编辑回显登录方式（旧后端缺失按全部允许）；shared 不显示也不提交
+      loginMethods: normalizeLoginMethods(record.loginMethods ?? DEFAULT_LOGIN_METHODS),
     })
     setModalOpen(true)
   }
@@ -97,9 +101,15 @@ export default function TenantList() {
       const values = await form.validateFields()
       setSubmitLoading(true)
       if (editing) {
-        // D 编辑不提交 status（状态只经 offboard/activate 动作流转）：从 payload 中剔除。
-        const { status, ...rest } = values
-        const payload = editing.isolationMode === 'dedicated' ? rest : { ...rest, status }
+        // D 编辑的状态只经 offboard/activate 动作流转：不接受表单改状态，但需回传原值通过守卫。
+        // 登录方式仅 dedicated 可写：shared 必须整体剔除该字段（后端对 shared 传非 nil 报错）。
+        const { status, loginMethods, ...rest } = values
+        // 后端 D 守卫要求 PUT 的 status 归一后与原值一致（空值会归一成 active）：回传只读原值，
+        // 不改变状态，同时使 provisioning/suspended 的 D 租户也能保存其他字段（如登录方式）。
+        const payload =
+          editing.isolationMode === 'dedicated'
+            ? { ...rest, status: editing.status, loginMethods: normalizeLoginMethods(loginMethods ?? DEFAULT_LOGIN_METHODS) }
+            : { ...rest, status }
         await updateTenant({ tenantID: editing.tenantID, ...payload })
         message.success('修改成功')
       } else {
@@ -111,6 +121,10 @@ export default function TenantList() {
           isolationMode: values.isolationMode,
           // D 新建带 primaryDomain（同事务创建 draft primary 域名）。
           primaryDomain: values.isolationMode === 'dedicated' ? values.primaryDomain : undefined,
+          // 登录方式仅 dedicated 可写；shared 创建 payload 中不出现该字段。
+          ...(values.isolationMode === 'dedicated'
+            ? { loginMethods: normalizeLoginMethods(values.loginMethods ?? DEFAULT_LOGIN_METHODS) }
+            : {}),
           admin: {
             name: values.adminName,
             username: values.adminUsername,
@@ -363,22 +377,42 @@ export default function TenantList() {
               >
                 {({ getFieldValue }) =>
                   getFieldValue('isolationMode') === 'dedicated' ? (
-                    <Form.Item
-                      name="primaryDomain"
-                      label="主域名"
-                      rules={[{ required: true, message: '专属租户必须指定主域名' }]}
-                      extra="同事务创建该 primary（draft）；激活后作为独立 issuer 来源"
-                    >
-                      <Input placeholder="如：tenant.example.com" />
-                    </Form.Item>
+                    <>
+                      <Form.Item
+                        name="primaryDomain"
+                        label="主域名"
+                        rules={[{ required: true, message: '专属租户必须指定主域名' }]}
+                        extra="同事务创建该 primary（draft）；激活后作为独立 issuer 来源"
+                      >
+                        <Input placeholder="如：tenant.example.com" />
+                      </Form.Item>
+                      <Form.Item
+                        name="loginMethods"
+                        label="登录方式"
+                        tooltip="仅专属（dedicated）租户可配置：按租户限制允许的登录方式（当前仅密码登录：用户名 + 密码 / 邮箱 + 密码 / 手机号 + 密码），与应用级登录方式取交集后生效；全部不选表示不允许任何登录；后续验证码登录将作为独立方式扩展"
+                      >
+                        <Checkbox.Group options={LOGIN_METHOD_OPTIONS} />
+                      </Form.Item>
+                    </>
                   ) : null
                 }
               </Form.Item>
             </>
           ) : (
-            <Form.Item label="隔离模式" extra="隔离模式 create-only，创建后不可修改">
-              <Input value={editing.isolationMode || 'shared'} disabled />
-            </Form.Item>
+            <>
+              <Form.Item label="隔离模式" extra="隔离模式 create-only，创建后不可修改">
+                <Input value={editing.isolationMode || 'shared'} disabled />
+              </Form.Item>
+              {editing.isolationMode === 'dedicated' && (
+                <Form.Item
+                  name="loginMethods"
+                  label="登录方式"
+                  tooltip="仅专属（dedicated）租户可配置：按租户限制允许的登录方式（当前仅密码登录：用户名 + 密码 / 邮箱 + 密码 / 手机号 + 密码），与应用级登录方式取交集后生效；全部不选表示不允许任何登录；后续验证码登录将作为独立方式扩展"
+                >
+                  <Checkbox.Group options={LOGIN_METHOD_OPTIONS} />
+                </Form.Item>
+              )}
+            </>
           )}
           <Form.Item name="tag" label="标签">
             <Input placeholder="选填" />

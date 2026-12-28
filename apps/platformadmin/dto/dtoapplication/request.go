@@ -17,6 +17,9 @@ type ApplicationCreateReq struct {
 	Sort                    int                               `json:"sort"`                    // 排序
 	AllowPersonCreateTenant model.AppPersonCreateTenantPolicy `json:"allowPersonCreateTenant"` // 个人是否可自助创建租户(enable/disable，留空按 disable)
 	AllowJoinByInvite       model.AppJoinByInvitePolicy       `json:"allowJoinByInvite"`       // 是否允许通过邀请加入租户(enable/disable，留空按 disable)
+	// LoginMethods 允许的登录方式（组合方式：username_password/email_password/phone_password；当前仅密码登录）：
+	// 省略/null 表示全部允许，[] 表示全部关闭。
+	LoginMethods model.LoginMethodList `json:"loginMethods"`
 	// RoleTemplate 应用角色模板：本应用对外提供的跨系统授权契约值（code + 展示名）。
 	// 下游按「claim_prefix + code」认策略名（策略在下游是全局命名实体、全租户共用一条），
 	// 故契约值由应用方在此定义一次，租户只能授权、不能定义；开通应用时物化到各租户。
@@ -49,6 +52,9 @@ type ApplicationUpdateReq struct {
 	Sort                    int                               `json:"sort"`                    // 排序
 	AllowPersonCreateTenant model.AppPersonCreateTenantPolicy `json:"allowPersonCreateTenant"` // 个人是否可自助创建租户(enable/disable，留空不修改)
 	AllowJoinByInvite       model.AppJoinByInvitePolicy       `json:"allowJoinByInvite"`       // 是否允许通过邀请加入租户(enable/disable，留空不修改)
+	// LoginMethods 允许的登录方式（组合方式：username_password/email_password/phone_password；当前仅密码登录）：
+	// null 表示不修改，[] 表示全部关闭。
+	LoginMethods model.LoginMethodList `json:"loginMethods"`
 	// RoleTemplate 应用角色模板：传 null 表示不修改，传 [] 表示清空，传值即全量替换。
 	// 全量替换会**撤下**已不在模板中的模板角色（连带清理其用户/菜单授权），界面需二次确认。
 	RoleTemplate []model.RoleTemplateItem `json:"roleTemplate"`

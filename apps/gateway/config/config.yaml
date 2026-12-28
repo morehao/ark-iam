@@ -121,10 +121,19 @@ oidc:
   encryptionKey: "oidc-dev-encryption-key-32bytes"
   encryptionKeyID: "dev-enc-key"
   allowInsecure: true
-  # 自定义登录页 e2e（e2e/tests/custom-login-page.spec.ts）的本地自定义页 origin：
-  # 跨源自定义登录页的 origin 必须显式列入本白名单，否则 /oidc/sso-login 回落统一登录页（fail-closed）。
+  # 跨源 /oidc/* 的 CORS 白名单。白名单一旦非空就不再"动态回显请求 Origin"，表外 origin 的
+  # 跨源请求会被 gin-contrib/cors 直接 403（含控制台 dev origin 的 /oidc/oauth/token、/oidc/userinfo）。
+  #   - 4099：自定义登录页 e2e（e2e/tests/custom-login-page.spec.ts）的本地自定义页 origin，
+  #           跨源自定义登录页 origin 必须显式列入，否则 /oidc/sso-login 回落统一登录页（fail-closed）；
+  #   - 4000：login-web dev origin —— 登录页 POST /oidc/login-config、/oidc/login（同源 fetch 亦带
+  #           Origin: http://localhost:4000，经 vite 代理转发），不列入则登录页「加载登录配置失败」；
+  #   - 4001/4002：平台/租户控制台 dev origin —— 控制台按 config.json 的绝对 issuer 走跨源
+  #           协议请求（换 token/静默续期），不列入则整条控制台登录链路 CORS 403。
   corsAllowOrigins:
     - "http://localhost:4099"
+    - "http://localhost:4000"
+    - "http://localhost:4001"
+    - "http://localhost:4002"
   authRequestTTL: 600
   authCodeTTL: 300
   spentCodeTTL: 86400
