@@ -14,6 +14,7 @@ import (
 
 	"github.com/morehao/ark-iam/contract"
 	contractdir "github.com/morehao/ark-iam/contract/directory"
+	appdirectory "github.com/morehao/ark-iam/pkg/appassembly/directory"
 	"github.com/morehao/ark-iam/pkg/appassembly/mcp"
 	"github.com/morehao/ark-iam/pkg/code"
 	"github.com/morehao/ark-iam/pkg/dbclient"
@@ -440,6 +441,26 @@ func (s *spyDirectorySvc) Roles(context.Context) (*contractdir.RoleListResp, err
 		return nil, s.rolesErr
 	}
 	return &contractdir.RoleListResp{List: []contractdir.Role{}}, nil
+}
+
+func (s *spyDirectorySvc) SearchMembers(context.Context, appdirectory.SearchOperator, *contractdir.MemberSearchReq) (*contractdir.MemberSearchResp, error) {
+	return nil, nil
+}
+
+func (s *spyDirectorySvc) SearchDepartments(context.Context, appdirectory.SearchOperator, *contractdir.DepartmentSearchReq) (*contractdir.DepartmentSearchResp, error) {
+	return nil, nil
+}
+
+func (s *spyDirectorySvc) SearchRoles(context.Context, appdirectory.SearchOperator, *contractdir.RoleSearchReq) (*contractdir.RoleSearchResp, error) {
+	return nil, nil
+}
+
+func (s *spyDirectorySvc) SearchDepartmentMemberships(context.Context, appdirectory.SearchOperator, *contractdir.DepartmentMembershipSearchReq) (*contractdir.DepartmentMembershipSearchResp, error) {
+	return nil, nil
+}
+
+func (s *spyDirectorySvc) SearchRoleAssignments(context.Context, appdirectory.SearchOperator, *contractdir.RoleAssignmentSearchReq) (*contractdir.RoleAssignmentSearchResp, error) {
+	return nil, nil
 }
 
 func (s *spyDirectorySvc) total() int {

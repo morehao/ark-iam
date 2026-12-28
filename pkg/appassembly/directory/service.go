@@ -27,15 +27,41 @@ type DirectorySvc interface {
 	DepartmentTree(ctx context.Context) ([]*directory.Department, error)
 	// Roles 取本租户角色清单（≤MaxRoleListSize，超出置 truncated）。
 	Roles(ctx context.Context) (*directory.RoleListResp, error)
+
+	// 在线搜索（POST /v1/rp/directory/*/search）：op 是入口从验签身份写入的操作人
+	// 与可信授权能力；租户由 ctx 作用域传递。req 已由 contract/directory 的严格解码器校验。
+	SearchMembers(ctx context.Context, op SearchOperator, req *directory.MemberSearchReq) (*directory.MemberSearchResp, error)
+	SearchDepartments(ctx context.Context, op SearchOperator, req *directory.DepartmentSearchReq) (*directory.DepartmentSearchResp, error)
+	SearchRoles(ctx context.Context, op SearchOperator, req *directory.RoleSearchReq) (*directory.RoleSearchResp, error)
+	SearchDepartmentMemberships(ctx context.Context, op SearchOperator, req *directory.DepartmentMembershipSearchReq) (*directory.DepartmentMembershipSearchResp, error)
+	SearchRoleAssignments(ctx context.Context, op SearchOperator, req *directory.RoleAssignmentSearchReq) (*directory.RoleAssignmentSearchResp, error)
 }
 
-type directorySvc struct{}
+type directorySvc struct {
+	search         SearchSettings
+	contactLimiter *contactRateLimiter
+}
 
 var _ DirectorySvc = (*directorySvc)(nil)
 
+// DirectorySvcOption 是目录服务的构造选项。
+type DirectorySvcOption func(*directorySvc)
+
+// WithDirectorySearchSettings 注入目录搜索设置（授权应用集合 / 游标密钥 / 联系方式限流）。
+func WithDirectorySearchSettings(s SearchSettings) DirectorySvcOption {
+	return func(d *directorySvc) {
+		d.search = s
+		d.contactLimiter = newContactRateLimiter(s.ContactLookupPerMinute)
+	}
+}
+
 // NewDirectorySvc 构造只读目录服务。
-func NewDirectorySvc() DirectorySvc {
-	return &directorySvc{}
+func NewDirectorySvc(opts ...DirectorySvcOption) DirectorySvc {
+	s := &directorySvc{contactLimiter: newContactRateLimiter(0)}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 func (s *directorySvc) Members(ctx context.Context, ids []string) (*directory.MemberListResp, error) {

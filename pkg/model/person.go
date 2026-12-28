@@ -41,8 +41,8 @@ type PersonEntity struct {
 	// 唯一性由部分唯一索引保证（WHERE deleted_at IS NULL，见 automigrate.go
 	// EnsurePartialUniqueIndexes），软删除记录不占用标识、也不与新增记录冲突。
 	Username          *string        `gorm:"column:username;type:varchar(128);default:null;comment:全局用户名"`
-	PrimaryEmail      *string        `gorm:"column:primary_email;type:varchar(128);default:null;comment:主要邮箱"`
-	PrimaryPhone      *string        `gorm:"column:primary_phone;type:varchar(128);default:null;comment:主要手机号"`
+	PrimaryEmail      *string        `gorm:"column:primary_email;type:varchar(128);default:null;comment:主要邮箱;index:iam_idx_person_primary_email"`
+	PrimaryPhone      *string        `gorm:"column:primary_phone;type:varchar(128);default:null;comment:主要手机号;index:iam_idx_person_primary_phone"`
 	PasswordEncrypted string         `gorm:"column:password_encrypted;type:varchar(256);not null;default:'';comment:加密密码"`
 	PasswordMethod    PasswordMethod `gorm:"column:password_method;type:varchar(32);not null;default:'';comment:密码加密方式"`
 	// PasswordStatus 为 must_change 时，该自然人持临时密码（或密码刚被管理员重置），

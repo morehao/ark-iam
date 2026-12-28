@@ -951,6 +951,42 @@ roles, err := client.Roles(ctx)                          // client.RolesTruncate
 
 > 按 `sdk/README.md`：目录客户端**不得**进入鉴权中间件或审计写入的关键路径；401/403/404 一律透传、绝不降级（仅连接失败/超时/5xx 可用 stale 缓存）。
 
+### 8.6 在线搜索（POST /v1/rp/directory/*/search）
+
+设计基线：`.dsh/docs/specs/2026-12-28-directory-query-design.md`。为**结构化组合查询**与敏感标识符
+查询增设**只读 POST 例外**（D5，已确认；普通按 ID 读取仍为 GET）。独立鉴权链：`OIDCAuth` +
+`RequireDirectorySearchToken`（service account token profile + tenant_id）+ 端点 scope；
+**旧的 `directory.read` 不能调用新搜索**。
+
+| 方法 | 路径 | 端点 scope | 允许的条件 / 展开 |
+|---|---|---|---|
+| POST | `/v1/rp/directory/members/search` | `directory.members:search` | userID、name、status、userType、email、phone、department、role；expand `departments`/`roles` |
+| POST | `/v1/rp/directory/departments/search` | `directory.departments:read` | departmentID、parentID、name、subtreeOf；expand `parent` |
+| POST | `/v1/rp/directory/roles/search` | `directory.roles:read` | roleID、appID、code（须绑定 appID）、name |
+| POST | `/v1/rp/directory/department-memberships/search` | `directory.members:search` + `directory.departments:read` | userID、departmentID、subtreeOf、relationType；expand `member`/`department` |
+| POST | `/v1/rp/directory/role-assignments/search` | `directory.members:search` + `directory.roles:read` | userID、roleID、appID；expand `member`/`role` |
+
+**条件树**：`filter` 为强类型递归树（`and`/`or` 至少两个子节点、`not` 恰一个、每节点恰一个键）。
+ID 与枚举用 `{"in":[...]}`；`name` 用 `{"method":"exact|prefix|contains","value":"..."}`（字面、区分
+大小写）；`email`/`phone` 用 `{"eq":"..."}`；`department` 为
+`{departmentIDs,scope:direct|subtree,relationTypes?}`；`role` 为 `{roleIDs}` 或 `{appID,codes?}`（互斥）。
+未知字段/重复键/空节点/空数组/错误枚举 → 400 `invalid_filter`；预算超限（体 64KiB、树深 5、节点
+50、单组 20、单 ID 集 100、子树根合计 10）→ 400 `query_too_complex`。省略 `filter` 列出可见资源。
+
+**权限**：递归收集整棵树与展开项所需的 scope 并集，只有是令牌有效 scope 的子集才执行——缺任一
+→ **403 且目录数据 SQL 为零**。email/phone 叶子额外要 `directory.contacts:lookup`；department
+谓词/展开要 `directory.departments:read`；role 谓词/展开要 `directory.roles:read`（叠加服务端授权
+应用集合，未配置默认空集）。含联系方式搜索按 (租户, 客户端, 叶子数) 限流，超限 429 + `Retry-After`。
+
+**结果与分页**：`{list, page:{hasMore,nextCursor?}}`，套统一响应信封（`{code:0,requestID,msg,data}`）。
+展开为一级摘要：未请求省略字段；已加载为空 → 空数组。每类展开每页 ≤500 行，超限 400 `expand_limit`。
+默认按根主键升序（成员另支持 `name` 升降序，同方向追加主键）。每页默认 20、最多 100。`nextCursor`
+为 HMAC 保护的不可伪造令牌，绑定资源/条件/排序/展开/租户/调用主体/可见范围版本，过期或换租户
+复用 → 400 `invalid_cursor`。
+
+**错误信封**：400（`data.reason` 为 `invalid_filter|query_too_complex|invalid_cursor|expand_limit`）/
+401 / 403 / 429（`Retry-After`）/ 503，`{code,requestID,msg,data}`（`pkg/code` 的 `106010`~`106014`）。
+
 ---
 
 ## 9. 初始化引导端点（/install/*）

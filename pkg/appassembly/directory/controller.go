@@ -28,6 +28,12 @@ type DirectoryCtr interface {
 	Members(ctx *gin.Context)
 	DepartmentTree(ctx *gin.Context)
 	Roles(ctx *gin.Context)
+
+	SearchMembers(ctx *gin.Context)
+	SearchDepartments(ctx *gin.Context)
+	SearchRoles(ctx *gin.Context)
+	SearchDepartmentMemberships(ctx *gin.Context)
+	SearchRoleAssignments(ctx *gin.Context)
 }
 
 type directoryCtr struct {
@@ -36,9 +42,9 @@ type directoryCtr struct {
 
 var _ DirectoryCtr = (*directoryCtr)(nil)
 
-// NewDirectoryCtr 构造只读目录控制器。
-func NewDirectoryCtr() DirectoryCtr {
-	return &directoryCtr{directorySvc: NewDirectorySvc()}
+// NewDirectoryCtr 构造只读目录控制器（opts 透传目录搜索设置给服务层）。
+func NewDirectoryCtr(opts ...DirectorySvcOption) DirectoryCtr {
+	return &directoryCtr{directorySvc: NewDirectorySvc(opts...)}
 }
 
 // @Tags 目录（RP）

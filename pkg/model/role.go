@@ -116,12 +116,12 @@ func (r *RoleEntity) IsBuiltinAdmin() bool {
 
 type RoleEntity struct {
 	gormdao.BaseEntity
-	TenantID string `gorm:"column:tenant_id;type:varchar(36);not null;default:'';comment:租户id" json:"tenantID"`
-	AppID    string `gorm:"column:app_id;type:varchar(36);not null;default:'';comment:所属应用id" json:"appID"`
+	TenantID string `gorm:"column:tenant_id;type:varchar(36);not null;default:'';comment:租户id;index:iam_idx_role_app,priority:1;index:iam_idx_role_code,priority:1" json:"tenantID"`
+	AppID    string `gorm:"column:app_id;type:varchar(36);not null;default:'';comment:所属应用id;index:iam_idx_role_app,priority:2" json:"appID"`
 	Name     string `gorm:"column:name;type:varchar(128);not null;default:'';comment:角色名称" json:"name"`
 	// Code 角色编码：跨系统授权契约值（OIDC ID token `groups` 取值）。仅 source=builtin 的角色非空
 	// ——取值来自应用角色模板（application.role_template）或产品锚点；租户自建角色恒为空串。
-	Code        RoleCode     `gorm:"column:code;type:varchar(64);not null;default:'';comment:角色编码(跨系统授权契约值,即 OIDC groups 取值;仅模板/锚点角色非空)" json:"code"`
+	Code        RoleCode     `gorm:"column:code;type:varchar(64);not null;default:'';comment:角色编码(跨系统授权契约值,即 OIDC groups 取值;仅模板/锚点角色非空);index:iam_idx_role_code,priority:2" json:"code"`
 	Description string       `gorm:"column:description;type:varchar(256);not null;default:'';comment:角色描述" json:"description"`
 	Source      RoleSource   `gorm:"column:source;type:varchar(16);not null;default:'custom';comment:角色来源(builtin/custom)" json:"source"`
 	AdminType   SysAdminType `gorm:"column:admin_type;type:varchar(16);not null;default:'normal';comment:系统管理类型(admin/normal)" json:"adminType"`

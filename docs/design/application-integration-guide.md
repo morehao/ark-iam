@@ -707,6 +707,38 @@ roles, err := client.Roles(ctx)                         // client.RolesTruncated
 
 目录客户端**不得**出现在鉴权中间件或审计写入的关键路径上（它引入了对 IAM 的可用性依赖）。鉴权只用本地验签的 `rp.Identity`（§5），目录结果只用于展示；审计写 `tenant_id` + `user_id`，姓名等部门字段在写入时快照，避免跨库 JOIN。
 
+### 7.6 在线组合搜索（POST /v1/rp/directory/*/search）
+
+按联系方式、姓名、部门、角色条件递归组合搜索成员/部门/角色/关系（只读 POST 例外，设计见
+[`.dsh/docs/specs/2026-12-28-directory-query-design.md`](../../.dsh/docs/specs/2026-12-28-directory-query-design.md)）。
+需要额外的细粒度 scope（`directory.members:search`、`directory.contacts:lookup`、
+`directory.departments:read`、`directory.roles:read`；旧的 `directory.read` **不**自动升级），
+且**无缓存、无 stale、无重试**。示例（`mf` = `sdk/rp/directory/memberfilter`）：
+
+```go
+res, err := client.SearchMembers(ctx, &directory.MemberSearchReq{
+    Filter: mf.And(
+        mf.PhoneEquals(phone),
+        mf.StatusIs(directory.MemberStatusActive),
+        mf.Department(directory.MemberDepartmentFilter{
+            DepartmentIDs: []string{deptID},
+            Scope:         directory.DepartmentScopeSubtree,
+            RelationTypes: []directory.DepartmentRelationType{directory.DepartmentRelationPrimary},
+        }),
+    ),
+    Expand: []directory.MemberExpand{directory.MemberExpandDepartments},
+    Page:   directory.PageRequest{Limit: 20},
+})
+// 按联系方式定位（SearchMembers 一次、limit=2）：
+m, err := client.MemberByPhone(ctx, phone) // 0→ErrNotFound / 1→摘要 / 多条→ErrAmbiguous
+```
+
+- 缺任一所需 scope → 403（目录数据 SQL 为零）；联系方式查询按 (租户, 客户端, 叶子数) 限流 → 429 + `Retry-After`。
+- 分页用不透明 `nextCursor`（绑定条件/排序/展开/租户/主体），换租户或改条件复用 → 400 `invalid_cursor`。
+- 400 细分 reason：`invalid_filter` / `query_too_complex` / `invalid_cursor` / `expand_limit`；
+  503 → `directory.ErrUnavailable`；搜索端点未上线 → `directory.ErrSearchUnsupported`（**不是** `ErrNotFound`）。
+- **仅服务展示，不作鉴权判定**；业务长期引用 `userID`。
+
 ---
 
 ## 8. 单点登出（SLO）接入

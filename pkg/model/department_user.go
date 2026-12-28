@@ -23,9 +23,9 @@ const (
 // DepartmentUserEntity 部门关系表：用户与部门节点之间的多态关系。
 type DepartmentUserEntity struct {
 	gormdao.BaseEntity
-	TenantID     string               `gorm:"column:tenant_id;type:varchar(36);not null;default:'';comment:租户id" json:"tenantID"`
-	DepartmentID string               `gorm:"column:department_id;type:varchar(36);not null;default:'';comment:部门节点ID" json:"departmentID"`
-	UserID       string               `gorm:"column:user_id;type:varchar(36);not null;default:'';comment:用户ID" json:"userID"`
+	TenantID     string               `gorm:"column:tenant_id;type:varchar(36);not null;default:'';comment:租户id;index:iam_idx_department_user_user,priority:1;index:iam_idx_department_user_dept,priority:1" json:"tenantID"`
+	DepartmentID string               `gorm:"column:department_id;type:varchar(36);not null;default:'';comment:部门节点ID;index:iam_idx_department_user_dept,priority:2" json:"departmentID"`
+	UserID       string               `gorm:"column:user_id;type:varchar(36);not null;default:'';comment:用户ID;index:iam_idx_department_user_user,priority:2" json:"userID"`
 	RelationType DeptUserRelationType `gorm:"column:relation_type;type:varchar(32);not null;default:'primary';comment:关系类型(字符串枚举)" json:"relationType"`
 	CreatedBy    string               `gorm:"column:created_by;type:varchar(36);not null;default:'';comment:创建人id" json:"createdBy"`
 	UpdatedBy    string               `gorm:"column:updated_by;type:varchar(36);not null;default:'';comment:更新人id" json:"updatedBy"`

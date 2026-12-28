@@ -67,11 +67,11 @@ const (
 
 type UserEntity struct {
 	gormdao.BaseEntity
-	TenantID     string     `gorm:"column:tenant_id;type:varchar(36);not null;default:'';comment:租户id"`
-	PersonID     string     `gorm:"column:person_id;type:varchar(36);not null;default:'';comment:自然人ID(服务账号恒空)"`
+	TenantID     string     `gorm:"column:tenant_id;type:varchar(36);not null;default:'';comment:租户id;index:iam_idx_user_person,priority:1;index:iam_idx_user_name,priority:1"`
+	PersonID     string     `gorm:"column:person_id;type:varchar(36);not null;default:'';comment:自然人ID(服务账号恒空);index:iam_idx_user_person,priority:2"`
 	UserType     UserType   `gorm:"column:user_type;type:varchar(16);not null;default:'member';comment:账号类型(member真实用户/machine服务账号)"`
 	Source       UserSource `gorm:"column:source;type:varchar(16);not null;default:'manual';comment:用户来源(builtin内置/manual手动)"`
-	Name         string     `gorm:"column:name;type:varchar(128);not null;default:'';comment:租户内姓名/服务账号名称"`
+	Name         string     `gorm:"column:name;type:varchar(128);not null;default:'';comment:租户内姓名/服务账号名称;index:iam_idx_user_name,priority:2"`
 	Description  string     `gorm:"column:description;type:varchar(256);not null;default:'';comment:描述(服务账号用途等)"`
 	Avatar       string     `gorm:"column:avatar;type:varchar(2048);not null;default:'';comment:租户内头像URL"`
 	Status       UserStatus `gorm:"column:status;type:varchar(16);not null;default:'active';comment:状态(active正常/suspended挂起)"`
