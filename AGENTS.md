@@ -98,7 +98,7 @@ Go 子模块按 module（`go.mod` 所在目录）打注记 tag，格式 `<module
 
 每次发版（推根 `vX.Y.Z` tag 之前）必须执行：
 
-1. **发版前预检**：根目录执行 `make release-check-go-modules`（等价 `bash scripts/check-go-module-tags.sh --ref <ref>`）。脚本按清单逐个比较「最新 `<dir>/v*` tag → 目标 ref」：Module 目录内除 `go.sum` 外有改动即报 `PENDING` 并以非 0 退出；`go.work` 新增 module 未登记清单直接报错；`go.mod` 内部 `require` 落后于依赖模块最新 tag 时输出 `WARN`。
+1. **发版前预检**：根目录执行 `make release-check-go-modules`（等价 `bash scripts/check-go-module-tags.sh --ref <ref>`）。脚本按清单逐个比较「最新 `<dir>/v*` tag → 目标 ref」：Module 目录内除 `go.sum` 外有改动即报 `PENDING` 并以非 0 退出；`go.work` 新增 module 未登记清单直接报错；`go.mod` 内部 `require` 落后于依赖模块最新 tag 且依赖在该区间有 `go.mod`/`go.sum` 之外的代码变更时输出 `WARN`。
 2. **有改动必须打 tag**：`PENDING` 的 module 必须在本发布窗口打 `<dir>/vX.Y.Z` 注记 tag（`git tag -a --cleanup=verbatim ... -F <msg>`，正文首行 `release: <tag>`，后续为中文摘要 + 原始变更记录折叠块，与根 `v*` tag 同一套标准）；仅文档/测试/`go.sum` 变化或无对外 API 变化而决定不发时，必须在发版 PR/回执中显式写 `no-subtag: <module> <原因>`，不能静默漏掉。
 3. **依赖对齐与独立验证**：打 tag 前把本批 module 的 `go.mod` 内部 `require` 升到同批可用版本（`contract`、`apps/*`、`pkg`、`sdk` 互相依赖）；每个新 tag 前在 `GOWORK=off` 下验证 `go build ./...`（`contract`/`sdk` 跑 `go test ./...`，`sdk` 另跑 `bash sdk/scripts/check-deps.sh`），确认外部消费者可独立解析；参考 `sdk/v0.8.0` 配套 `contract/v0.2.0`。
 4. **tag 顺序与推送**：按依赖方向先 `contract` → 再 `apps/*`/`pkg` → 最后 `sdk`；**所有子模块 tag 必须先于根 `v*` tag 推送**。`.github/workflows/release.yml` 的 `Audit Go submodule tags` 步骤会在 npm 发布前重跑预检，缺子 tag 会阻断发布（补推子模块 tag 后 `workflow_dispatch` 重跑同一版本）。
