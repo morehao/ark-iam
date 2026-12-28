@@ -299,6 +299,52 @@ roles, err := client.Roles(ctx) // roles 上限 500，client.RolesTruncated() �
 - 无缓存且目录不可用 → `directory.ErrUnavailable`。
 - ⚠️ **绝不用 `Member.Status` 做放行/拒绝判定**：挂起与否由令牌侧决定，目录只服务展示。
 
+### 4.1 目录在线搜索（POST /v1/rp/directory/*/search）
+
+`client.SearchMembers` / `SearchDepartments` / `SearchRoles` / `SearchDepartmentMemberships` /
+`SearchRoleAssignments` 返回具名分页结果（`{list, page}`）。它们走**只读 POST**（D5 例外），
+**默认无缓存、无 stale、无自动重试**，不会读写旧成员缓存。需要新增的细粒度 scope（**带
+`directory.` 前缀**，旧 `directory.read` 不自动升级）：
+
+| scope | 适用 |
+|---|---|
+| `directory.members:search` | 成员枚举、组合查询（`SearchMembers` 始终需要） |
+| `directory.contacts:lookup` | `email` 或 `phone` 叶子额外需要（两者共享） |
+| `directory.departments:read` | 部门搜索、部门谓词与展开 |
+| `directory.roles:read` | 角色搜索、角色谓词与展开（叠加服务端授权应用集合） |
+
+```go
+import mf "github.com/morehao/ark-iam/sdk/rp/directory/memberfilter"
+
+res, err := client.SearchMembers(ctx, &directory.MemberSearchReq{
+    Filter: mf.And(
+        mf.PhoneEquals(phone),
+        mf.StatusIs(directory.MemberStatusActive),
+        mf.Department(directory.MemberDepartmentFilter{
+            DepartmentIDs: []string{deptID},
+            Scope:         directory.DepartmentScopeSubtree,
+            RelationTypes: []directory.DepartmentRelationType{directory.DepartmentRelationPrimary},
+        }),
+    ),
+    Expand: []directory.MemberExpand{directory.MemberExpandDepartments},
+    Page:   directory.PageRequest{Limit: 20},
+})
+```
+
+按联系方式定位的便捷方法（调用 `SearchMembers` 一次、`limit=2`）：
+
+```go
+m, err := client.MemberByPhone(ctx, phone) // 或 MemberByEmail(ctx, email)
+// 0 条 → directory.ErrNotFound；1 条 → 摘要；≥2 条 → directory.ErrAmbiguous；
+// 仅在 HTTP 成功后判断条数：403 或路由 404 绝不当作"成员不存在"。
+```
+
+错误分类（`errors.Is`）：`ErrInvalidFilter` / `ErrQueryTooComplex` / `ErrInvalidCursor` /
+`ErrExpandLimit`（400 细分）、`ErrUnauthorized`(401)、`ErrForbidden`(403)、
+`ErrTooManyRequests`（429，`errors.As` 取 `*RateLimitError.RetryAfter`）、
+`ErrUnavailable`(503)、`ErrSearchUnsupported`（搜索端点未上线的路由 404）。
+**目录搜索只服务展示，不用作鉴权判定**；业务长期引用 `userID`。
+
 ## 5. 单点登出（back-channel logout）
 
 外部应用需实现 `POST <backChannelLogoutPath>`（URI 在客户端注册时声明）：

@@ -29,6 +29,20 @@ type Config struct {
 	Install     InstallConfig             `yaml:"install"`
 	MasterKey   string                    `yaml:"masterKey"`
 	Notify      NotifyConfig              `yaml:"notify"`
+	Directory   DirectoryConfig           `yaml:"directory"`
+}
+
+// DirectoryConfig 是只读目录在线搜索（/v1/rp/directory/*/search）的服务端配置。
+//
+//   - AllowedAppIDs 是「角色可见应用集合」的服务端授权来源（设计 §7.2）：
+//     未配置时默认空集（空集 ⇒ 角色条件/展开匹配零行，绝不放行全部）。
+//   - CursorSecret 是分页游标的 HMAC 密钥（不配时由 OIDC.EncryptionKey 派生）。
+type DirectoryConfig struct {
+	AllowedAppIDs []string `yaml:"allowedAppIDs"`
+	CursorSecret  string   `yaml:"cursorSecret"`
+	// ContactLookupPerMinute 是含联系方式（email/phone）搜索的限流：
+	// 每(租户, 客户端)每分钟的叶子计费上限；0 用默认 600。
+	ContactLookupPerMinute int `yaml:"contactLookupPerMinute"`
 }
 
 // NotifyConfig 是临时凭据投递（邮件/短信）配置（对应 pkg/notify.Config）。

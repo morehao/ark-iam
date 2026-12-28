@@ -11,6 +11,7 @@ package directory
 import (
 	"github.com/gin-gonic/gin"
 	"github.com/morehao/ark-iam/contract"
+	"github.com/morehao/ark-iam/contract/directory"
 	pkgconfig "github.com/morehao/ark-iam/pkg/config"
 	pkgmiddleware "github.com/morehao/ark-iam/pkg/middleware"
 	"github.com/morehao/golib/biz/gserver/ginserver"
@@ -50,9 +51,27 @@ func Mount(engine *gin.Engine, conf *pkgconfig.Config, keySource contract.KeySou
 	}})
 
 	v1 := groups.MustGetGroup(ginserver.ApiVersionV1)
-	ctr := NewDirectoryCtr()
+	ctr := NewDirectoryCtr(WithDirectorySearchSettings(SearchSettingsFromConfig(conf)))
 	v1.GET("/directory/members", ctr.Members)
 	v1.GET("/directory/members/:userID", ctr.Member)
 	v1.GET("/directory/departments/tree", ctr.DepartmentTree)
 	v1.GET("/directory/roles", ctr.Roles)
+
+	// 目录在线搜索（只读 POST，设计 §4 决策 D5 已确认）：独立鉴权链，不复用旧的
+	// RequireDirectoryRead（旧 directory.read 不自动升级为新的细粒度 scope）。
+	searchGroups := ginserver.NewRouterGroups(engine, "rp", []ginserver.VersionGroup{{
+		Version: ginserver.ApiVersionV1,
+		Middlewares: []gin.HandlerFunc{
+			pkgmiddleware.OIDCAuth(oidcOpts...),
+			RequireDirectorySearchToken(),
+		},
+	}})
+	sv1 := searchGroups.MustGetGroup(ginserver.ApiVersionV1)
+	sv1.POST("/directory/members/search", RequireDirectorySearchScope(directory.ScopeMembersSearch), ctr.SearchMembers)
+	sv1.POST("/directory/departments/search", RequireDirectorySearchScope(directory.ScopeDepartmentsRead), ctr.SearchDepartments)
+	sv1.POST("/directory/roles/search", RequireDirectorySearchScope(directory.ScopeRolesRead), ctr.SearchRoles)
+	sv1.POST("/directory/department-memberships/search",
+		RequireDirectorySearchScope(directory.ScopeMembersSearch, directory.ScopeDepartmentsRead), ctr.SearchDepartmentMemberships)
+	sv1.POST("/directory/role-assignments/search",
+		RequireDirectorySearchScope(directory.ScopeMembersSearch, directory.ScopeRolesRead), ctr.SearchRoleAssignments)
 }

@@ -78,14 +78,15 @@ func (v *testVerifier) Verify(_ context.Context, raw string) (*contract.Identity
 	}
 	scopes := strings.Fields(strings.TrimSpace(claims.Scope))
 	return &contract.Identity{
-		PersonID:  claims.PersonID(),
-		TenantID:  claims.TenantID,
-		UserID:    claims.UserID,
-		ClientID:  claims.ClientID,
-		IsMachine: claims.IsMachine(),
-		SessionID: claims.SessionID,
-		Scopes:    scopes,
-		Groups:    claims.Groups,
+		PersonID:     claims.PersonID(),
+		TenantID:     claims.TenantID,
+		UserID:       claims.UserID,
+		ClientID:     claims.ClientID,
+		IsMachine:    claims.IsMachine(),
+		SessionID:    claims.SessionID,
+		Scopes:       scopes,
+		Groups:       claims.Groups,
+		TokenProfile: claims.EffectiveTokenProfile(),
 	}, nil
 }
 
