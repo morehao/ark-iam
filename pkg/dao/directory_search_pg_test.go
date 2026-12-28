@@ -27,6 +27,10 @@ import (
 const defaultDirectoryPGDSN = "postgres://postgres:123456@127.0.0.1:5432/iam_directory_search_test?sslmode=disable"
 
 func openDirectoryPG(t *testing.T) *gorm.DB {
+	return openDirectoryPGWith(t, true)
+}
+
+func openDirectoryPGWith(t *testing.T, reset bool) *gorm.DB {
 	t.Helper()
 	dsn := os.Getenv("DIRECTORY_PG_DSN")
 	if dsn == "" {
@@ -54,8 +58,11 @@ func openDirectoryPG(t *testing.T) *gorm.DB {
 	if err := dbclient.UseTenantScopePlugin(db); err != nil {
 		t.Fatalf("tenant plugin: %v", err)
 	}
-	// 重建表（drop + migrate）。
-	_ = db.Exec("DROP TABLE IF EXISTS iam_person, iam_user, iam_department, iam_department_user, iam_role, iam_user_role CASCADE").Error
+	if reset {
+		// 重建表（drop + migrate）。
+		_ = db.Exec("DROP TABLE IF EXISTS iam_person, iam_user, iam_department, iam_department_user, iam_role, iam_user_role CASCADE").Error
+	}
+	// AutoMigrate 幂等：首次建表；已有数据时补建新索引（不删数据）。
 	if err := db.AutoMigrate(&model.PersonEntity{}, &model.UserEntity{}, &model.DepartmentEntity{}, &model.DepartmentUserEntity{}, &model.RoleEntity{}, &model.UserRoleEntity{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}

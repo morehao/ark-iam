@@ -40,7 +40,13 @@ func TestDirectorySearchPostgres_PerfSample(t *testing.T) {
 	if os.Getenv("DIRECTORY_PERF") == "" {
 		t.Skip("set DIRECTORY_PERF=1 to run the design §7 sample perf test")
 	}
-	db := openDirectoryPG(t)
+	db := openDirectoryPGWith(t, false)
+	// 固定连接池大小，避免 20 并发 + 默认 MaxIdleConns=2 造成连接反复开关（临时端口耗尽）。
+	if sqlDB, err := db.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(perfConcur + 5)
+		sqlDB.SetMaxIdleConns(perfConcur + 5)
+		sqlDB.SetConnMaxLifetime(time.Hour)
+	}
 	perfSeed(t, db)
 
 	ctx := dbclient.CurrentTenantContext(context.Background(), perfTenant)
@@ -109,12 +115,12 @@ func TestDirectorySearchPostgres_PerfSample(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		p50, p95, p99, n, errs := perfMeasure(perfConcur, perfRunEach, tc.run)
-		t.Logf("[PERF] %-24s n=%-7d errs=%d p50=%v p95=%v p99=%v", tc.name, n, errs, p50, p95, p99)
+		p50, p95, p99, n, errs, firstErr := perfMeasure(perfConcur, perfRunEach, tc.run)
+		t.Logf("[PERF] %-24s n=%-7d errs=%d p50=%v p95=%v p99=%v err=%v", tc.name, n, errs, p50, p95, p99, firstErr)
 	}
 }
 
-func perfMeasure(concurrency int, dur time.Duration, fn func() error) (p50, p95, p99 time.Duration, total int, errs int) {
+func perfMeasure(concurrency int, dur time.Duration, fn func() error) (p50, p95, p99 time.Duration, total int, errs int, firstErr error) {
 	var mu sync.Mutex
 	var lats []time.Duration
 	var errCnt int
@@ -126,17 +132,24 @@ func perfMeasure(concurrency int, dur time.Duration, fn func() error) (p50, p95,
 			defer wg.Done()
 			var local []time.Duration
 			localErrs := 0
+			var localFirst error
 			for time.Now().Before(deadline) {
 				s := time.Now()
 				e := fn()
 				local = append(local, time.Since(s))
 				if e != nil {
 					localErrs++
+					if localFirst == nil {
+						localFirst = e
+					}
 				}
 			}
 			mu.Lock()
 			lats = append(lats, local...)
 			errCnt += localErrs
+			if firstErr == nil && localFirst != nil {
+				firstErr = localFirst
+			}
 			mu.Unlock()
 		}()
 	}
@@ -149,15 +162,17 @@ func perfMeasure(concurrency int, dur time.Duration, fn func() error) (p50, p95,
 		idx := int(float64(len(lats)-1) * p)
 		return lats[idx]
 	}
-	return pct(0.50), pct(0.95), pct(0.99), len(lats), errCnt
+	return pct(0.50), pct(0.95), pct(0.99), len(lats), errCnt, firstErr
 }
 
 func perfSeed(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	var cnt int64
-	db.Table("iam_user").Where("tenant_id = ?", perfTenant).Count(&cnt)
+	_ = db.Raw("select count(*) from iam_user where tenant_id = ?", perfTenant).Scan(&cnt).Error
 	if cnt >= perfUsers {
 		t.Logf("perf tenant data already seeded (%d users), skip seeding", cnt)
+		perfFixDeptPaths(db)
+		_ = db.Exec("ANALYZE iam_user, iam_department, iam_department_user, iam_role, iam_user_role, iam_person").Error
 		return
 	}
 	t.Logf("seeding perf tenant: users=%d depts=%d roles=%d (may take a few minutes)", perfUsers, perfDepts, perfRoles)
@@ -197,10 +212,7 @@ func perfSeed(t *testing.T, db *gorm.DB) {
 	if err := db.CreateInBatches(children, 500).Error; err != nil {
 		t.Fatalf("seed dept children: %v", err)
 	}
-	for i := range children {
-		children[i].DeptPath = "/" + root.ID + "/" + children[i].ID
-	}
-	_ = db.Model(&model.DepartmentEntity{}).Where("tenant_id = ? AND parent_id = ?", perfTenant, root.ID).Update("dept_path", gorm.Expr("'/"+root.ID+"/' || id")).Error
+	perfFixDeptPaths(db)
 
 	// dept relations: 3 per user = 300k
 	const relBatch = 3000
@@ -258,5 +270,21 @@ func perfSeed(t *testing.T, db *gorm.DB) {
 		}
 	}
 	flushUR()
+	// 刚大流量灌数后刷新规划器统计，避免 stale stats 让计划退化。
+	_ = db.Exec("ANALYZE iam_user, iam_department, iam_department_user, iam_role, iam_user_role, iam_person").Error
 	t.Logf("seeded roles+500k user_role, total seeding %v", time.Since(start))
+}
+
+// perfFixDeptPaths 用原生 SQL（绕过 tenant 插件）修正 dept_path：
+//
+//	root:     "/<rootID>"
+//	children: "/<rootID>/<childID>"
+func perfFixDeptPaths(db *gorm.DB) {
+	// 用 Raw 读（绕过 tenant 插件：无作用域 ctx 时插件 fail-closed 会查不到）。
+	var rootID string
+	if err := db.Raw("select id from iam_department where tenant_id = ? and parent_id = '' limit 1", perfTenant).Scan(&rootID).Error; err != nil || rootID == "" {
+		return
+	}
+	_ = db.Exec("UPDATE iam_department SET dept_path = ? WHERE id = ?", "/"+rootID, rootID).Error
+	_ = db.Exec("UPDATE iam_department SET dept_path = ? || '/' || id WHERE tenant_id = ? AND parent_id = ?", "/"+rootID, perfTenant, rootID).Error
 }
