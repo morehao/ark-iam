@@ -1,5 +1,14 @@
 # Changelog
 
+## [v0.5.6] - 2026-12-28
+
+### Features
+
+- **directory**: 在线目录查询 API 与 Go SDK (#168)
+- **auth**: 应用级 + D 租户级登录方式配置开关 (#167)
+
+**Full Changelog**: https://github.com/morehao/ark-iam/compare/v0.5.5...v0.5.6
+
 ## [v0.5.5] - 2026-12-25
 
 ### Features
