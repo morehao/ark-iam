@@ -1,0 +1,14 @@
+# Go module 子 tag 发布清单（唯一事实源，供 scripts/check-go-module-tags.sh 与 AGENTS.md 引用）。
+# 列：module-dir<TAB>policy<TAB>reason
+#   policy=tag      目录内代码变更后，发布窗口内必须打 <module-dir>/vX.Y.Z 注记 tag
+#   policy=internal 不发布子 tag（可执行入口/后台进程/示例/测试）
+contract	tag	最底层契约 module（sdk/pkg/apps 依赖）
+pkg	tag	共享公共层 module（pkg/appassembly 等）
+sdk	tag	对外 Go SDK（rp）
+apps/auth	tag	域库 module（pkg/appassembly 依赖）
+apps/platformadmin	tag	域库 module（pkg/appassembly 依赖）
+apps/tenantadmin	tag	域库 module（pkg/appassembly 依赖）
+apps/gateway	internal	可执行聚合入口（组合根），无外部消费者
+apps/domainctl	internal	后台编排进程，无外部消费者
+examples/rp-gin	internal	示例 module（独立 go.work），不发布
+e2e/mcp-auth	internal	E2E 测试 module（独立 go.work），不发布

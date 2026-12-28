@@ -118,9 +118,8 @@ const AuthProvider = createAuthProvider({ clientID: 'my_app_web' })
 
 ## 版本线
 
-- **Go 模块**（sdk / pkg）：各自子模块 tag（`sdk/vX.Y.Z`、`pkg/vX.Y.Z`，Go 多模块标准，`go get .../<mod>@vX.Y.Z` 依赖前缀对齐目录）。
-  当前 `sdk` 为 `v0.4.0`。其中 `sdk` 只保留 `rp`；服务端装配已内部化到 `pkg/appassembly`，**不再有 `sdk/server` 对外门面**。与仓库级 tag（如 `v0.2.1`）并存、互不影响。
-- **前端包**：`@morehao/ark-iam-react@X.Y.Z`（npm registry），当前 `0.2.0`。
+- **Go 模块**（`contract` / `pkg` / `sdk` / `apps/auth` / `apps/platformadmin` / `apps/tenantadmin`）：各自子模块 tag（`<module-dir>/vX.Y.Z`，Go 多模块标准，`go get .../<mod>@vX.Y.Z` 依赖前缀对齐目录）；当前版本以对应目录的 `v*` tag 列表为准（清单与发版规则见 `AGENTS.md`「Go 子模块 tag 发版规则」）。其中 `sdk` 只保留 `rp`；服务端装配已内部化到 `pkg/appassembly`，**不再有 `sdk/server` 对外门面**。与仓库级 tag（如 `v0.5.6`）并存、互不影响。
+- **前端包**：`@morehao/ark-iam-react@X.Y.Z`（npm registry），当前版本以 npm registry 与根 `v*` tag 为准。
 
 两套版本线独立演进、独立发布，不要求同号。
 
@@ -128,7 +127,7 @@ const AuthProvider = createAuthProvider({ clientID: 'my_app_web' })
 
 ## 参考样例（非 SDK 依赖路径）
 
-- [`examples/rp-gin/`](./examples/rp-gin/) —— **正式 RP 范本**。独立模块，`require github.com/morehao/ark-iam/sdk v0.4.0`（**不用 replace**），
+- [`examples/rp-gin/`](./examples/rp-gin/) —— **正式 RP 范本**。独立模块，`require github.com/morehao/ark-iam/sdk`（版本以该样例的 `go.mod` 为准，**不用 replace**），
   演示「引 SDK 依赖接入已有 IAM」的完整 RP 侧接入：`rp.NewVerifier` 本地验签 + 消费方自写 20 行 gin 中间件 +
   `rp.WithIdentity`/`IdentityFrom` 标准身份通道，并示范「令牌身份 → 本地业务身份」映射由消费方自加。
 
