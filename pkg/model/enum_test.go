@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// hardenedSingleColumnTypes 汇总 model 层「每字段一个具名类型」的字典枚举与 JSON 载具类型：
-// 17 个枚举（语义型 6 个 + 字段级开关型 11 个）+ 10 个载具类型。
+// hardenedSingleColumnTypes 汇总 model 层「每字段一个具名类型」的字典枚举与 JSON 载具类型
+// （语义型枚举 + 字段级开关型枚举 + JSON 载具类型）。
 //
 // 类型按所属实体分散声明在各自的 model 文件（person.go/user.go/domain.go/application.go/
 // application_client.go/connector.go/menu.go/user_identity.go/jsontypes.go），**刻意互不共用**：
@@ -27,6 +27,12 @@ func hardenedSingleColumnTypes() []reflect.Type {
 		reflect.TypeOf(EmailVerificationState("")),
 		reflect.TypeOf(AppPersonCreateTenantPolicy("")),
 		reflect.TypeOf(AppJoinByInvitePolicy("")),
+		reflect.TypeOf(AppUsernamePasswordLoginPolicy("")),
+		reflect.TypeOf(AppEmailPasswordLoginPolicy("")),
+		reflect.TypeOf(AppPhonePasswordLoginPolicy("")),
+		reflect.TypeOf(TenantUsernamePasswordLoginPolicy("")),
+		reflect.TypeOf(TenantEmailPasswordLoginPolicy("")),
+		reflect.TypeOf(TenantPhonePasswordLoginPolicy("")),
 		reflect.TypeOf(AppOwnerType("")),
 		reflect.TypeOf(ClientPKCEPolicy("")),
 		reflect.TypeOf(ClientAuthTimeClaimPolicy("")),
@@ -128,6 +134,24 @@ func TestFieldFlagConstantsUseEnableDisable(t *testing.T) {
 	pairs := map[string][2]string{
 		"AppPersonCreateTenantPolicy": {string(AppPersonCreateTenantPolicyEnable), string(AppPersonCreateTenantPolicyDisable)},
 		"AppJoinByInvitePolicy":       {string(AppJoinByInvitePolicyEnable), string(AppJoinByInvitePolicyDisable)},
+		"AppUsernamePasswordLoginPolicy": {
+			string(AppUsernamePasswordLoginPolicyEnable), string(AppUsernamePasswordLoginPolicyDisable),
+		},
+		"AppEmailPasswordLoginPolicy": {
+			string(AppEmailPasswordLoginPolicyEnable), string(AppEmailPasswordLoginPolicyDisable),
+		},
+		"AppPhonePasswordLoginPolicy": {
+			string(AppPhonePasswordLoginPolicyEnable), string(AppPhonePasswordLoginPolicyDisable),
+		},
+		"TenantUsernamePasswordLoginPolicy": {
+			string(TenantUsernamePasswordLoginPolicyEnable), string(TenantUsernamePasswordLoginPolicyDisable),
+		},
+		"TenantEmailPasswordLoginPolicy": {
+			string(TenantEmailPasswordLoginPolicyEnable), string(TenantEmailPasswordLoginPolicyDisable),
+		},
+		"TenantPhonePasswordLoginPolicy": {
+			string(TenantPhonePasswordLoginPolicyEnable), string(TenantPhonePasswordLoginPolicyDisable),
+		},
 		"ClientPKCEPolicy":            {string(ClientPKCEPolicyEnable), string(ClientPKCEPolicyDisable)},
 		"ClientAuthTimeClaimPolicy":   {string(ClientAuthTimeClaimPolicyEnable), string(ClientAuthTimeClaimPolicyDisable)},
 		"ConnectorAutoCreateUserFlag": {string(ConnectorAutoCreateUserFlagEnable), string(ConnectorAutoCreateUserFlagDisable)},
@@ -192,21 +216,27 @@ func gormTagValue(tag, key string) string {
 // 列名（如 is_suspended/is_owner/is_verified 已改名）或字段类型回退成 bool 都必须在这里失败。
 func TestHardenedColumnsUseNamedEnums(t *testing.T) {
 	want := map[string]reflect.Type{
-		TableNamePerson + ".password_status":                 reflect.TypeOf(PasswordStatus("")),
-		TableNamePerson + ".status":                          reflect.TypeOf(PersonStatus("")),
-		TableNameUser + ".status":                            reflect.TypeOf(UserStatus("")),
-		TableNameUser + ".owner_type":                        reflect.TypeOf(OwnerType("")),
-		TableNameDomain + ".status":                          reflect.TypeOf(DomainStatus("")),
-		TableNameApplication + ".allow_person_create_tenant": reflect.TypeOf(AppPersonCreateTenantPolicy("")),
-		TableNameApplication + ".allow_join_by_invite":       reflect.TypeOf(AppJoinByInvitePolicy("")),
-		TableNameApplicationClient + ".require_pkce":         reflect.TypeOf(ClientPKCEPolicy("")),
-		TableNameApplicationClient + ".require_auth_time":    reflect.TypeOf(ClientAuthTimeClaimPolicy("")),
-		TableNameConnector + ".allow_auto_create_user":       reflect.TypeOf(ConnectorAutoCreateUserFlag("")),
-		TableNameConnector + ".sync_profile":                 reflect.TypeOf(ConnectorSyncProfileFlag("")),
-		TableNameConnector + ".enable_token_storage":         reflect.TypeOf(ConnectorTokenStorageFlag("")),
-		TableNameMenu + ".hidden":                            reflect.TypeOf(MenuHiddenFlag("")),
-		TableNameMenu + ".external_link":                     reflect.TypeOf(MenuExternalLinkFlag("")),
-		TableNameMenu + ".keep_alive":                        reflect.TypeOf(MenuKeepAliveFlag("")),
+		TableNamePerson + ".password_status":                    reflect.TypeOf(PasswordStatus("")),
+		TableNamePerson + ".status":                             reflect.TypeOf(PersonStatus("")),
+		TableNameUser + ".status":                               reflect.TypeOf(UserStatus("")),
+		TableNameUser + ".owner_type":                           reflect.TypeOf(OwnerType("")),
+		TableNameDomain + ".status":                             reflect.TypeOf(DomainStatus("")),
+		TableNameApplication + ".allow_person_create_tenant":    reflect.TypeOf(AppPersonCreateTenantPolicy("")),
+		TableNameApplication + ".allow_join_by_invite":          reflect.TypeOf(AppJoinByInvitePolicy("")),
+		TableNameApplication + ".allow_username_password_login": reflect.TypeOf(AppUsernamePasswordLoginPolicy("")),
+		TableNameApplication + ".allow_email_password_login":    reflect.TypeOf(AppEmailPasswordLoginPolicy("")),
+		TableNameApplication + ".allow_phone_password_login":    reflect.TypeOf(AppPhonePasswordLoginPolicy("")),
+		TableNameTenant + ".allow_username_password_login":      reflect.TypeOf(TenantUsernamePasswordLoginPolicy("")),
+		TableNameTenant + ".allow_email_password_login":         reflect.TypeOf(TenantEmailPasswordLoginPolicy("")),
+		TableNameTenant + ".allow_phone_password_login":         reflect.TypeOf(TenantPhonePasswordLoginPolicy("")),
+		TableNameApplicationClient + ".require_pkce":            reflect.TypeOf(ClientPKCEPolicy("")),
+		TableNameApplicationClient + ".require_auth_time":       reflect.TypeOf(ClientAuthTimeClaimPolicy("")),
+		TableNameConnector + ".allow_auto_create_user":          reflect.TypeOf(ConnectorAutoCreateUserFlag("")),
+		TableNameConnector + ".sync_profile":                    reflect.TypeOf(ConnectorSyncProfileFlag("")),
+		TableNameConnector + ".enable_token_storage":            reflect.TypeOf(ConnectorTokenStorageFlag("")),
+		TableNameMenu + ".hidden":                               reflect.TypeOf(MenuHiddenFlag("")),
+		TableNameMenu + ".external_link":                        reflect.TypeOf(MenuExternalLinkFlag("")),
+		TableNameMenu + ".keep_alive":                           reflect.TypeOf(MenuKeepAliveFlag("")),
 		// ===== MCP 用户委托授权 =====
 		TableNameAPIResource + ".resource_kind":                      reflect.TypeOf(APIResourceKind("")),
 		TableNameAPIResource + ".verification_status":                reflect.TypeOf(APIResourceVerificationStatus("")),

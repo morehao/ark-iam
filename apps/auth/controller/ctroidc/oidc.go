@@ -214,7 +214,7 @@ func (ctr *OIDCCtr) CreateTenant(ctx *gin.Context) {
 	gincontext.Success(ctx, res)
 }
 
-// LoginConfig 登录页前置策略查询：由 authRequestID 反查应用是否允许自助注册。
+// LoginConfig 登录页前置策略查询：由 authRequestID 反查应用的生效登录方式与是否允许自助注册/建租户。
 // @Tags OIDC
 // @Summary 登录页前置策略查询
 // @accept application/json

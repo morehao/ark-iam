@@ -56,6 +56,7 @@ export {
 
 export type {
   OwnerType,
+  LoginMethod,
   TenantSelectionItem,
   ApiResponse,
   OIDCLoginReq,

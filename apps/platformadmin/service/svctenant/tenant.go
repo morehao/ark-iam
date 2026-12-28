@@ -100,6 +100,21 @@ func (svc *tenantSvc) Create(ctx context.Context, req *dtotenant.TenantCreateReq
 		}
 		createStatus = model.TenantStatusProvisioning
 	}
+	// 登录方式仅 dedicated（D）租户可配置：shared 传非 nil（含显式 []）拒绝，
+	// 避免"配置了但不参与求值"的误导；D 传非 nil 先归一化，nil 交由核心按全部允许写入。
+	var createLoginMethods model.LoginMethodList
+	if req.LoginMethods != nil {
+		if !isDedicated {
+			glog.Errorf(ctx, "[svctenant.TenantCreate] shared 租户不可配置登录方式, req:%s", gutil.ToJsonString(req))
+			return nil, code.GetError(code.TenantLoginMethodsInvalidError)
+		}
+		normalized, ok := model.NormalizeLoginMethods(req.LoginMethods)
+		if !ok {
+			glog.Errorf(ctx, "[svctenant.TenantCreate] 非法登录方式配置, req:%s", gutil.ToJsonString(req))
+			return nil, code.GetError(code.TenantLoginMethodsInvalidError)
+		}
+		createLoginMethods = normalized
+	}
 
 	var (
 		tenantID         string
@@ -117,6 +132,7 @@ func (svc *tenantSvc) Create(ctx context.Context, req *dtotenant.TenantCreateReq
 				IsolationMode: req.IsolationMode,
 				Tag:           req.Tag,
 				Type:          tenantType,
+				LoginMethods:  createLoginMethods,
 			},
 			AdminUser: &user.CreateReq{
 				Person: &person.FindOrCreateReq{
@@ -346,6 +362,21 @@ func (svc *tenantSvc) Update(ctx context.Context, req *dtotenant.TenantUpdateReq
 			return code.GetError(code.DomainStatusInvalidError)
 		}
 	}
+	// 登录方式：仅 dedicated（D）租户可配置，shared 传非 nil（含显式 []）拒绝。
+	// nil 表示不修改（shared 更新也不得覆盖已有开关列）；非 nil 归一化后写入三个开关列。
+	var updateLoginMethods model.LoginMethodList
+	if req.LoginMethods != nil {
+		if tenantEntity.IsolationMode != model.TenantIsolationDedicated {
+			glog.Errorf(ctx, "[svctenant.TenantUpdate] shared 租户不可配置登录方式, tenantID:%s, req:%s", req.TenantID, gutil.ToJsonString(req))
+			return code.GetError(code.TenantLoginMethodsInvalidError)
+		}
+		normalized, ok := model.NormalizeLoginMethods(req.LoginMethods)
+		if !ok {
+			glog.Errorf(ctx, "[svctenant.TenantUpdate] 非法登录方式配置, tenantID:%s, req:%s", req.TenantID, gutil.ToJsonString(req))
+			return code.GetError(code.TenantLoginMethodsInvalidError)
+		}
+		updateLoginMethods = normalized
+	}
 
 	userID := req.Operator.UserID
 	tenantType := req.Type
@@ -372,6 +403,13 @@ func (svc *tenantSvc) Update(ctx context.Context, req *dtotenant.TenantUpdateReq
 		"tag":        req.Tag,
 		"type":       tenantType,
 		"updated_by": userID,
+	}
+	if req.LoginMethods != nil {
+		loginEntity := &model.TenantEntity{}
+		loginEntity.SetLoginMethods(updateLoginMethods)
+		updateMap["allow_username_password_login"] = loginEntity.AllowUsernamePasswordLogin
+		updateMap["allow_email_password_login"] = loginEntity.AllowEmailPasswordLogin
+		updateMap["allow_phone_password_login"] = loginEntity.AllowPhonePasswordLogin
 	}
 	if err := dao.NewTenantDao(dao.WithDBGetter(svc.db)).UpdateMap(ctx, req.TenantID, updateMap); err != nil {
 		glog.Errorf(ctx, "[svctenant.TenantUpdate] dao UpdateMap fail, err:%v, req:%s", err, gutil.ToJsonString(req))
@@ -409,6 +447,7 @@ func (svc *tenantSvc) Detail(ctx context.Context, req *dtotenant.TenantDetailReq
 			Type:          tenantEntity.Type,
 			IsolationMode: tenantEntity.IsolationMode,
 			Issuer:        tenantEntity.Issuer,
+			LoginMethods:  tenantEntity.AllowedLoginMethods(),
 		},
 		OperatorBaseInfo: gobject.OperatorBaseInfo{
 			CreatedAt: tenantEntity.CreatedAt.Unix(),
@@ -454,6 +493,7 @@ func (svc *tenantSvc) PageList(ctx context.Context, req *dtotenant.TenantPageLis
 				Type:          v.Type,
 				IsolationMode: v.IsolationMode,
 				Issuer:        v.Issuer,
+				LoginMethods:  v.AllowedLoginMethods(),
 			},
 			OperatorBaseInfo: gobject.OperatorBaseInfo{
 				CreatedAt: v.CreatedAt.Unix(),

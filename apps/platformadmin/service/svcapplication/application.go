@@ -179,6 +179,16 @@ func (svc *applicationSvc) Create(ctx context.Context, req *dtoapplication.Appli
 		glog.Errorf(ctx, "[svcapplication.Create] 非法邀请加入策略, req:%s", gutil.ToJsonString(req))
 		return nil, code.GetError(code.ApplicationCreateError)
 	}
+	// 登录方式：nil 按默认「全部允许」写入；非 nil（含显式 [] 全关）先校验归一化。
+	loginMethods := model.AllLoginMethods()
+	if req.LoginMethods != nil {
+		normalized, ok := model.NormalizeLoginMethods(req.LoginMethods)
+		if !ok {
+			glog.Errorf(ctx, "[svcapplication.Create] 非法登录方式配置, req:%s", gutil.ToJsonString(req))
+			return nil, code.GetError(code.ApplicationLoginMethodsInvalidError)
+		}
+		loginMethods = normalized
+	}
 	// 归属（owner_type/owner_tenant_id）是写菜单权的唯一依据（§5）：非法取值或 tenant 缺租户 id 直接拒绝。
 	ownerType, ownerTenantID, ok := resolveCreateOwner(model.AppSourceThirdParty, req)
 	if !ok {
@@ -213,6 +223,7 @@ func (svc *applicationSvc) Create(ctx context.Context, req *dtoapplication.Appli
 		Sort:                    req.Sort,
 		CreatedBy:               req.Operator.UserID,
 	}
+	entity.SetLoginMethods(loginMethods)
 	if err := dao.NewApplicationDao(dao.WithDBGetter(svc.db)).Insert(ctx, entity); err != nil {
 		glog.Errorf(ctx, "[svcapplication.Create] dao Insert fail, err:%v, req:%s", err, gutil.ToJsonString(req))
 		return nil, code.GetError(code.ApplicationCreateError)
@@ -248,6 +259,16 @@ func (svc *applicationSvc) Update(ctx context.Context, req *dtoapplication.Appli
 	if !isValidJoinByInvitePolicy(req.AllowJoinByInvite) {
 		glog.Errorf(ctx, "[svcapplication.Update] 非法邀请加入策略, req:%s", gutil.ToJsonString(req))
 		return code.GetError(code.ApplicationUpdateError)
+	}
+	// 登录方式：nil 表示不修改；非 nil（含显式 [] 全关）先校验归一化。
+	var loginMethods model.LoginMethodList
+	if req.LoginMethods != nil {
+		normalized, ok := model.NormalizeLoginMethods(req.LoginMethods)
+		if !ok {
+			glog.Errorf(ctx, "[svcapplication.Update] 非法登录方式配置, req:%s", gutil.ToJsonString(req))
+			return code.GetError(code.ApplicationLoginMethodsInvalidError)
+		}
+		loginMethods = normalized
 	}
 	entity, err := dao.NewApplicationDao(dao.WithDBGetter(svc.db)).GetByID(ctx, req.AppID)
 	if err != nil {
@@ -296,6 +317,11 @@ func (svc *applicationSvc) Update(ctx context.Context, req *dtoapplication.Appli
 	if req.AllowJoinByInvite != "" {
 		updateEntity.AllowJoinByInvite = req.AllowJoinByInvite
 		fields = append(fields, "allow_join_by_invite")
+	}
+	// 登录方式：nil 表示不修改；非 nil（含显式 [] 全关）写入三个开关列。
+	if req.LoginMethods != nil {
+		updateEntity.SetLoginMethods(loginMethods)
+		fields = append(fields, "allow_username_password_login", "allow_email_password_login", "allow_phone_password_login")
 	}
 	// 角色模板：null 表示不修改（与本结构其余可选字段一致），[] 表示清空，传值即全量替换。
 	// 模板是契约值的唯一来源，改动后必须同步到所有已订阅该应用的租户（新增/改名 → 物化角色，
@@ -370,6 +396,7 @@ func (svc *applicationSvc) Detail(ctx context.Context, req *dtoapplication.Appli
 		OwnerTenantID:           entity.OwnerTenantID,
 		AllowPersonCreateTenant: entity.AllowPersonCreateTenant,
 		AllowJoinByInvite:       entity.AllowJoinByInvite,
+		LoginMethods:            entity.AllowedLoginMethods(),
 		RoleTemplate:            entity.RoleTemplate,
 		CreatedAt:               entity.CreatedAt.Unix(),
 	}, nil
@@ -413,6 +440,7 @@ func (svc *applicationSvc) PageList(ctx context.Context, req *dtoapplication.App
 			OwnerTenantID:           v.OwnerTenantID,
 			AllowPersonCreateTenant: v.AllowPersonCreateTenant,
 			AllowJoinByInvite:       v.AllowJoinByInvite,
+			LoginMethods:            v.AllowedLoginMethods(),
 			// 列表带上角色模板：编辑弹窗以列表行为初值，缺了它会把"未修改"误判成"清空"
 			RoleTemplate: v.RoleTemplate,
 			CreatedAt:    v.CreatedAt.Unix(),

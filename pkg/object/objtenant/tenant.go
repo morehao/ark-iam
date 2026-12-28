@@ -18,4 +18,9 @@ type TenantBaseInfo struct {
 	IsolationMode model.TenantIsolationMode `json:"isolationMode" form:"isolationMode"` // 隔离模式
 	// Issuer D 租户派生缓存 issuer（active 时 = active primary host 派生）；S/平台为空。只读回显。
 	Issuer string `json:"issuer" form:"issuer"` // 派生缓存issuer(只读回显)
+	// LoginMethods 登录方式配置（组合方式 username_password/email_password/phone_password；当前仅密码登录）：D（dedicated）租户专用，
+	// 请求 issuer 命中该租户 issuer 时与申请应用级策略取交集；shared 租户不可配置（传非 nil 被拒），
+	// 出参恒为全部允许。
+	// 创建/更新省略（null）分别表示按默认全部允许 / 不修改；显式 [] 表示关闭全部登录方式。
+	LoginMethods model.LoginMethodList `json:"loginMethods" form:"loginMethods"`
 }

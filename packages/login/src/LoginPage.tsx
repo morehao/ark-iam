@@ -7,6 +7,8 @@
 //   - requiresTenantSelection：选租户后继续；
 //   - personID 且无租户（零租户已登录 person）：允许则引导建租户，否则明确报错；
 //   - 107004（系统未初始化）：跳 {basePath}/install。
+//   - 登录方式（/oidc/login-config 的 loginMethods，当前仅密码组合）动态决定允许的登录标识类型；
+//     空集合表示当前不允许任何登录方式：展示提示并禁用登录。
 //
 // 设计约束（对齐 packages 规范）：
 //   - antd Form/Input/Button/Alert/List/Radio + 内联样式，**不引入任何 CSS 文件**；
@@ -37,12 +39,30 @@ import {
   registerPerson,
 } from './api'
 import { appPath, ensureRuntimeConfig, getRuntimeConfig, setAppBase } from './config'
-import type { TenantSelectionItem } from './types'
+import type { LoginMethod, TenantSelectionItem } from './types'
 
 const { Title, Text, Paragraph } = Typography
 
 /** 页面 4 个 mode。 */
 type Mode = 'login' | 'register' | 'createTenant' | 'changePassword'
+
+/**
+ * 密码组合登录方式 → 登录标识类型与中文标签。
+ * 标识类型顺序固定为 username → email → phone（与后端 model.AllLoginMethods 同口径）。
+ * 登录页当前只渲染密码表单；后续 email_otp / phone_otp 出现时按「密码登录 / 验证码登录」分组展示。
+ */
+const PASSWORD_LOGIN_METHOD_IDENTIFIERS: {
+  method: LoginMethod
+  identifier: 'username' | 'email' | 'phone'
+  label: string
+}[] = [
+  { method: 'username_password', identifier: 'username', label: '用户名' },
+  { method: 'email_password', identifier: 'email', label: '邮箱' },
+  { method: 'phone_password', identifier: 'phone', label: '手机号' },
+]
+
+/** 密码组合登录方式固定顺序（与后端 model.AllLoginMethods 同口径）。 */
+const DEFAULT_LOGIN_METHODS: LoginMethod[] = PASSWORD_LOGIN_METHOD_IDENTIFIERS.map((item) => item.method)
 
 /** LoginPage props。 */
 export interface LoginPageProps {
@@ -190,6 +210,10 @@ export function LoginPage({ title, subtitle, basePath, onLoggedIn }: LoginPagePr
 
   // 应用是否开放自助注册
   const [allowRegister, setAllowRegister] = useState(false)
+  // 当前生效的登录方式；旧后端不下发 loginMethods 时按全部三项兼容，空数组保持为空（全部关闭）
+  const [loginMethods, setLoginMethods] = useState<LoginMethod[]>(DEFAULT_LOGIN_METHODS)
+  // 登录页前置策略加载失败（非系统未初始化类错误）：fail-closed，禁用登录并提示刷新重试
+  const [loginConfigFailed, setLoginConfigFailed] = useState(false)
 
   const mountedRef = useRef(true)
 
@@ -233,10 +257,16 @@ export function LoginPage({ title, subtitle, basePath, onLoggedIn }: LoginPagePr
       }
       try {
         const resp = await getLoginConfig({ authRequestID })
-        if (mountedRef.current) setAllowRegister(!!resp.allowPersonCreateTenant)
+        if (mountedRef.current) {
+          setAllowRegister(!!resp.allowPersonCreateTenant)
+          // 旧后端缺省 loginMethods 视为全部允许；显式 [] 表示不允许任何登录方式，不得回落默认
+          setLoginMethods(resp.loginMethods ?? DEFAULT_LOGIN_METHODS)
+          setLoginConfigFailed(false)
+        }
       } catch (err) {
         if (!mountedRef.current) return
         setAllowRegister(false)
+        setLoginConfigFailed(true)
         if (installRedirectForError(err)) redirectTo('/install')
       }
     }
@@ -266,12 +296,20 @@ export function LoginPage({ title, subtitle, basePath, onLoggedIn }: LoginPagePr
 
   // ---- login ----
   const handleLogin = async () => {
+    if (loginConfigFailed) {
+      setError('加载登录配置失败，请刷新页面重试')
+      return
+    }
+    if (loginMethodEmpty) {
+      setError('当前未开放任何登录方式，请联系管理员')
+      return
+    }
     if (!authRequestID) {
       setError('缺少认证请求 ID，请从应用重新发起登录')
       return
     }
     if (!identifier.trim() || !password.trim()) {
-      setError('请输入用户名和密码')
+      setError('请输入账号和密码')
       return
     }
     setLoading(true)
@@ -466,6 +504,25 @@ export function LoginPage({ title, subtitle, basePath, onLoggedIn }: LoginPagePr
     boxShadow: '0 8px 20px rgba(22,119,255,0.35)',
   } as const
 
+  // 生效登录方式（按固定顺序归一；空集合 = 当前未开放任何登录方式）。
+  // 登录页当前只有密码表单：从生效组合中推导允许的标识类型标签（按 username → email → phone 顺序），
+  // 后续接入 email_otp / phone_otp 时按「密码登录 / 验证码登录」分组展示。
+  const effectiveLoginMethods = useMemo(
+    () => DEFAULT_LOGIN_METHODS.filter((method) => loginMethods.includes(method)),
+    [loginMethods],
+  )
+  const loginMethodEmpty = effectiveLoginMethods.length === 0
+  const loginBlocked = loginMethodEmpty || loginConfigFailed
+  const effectiveLoginMethodLabels = PASSWORD_LOGIN_METHOD_IDENTIFIERS.filter((item) =>
+    effectiveLoginMethods.includes(item.method),
+  ).map((item) => item.label)
+  const accountLabel = effectiveLoginMethodLabels.length > 0 ? effectiveLoginMethodLabels.join(' / ') : '账号'
+  const accountPlaceholder = loginMethodEmpty
+    ? '当前未开放登录方式'
+    : effectiveLoginMethods.length === DEFAULT_LOGIN_METHODS.length
+      ? '请输入用户名'
+      : `请输入${effectiveLoginMethodLabels.join(' / ')}`
+
   const titleText =
     mode === 'register'
       ? '注册账号'
@@ -603,14 +660,31 @@ export function LoginPage({ title, subtitle, basePath, onLoggedIn }: LoginPagePr
             </Form>
           ) : (
             <>
+              {loginConfigFailed && (
+                <Alert
+                  type="error"
+                  showIcon
+                  message="加载登录配置失败，请刷新页面重试"
+                  style={{ marginBottom: 16 }}
+                />
+              )}
+              {!loginConfigFailed && loginMethodEmpty && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  message="当前未开放任何登录方式，请联系管理员"
+                  style={{ marginBottom: 16 }}
+                />
+              )}
               <Form layout="vertical" onFinish={handleLogin} requiredMark={false}>
-                <Form.Item label="用户名 / 邮箱 / 手机号" required>
+                <Form.Item label={accountLabel} required>
                   <Input
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
-                    placeholder="请输入用户名"
+                    placeholder={accountPlaceholder}
                     autoFocus
                     autoComplete="username"
+                    disabled={loginBlocked}
                   />
                 </Form.Item>
                 <Form.Item label="密码" required>
@@ -619,9 +693,17 @@ export function LoginPage({ title, subtitle, basePath, onLoggedIn }: LoginPagePr
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="请输入密码"
                     autoComplete="current-password"
+                    disabled={loginBlocked}
                   />
                 </Form.Item>
-                <Button type="primary" htmlType="submit" block loading={loading} style={primaryBtnStyle}>
+                <Button
+                  type="primary"
+                  htmlType="submit"
+                  block
+                  loading={loading}
+                  disabled={loginBlocked}
+                  style={primaryBtnStyle}
+                >
                   登录
                 </Button>
               </Form>

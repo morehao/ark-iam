@@ -182,276 +182,6 @@ const docTemplateauth = `{
                 }
             }
         },
-        "/v1/auth/connector-factories": {
-            "get": {
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "连接器"
-                ],
-                "summary": "连接器工厂列表",
-                "parameters": [
-                    {
-                        "enum": [
-                            "oidc",
-                            "oauth2"
-                        ],
-                        "type": "string",
-                        "x-enum-comments": {
-                            "ConnectorProtocolOAuth2": "OAuth2 协议",
-                            "ConnectorProtocolOIDC": "OIDC 协议"
-                        },
-                        "x-enum-descriptions": [
-                            "OIDC 协议",
-                            "OAuth2 协议"
-                        ],
-                        "x-enum-varnames": [
-                            "ConnectorProtocolOIDC",
-                            "ConnectorProtocolOAuth2"
-                        ],
-                        "name": "protocol",
-                        "in": "query"
-                    },
-                    {
-                        "enum": [
-                            "google",
-                            "github",
-                            "microsoft",
-                            "wechat"
-                        ],
-                        "type": "string",
-                        "x-enum-comments": {
-                            "ConnectorProviderGithub": "GitHub",
-                            "ConnectorProviderGoogle": "Google",
-                            "ConnectorProviderMicrosoft": "Microsoft Entra ID",
-                            "ConnectorProviderWechat": "微信"
-                        },
-                        "x-enum-descriptions": [
-                            "Google",
-                            "GitHub",
-                            "Microsoft Entra ID",
-                            "微信"
-                        ],
-                        "x-enum-varnames": [
-                            "ConnectorProviderGoogle",
-                            "ConnectorProviderGithub",
-                            "ConnectorProviderMicrosoft",
-                            "ConnectorProviderWechat"
-                        ],
-                        "name": "provider",
-                        "in": "query"
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/gincontext.DtoRender"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/dtoconnector.ConnectorFactoryListResp"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    }
-                }
-            }
-        },
-        "/v1/auth/connectors": {
-            "get": {
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "连接器"
-                ],
-                "summary": "连接器列表分页",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "显示名称",
-                        "name": "displayName",
-                        "in": "query"
-                    },
-                    {
-                        "type": "string",
-                        "description": "名称",
-                        "name": "name",
-                        "in": "query"
-                    },
-                    {
-                        "type": "integer",
-                        "description": "页码",
-                        "name": "page",
-                        "in": "query"
-                    },
-                    {
-                        "maximum": 1000,
-                        "type": "integer",
-                        "description": "每页数据条数",
-                        "name": "pageSize",
-                        "in": "query"
-                    },
-                    {
-                        "enum": [
-                            "oidc",
-                            "oauth2"
-                        ],
-                        "type": "string",
-                        "x-enum-comments": {
-                            "ConnectorProtocolOAuth2": "OAuth2 协议",
-                            "ConnectorProtocolOIDC": "OIDC 协议"
-                        },
-                        "x-enum-descriptions": [
-                            "OIDC 协议",
-                            "OAuth2 协议"
-                        ],
-                        "x-enum-varnames": [
-                            "ConnectorProtocolOIDC",
-                            "ConnectorProtocolOAuth2"
-                        ],
-                        "description": "协议类型",
-                        "name": "protocol",
-                        "in": "query"
-                    },
-                    {
-                        "enum": [
-                            "google",
-                            "github",
-                            "microsoft",
-                            "wechat"
-                        ],
-                        "type": "string",
-                        "x-enum-comments": {
-                            "ConnectorProviderGithub": "GitHub",
-                            "ConnectorProviderGoogle": "Google",
-                            "ConnectorProviderMicrosoft": "Microsoft Entra ID",
-                            "ConnectorProviderWechat": "微信"
-                        },
-                        "x-enum-descriptions": [
-                            "Google",
-                            "GitHub",
-                            "Microsoft Entra ID",
-                            "微信"
-                        ],
-                        "x-enum-varnames": [
-                            "ConnectorProviderGoogle",
-                            "ConnectorProviderGithub",
-                            "ConnectorProviderMicrosoft",
-                            "ConnectorProviderWechat"
-                        ],
-                        "description": "提供商",
-                        "name": "provider",
-                        "in": "query"
-                    },
-                    {
-                        "enum": [
-                            "enable",
-                            "disable"
-                        ],
-                        "type": "string",
-                        "x-enum-comments": {
-                            "ConnectorStatusDisable": "停用：保留配置但不参与授权",
-                            "ConnectorStatusEnable": "启用：可用，参与授权与回调"
-                        },
-                        "x-enum-descriptions": [
-                            "启用：可用，参与授权与回调",
-                            "停用：保留配置但不参与授权"
-                        ],
-                        "x-enum-varnames": [
-                            "ConnectorStatusEnable",
-                            "ConnectorStatusDisable"
-                        ],
-                        "description": "状态",
-                        "name": "status",
-                        "in": "query"
-                    },
-                    {
-                        "type": "string",
-                        "description": "租户ID",
-                        "name": "tenantID",
-                        "in": "query"
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/gincontext.DtoRender"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/dtoauth.ConnectorPageListResp"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    }
-                }
-            },
-            "post": {
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "连接器"
-                ],
-                "summary": "创建连接器",
-                "parameters": [
-                    {
-                        "description": "创建连接器",
-                        "name": "req",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/dtoauth.ConnectorCreateReq"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/gincontext.DtoRender"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/dtoauth.ConnectorCreateResp"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    }
-                }
-            }
-        },
         "/v1/auth/connectors/callback": {
             "get": {
                 "consumes": [
@@ -508,140 +238,6 @@ const docTemplateauth = `{
                 }
             }
         },
-        "/v1/auth/connectors/{connectorID}": {
-            "get": {
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "连接器"
-                ],
-                "summary": "连接器详情",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "连接器ID",
-                        "name": "connectorID",
-                        "in": "path",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/gincontext.DtoRender"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/dtoauth.ConnectorDetailResp"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    }
-                }
-            },
-            "put": {
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "连接器"
-                ],
-                "summary": "修改连接器",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "连接器ID",
-                        "name": "connectorID",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "description": "修改连接器",
-                        "name": "req",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/dtoauth.ConnectorUpdateReq"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/gincontext.DtoRender"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "type": "string"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    }
-                }
-            },
-            "delete": {
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "连接器"
-                ],
-                "summary": "删除连接器",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "连接器ID",
-                        "name": "connectorID",
-                        "in": "path",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/gincontext.DtoRender"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "type": "string"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    }
-                }
-            }
-        },
         "/v1/auth/connectors/{connectorID}/authorize": {
             "post": {
                 "consumes": [
@@ -685,6 +281,93 @@ const docTemplateauth = `{
                                     "properties": {
                                         "data": {
                                             "$ref": "#/definitions/dtoconnector.ConnectorAuthorizeResp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/auth/email-verification/confirm": {
+            "get": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "自然人管理"
+                ],
+                "summary": "邮箱验证回调确认（点链接后调用，无鉴权）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "name": "token",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "string"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/auth/external/exchange": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "认证"
+                ],
+                "summary": "外部主体换取统一账号并签发 access token（仅服务端机器调用）",
+                "parameters": [
+                    {
+                        "description": "外部主体换取请求",
+                        "name": "req",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dtoexternal.ExternalExchangeReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dtoexternal.ExternalExchangeResp"
                                         }
                                     }
                                 }
@@ -843,6 +526,200 @@ const docTemplateauth = `{
                                     "properties": {
                                         "data": {
                                             "type": "string"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/auth/me/email-verification": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "自然人管理"
+                ],
+                "summary": "发起可信邮箱验证（发送验证链接）",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dtoperson.PersonSendEmailVerificationResp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/auth/me/oauth-grants": {
+            "get": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "MCP授权"
+                ],
+                "summary": "我的授权列表（当前自然人，跨租户；可按租户/资源/状态/关键字筛选）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "name": "keyword",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "name": "pageSize",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "name": "resourceID",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "active",
+                            "revoked"
+                        ],
+                        "type": "string",
+                        "x-enum-varnames": [
+                            "OAuthGrantStatusActive",
+                            "OAuthGrantStatusRevoked"
+                        ],
+                        "name": "status",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "name": "tenantID",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dtooauthgrant.OAuthGrantListResp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/auth/me/oauth-grants/{grantID}": {
+            "get": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "MCP授权"
+                ],
+                "summary": "我的授权详情（仅本人；含关联协议 requestID）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "授权ID",
+                        "name": "grantID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dtooauthgrant.OAuthGrantDetailResp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/auth/me/oauth-grants/{grantID}/revoke": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "MCP授权"
+                ],
+                "summary": "撤销我的授权（仅本人；撤销后旧 refresh 立即被拒，已签发访问令牌最迟 exp 失效）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "授权ID",
+                        "name": "grantID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dtooauthgrant.OAuthGrantRevokeResp"
                                         }
                                     }
                                 }
@@ -1046,433 +923,20 @@ const docTemplateauth = `{
         }
     },
     "definitions": {
-        "dtoauth.ConnectorCreateReq": {
-            "type": "object",
-            "properties": {
-                "allowAutoCreateUser": {
-                    "description": "是否允许自动创建用户(enable/disable)",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorAutoCreateUserFlag"
-                        }
-                    ]
-                },
-                "claimMapping": {
-                    "description": "声明映射",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorClaimMapping"
-                        }
-                    ]
-                },
-                "config": {
-                    "description": "连接器配置",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorConfig"
-                        }
-                    ]
-                },
-                "displayName": {
-                    "description": "显示名称",
-                    "type": "string"
-                },
-                "domainPolicy": {
-                    "description": "域策略",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorDomainPolicy"
-                        }
-                    ]
-                },
-                "enableTokenStorage": {
-                    "description": "是否启用令牌存储(enable/disable)",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorTokenStorageFlag"
-                        }
-                    ]
-                },
-                "name": {
-                    "description": "连接器名称",
-                    "type": "string"
-                },
-                "protocol": {
-                    "description": "协议类型",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorProtocol"
-                        }
-                    ]
-                },
-                "provider": {
-                    "description": "提供商",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorProvider"
-                        }
-                    ]
-                },
-                "status": {
-                    "description": "状态",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorStatus"
-                        }
-                    ]
-                },
-                "syncProfile": {
-                    "description": "是否同步资料(enable/disable)",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorSyncProfileFlag"
-                        }
-                    ]
-                },
-                "tenantID": {
-                    "description": "租户ID",
-                    "type": "string"
-                }
-            }
-        },
-        "dtoauth.ConnectorCreateResp": {
-            "type": "object",
-            "properties": {
-                "connectorID": {
-                    "description": "连接器ID",
-                    "type": "string"
-                }
-            }
-        },
-        "dtoauth.ConnectorDetailResp": {
-            "type": "object",
-            "properties": {
-                "allowAutoCreateUser": {
-                    "description": "是否允许自动创建用户(enable/disable)",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorAutoCreateUserFlag"
-                        }
-                    ]
-                },
-                "claimMapping": {
-                    "description": "声明映射",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorClaimMapping"
-                        }
-                    ]
-                },
-                "config": {
-                    "description": "连接器配置",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorConfig"
-                        }
-                    ]
-                },
-                "connectorID": {
-                    "description": "连接器ID",
-                    "type": "string"
-                },
-                "createdAt": {
-                    "description": "创建时间",
-                    "type": "integer"
-                },
-                "createdBy": {
-                    "description": "创建人id",
-                    "type": "integer"
-                },
-                "displayName": {
-                    "description": "显示名称",
-                    "type": "string"
-                },
-                "domainPolicy": {
-                    "description": "域策略",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorDomainPolicy"
-                        }
-                    ]
-                },
-                "enableTokenStorage": {
-                    "description": "是否启用令牌存储(enable/disable)",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorTokenStorageFlag"
-                        }
-                    ]
-                },
-                "name": {
-                    "description": "连接器名称",
-                    "type": "string"
-                },
-                "protocol": {
-                    "description": "协议类型",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorProtocol"
-                        }
-                    ]
-                },
-                "provider": {
-                    "description": "提供商",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorProvider"
-                        }
-                    ]
-                },
-                "status": {
-                    "description": "状态",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorStatus"
-                        }
-                    ]
-                },
-                "syncProfile": {
-                    "description": "是否同步资料(enable/disable)",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorSyncProfileFlag"
-                        }
-                    ]
-                },
-                "tenantID": {
-                    "description": "租户ID",
-                    "type": "string"
-                },
-                "updatedAt": {
-                    "description": "更新时间",
-                    "type": "integer"
-                },
-                "updatedBy": {
-                    "description": "更新人id",
-                    "type": "integer"
-                }
-            }
-        },
-        "dtoauth.ConnectorPageListItem": {
-            "type": "object",
-            "properties": {
-                "allowAutoCreateUser": {
-                    "description": "是否允许自动创建用户(enable/disable)",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorAutoCreateUserFlag"
-                        }
-                    ]
-                },
-                "claimMapping": {
-                    "description": "声明映射",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorClaimMapping"
-                        }
-                    ]
-                },
-                "config": {
-                    "description": "连接器配置",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorConfig"
-                        }
-                    ]
-                },
-                "connectorID": {
-                    "description": "连接器ID",
-                    "type": "string"
-                },
-                "createdAt": {
-                    "description": "创建时间",
-                    "type": "integer"
-                },
-                "createdBy": {
-                    "description": "创建人id",
-                    "type": "integer"
-                },
-                "displayName": {
-                    "description": "显示名称",
-                    "type": "string"
-                },
-                "domainPolicy": {
-                    "description": "域策略",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorDomainPolicy"
-                        }
-                    ]
-                },
-                "enableTokenStorage": {
-                    "description": "是否启用令牌存储(enable/disable)",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorTokenStorageFlag"
-                        }
-                    ]
-                },
-                "name": {
-                    "description": "连接器名称",
-                    "type": "string"
-                },
-                "protocol": {
-                    "description": "协议类型",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorProtocol"
-                        }
-                    ]
-                },
-                "provider": {
-                    "description": "提供商",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorProvider"
-                        }
-                    ]
-                },
-                "status": {
-                    "description": "状态",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorStatus"
-                        }
-                    ]
-                },
-                "syncProfile": {
-                    "description": "是否同步资料(enable/disable)",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorSyncProfileFlag"
-                        }
-                    ]
-                },
-                "tenantID": {
-                    "description": "租户ID",
-                    "type": "string"
-                },
-                "updatedAt": {
-                    "description": "更新时间",
-                    "type": "integer"
-                },
-                "updatedBy": {
-                    "description": "更新人id",
-                    "type": "integer"
-                }
-            }
-        },
-        "dtoauth.ConnectorPageListResp": {
-            "type": "object",
-            "properties": {
-                "list": {
-                    "description": "数据列表",
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/dtoauth.ConnectorPageListItem"
-                    }
-                },
-                "total": {
-                    "description": "数据总条数",
-                    "type": "integer"
-                }
-            }
-        },
-        "dtoauth.ConnectorUpdateReq": {
-            "type": "object",
-            "properties": {
-                "allowAutoCreateUser": {
-                    "description": "是否允许自动创建用户(enable/disable)",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorAutoCreateUserFlag"
-                        }
-                    ]
-                },
-                "claimMapping": {
-                    "description": "声明映射",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorClaimMapping"
-                        }
-                    ]
-                },
-                "config": {
-                    "description": "连接器配置",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorConfig"
-                        }
-                    ]
-                },
-                "displayName": {
-                    "description": "显示名称",
-                    "type": "string"
-                },
-                "domainPolicy": {
-                    "description": "域策略",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorDomainPolicy"
-                        }
-                    ]
-                },
-                "enableTokenStorage": {
-                    "description": "是否启用令牌存储(enable/disable)",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorTokenStorageFlag"
-                        }
-                    ]
-                },
-                "name": {
-                    "description": "连接器名称",
-                    "type": "string"
-                },
-                "protocol": {
-                    "description": "协议类型",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorProtocol"
-                        }
-                    ]
-                },
-                "provider": {
-                    "description": "提供商",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorProvider"
-                        }
-                    ]
-                },
-                "status": {
-                    "description": "状态",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorStatus"
-                        }
-                    ]
-                },
-                "syncProfile": {
-                    "description": "是否同步资料(enable/disable)",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/model.ConnectorSyncProfileFlag"
-                        }
-                    ]
-                },
-                "tenantID": {
-                    "description": "租户ID",
-                    "type": "string"
-                }
-            }
-        },
         "dtoauth.JoinTenantReq": {
             "type": "object",
             "properties": {
                 "inviteCode": {
                     "description": "邀请码（主门禁）",
                     "type": "string"
+                },
+                "operator": {
+                    "description": "Operator 由 controller 从鉴权结果填入（json:\"-\"，客户端不可伪造）。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/objidentity.Operator"
+                        }
+                    ]
                 }
             }
         },
@@ -1549,47 +1013,73 @@ const docTemplateauth = `{
                 }
             }
         },
-        "dtoconnector.ConnectorFactoryListResp": {
+        "dtoexternal.ExternalExchangeReq": {
             "type": "object",
+            "required": [
+                "externalSubject",
+                "issuer"
+            ],
             "properties": {
-                "list": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/dtoconnector.ConnectorFactoryResp"
-                    }
+                "externalSubject": {
+                    "description": "ExternalSubject 外部主体（微信 openid），落 user_identity.external_subject。",
+                    "type": "string"
+                },
+                "issuer": {
+                    "description": "Issuer 外部身份源标识，落 user_identity.issuer；用于定位 connector（protocol=external 且 provider==issuer）。",
+                    "type": "string"
+                },
+                "profile": {
+                    "description": "Profile 可选建档资料。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/dtoexternal.ExternalProfile"
+                        }
+                    ]
+                },
+                "tenantId": {
+                    "description": "TenantID 目标租户（可选，仅作**显式确认**）：缺省取 connector.default_tenant_id；\n显式传入时必须与该 connector 的默认租户**完全相等**，否则拒绝（首版单租户，不支持跨租户兑换）。",
+                    "type": "string"
                 }
             }
         },
-        "dtoconnector.ConnectorFactoryResp": {
+        "dtoexternal.ExternalExchangeResp": {
             "type": "object",
             "properties": {
-                "capabilities": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/model.ConnectorCapability"
-                    }
+                "accessToken": {
+                    "description": "AccessToken ark-iam 签发的 RS256 access JWT（含 person_id/user_id/tenant_id 私有 claim）。",
+                    "type": "string"
                 },
-                "configSchema": {},
-                "defaultScopes": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
+                "expiresIn": {
+                    "description": "ExpiresIn access token 有效期（秒）。",
+                    "type": "integer"
+                },
+                "personId": {
+                    "description": "PersonID ark-iam 统一自然人 ID（om 用它写 om_user.person_ref）。",
+                    "type": "string"
+                },
+                "tokenType": {
+                    "description": "TokenType 固定 \"Bearer\"。",
+                    "type": "string"
+                }
+            }
+        },
+        "dtoexternal.ExternalProfile": {
+            "type": "object",
+            "properties": {
+                "avatarUrl": {
+                    "type": "string"
                 },
                 "displayName": {
                     "type": "string"
                 },
-                "factoryID": {
+                "email": {
                     "type": "string"
                 },
-                "isStandard": {
-                    "type": "boolean"
+                "unionid": {
+                    "type": "string"
                 },
-                "protocol": {
-                    "$ref": "#/definitions/model.ConnectorProtocol"
-                },
-                "provider": {
-                    "$ref": "#/definitions/model.ConnectorProvider"
+                "username": {
+                    "type": "string"
                 }
             }
         },
@@ -1670,11 +1160,12 @@ const docTemplateauth = `{
                     "type": "string"
                 },
                 "consoles": {
-                    "$ref": "#/definitions/dtoinstall.InstallationConsoles"
-                },
-                "loginURL": {
-                    "description": "LoginURL 由 oidc.frontendLoginURL 派生，便于页面直接给出下一步入口。",
-                    "type": "string"
+                    "description": "Consoles 两个控制台的浏览器入口（initiateLoginURI）：完成页\"下一步\"按钮的来源。\n\n曾经另有一个 loginURL 字段（= oidc.frontendLoginURL），但它指向 ` + "`" + `/login` + "`" + `——那个地址\n单独打开缺 authRequestID，是死路（2026-12-02 线上踩到）。入口只保留一份数据来源。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/dtoinstall.InstallationConsoles"
+                        }
+                    ]
                 },
                 "report": {
                     "description": "Report 本次真实写入的明细（L1 只创建，故 action 恒为 created）。",
@@ -1717,6 +1208,197 @@ const docTemplateauth = `{
                 }
             }
         },
+        "dtooauthgrant.OAuthGrantDetailResp": {
+            "type": "object",
+            "properties": {
+                "clientID": {
+                    "type": "string"
+                },
+                "clientKind": {
+                    "$ref": "#/definitions/model.OAuthClientKind"
+                },
+                "clientName": {
+                    "type": "string"
+                },
+                "clientSource": {
+                    "type": "string"
+                },
+                "createdAt": {
+                    "type": "integer"
+                },
+                "grantID": {
+                    "type": "string"
+                },
+                "grantedAt": {
+                    "type": "integer"
+                },
+                "issuer": {
+                    "type": "string"
+                },
+                "lastGrantedAt": {
+                    "type": "integer"
+                },
+                "lastUsedAt": {
+                    "type": "integer"
+                },
+                "personAccount": {
+                    "type": "string"
+                },
+                "personID": {
+                    "type": "string"
+                },
+                "personName": {
+                    "type": "string"
+                },
+                "requestIDs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "resourceID": {
+                    "type": "string"
+                },
+                "resourceName": {
+                    "type": "string"
+                },
+                "resourceURI": {
+                    "type": "string"
+                },
+                "revokedAt": {
+                    "type": "integer"
+                },
+                "revokedBy": {
+                    "$ref": "#/definitions/model.OAuthGrantRevokedBy"
+                },
+                "scopes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "status": {
+                    "$ref": "#/definitions/model.OAuthGrantStatus"
+                },
+                "tenantID": {
+                    "type": "string"
+                },
+                "tenantMemberID": {
+                    "type": "string"
+                },
+                "tenantName": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "integer"
+                }
+            }
+        },
+        "dtooauthgrant.OAuthGrantItem": {
+            "type": "object",
+            "properties": {
+                "clientID": {
+                    "type": "string"
+                },
+                "clientKind": {
+                    "$ref": "#/definitions/model.OAuthClientKind"
+                },
+                "clientName": {
+                    "type": "string"
+                },
+                "clientSource": {
+                    "type": "string"
+                },
+                "createdAt": {
+                    "type": "integer"
+                },
+                "grantID": {
+                    "type": "string"
+                },
+                "grantedAt": {
+                    "type": "integer"
+                },
+                "issuer": {
+                    "type": "string"
+                },
+                "lastGrantedAt": {
+                    "type": "integer"
+                },
+                "lastUsedAt": {
+                    "type": "integer"
+                },
+                "personAccount": {
+                    "type": "string"
+                },
+                "personID": {
+                    "type": "string"
+                },
+                "personName": {
+                    "type": "string"
+                },
+                "resourceID": {
+                    "type": "string"
+                },
+                "resourceName": {
+                    "type": "string"
+                },
+                "resourceURI": {
+                    "type": "string"
+                },
+                "revokedAt": {
+                    "type": "integer"
+                },
+                "revokedBy": {
+                    "$ref": "#/definitions/model.OAuthGrantRevokedBy"
+                },
+                "scopes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "status": {
+                    "$ref": "#/definitions/model.OAuthGrantStatus"
+                },
+                "tenantID": {
+                    "type": "string"
+                },
+                "tenantMemberID": {
+                    "type": "string"
+                },
+                "tenantName": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "integer"
+                }
+            }
+        },
+        "dtooauthgrant.OAuthGrantListResp": {
+            "type": "object",
+            "properties": {
+                "list": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dtooauthgrant.OAuthGrantItem"
+                    }
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "dtooauthgrant.OAuthGrantRevokeResp": {
+            "type": "object",
+            "properties": {
+                "revokedGrants": {
+                    "type": "integer"
+                },
+                "revokedRefreshTokens": {
+                    "type": "integer"
+                }
+            }
+        },
         "dtooidc.OIDCChangePasswordReq": {
             "type": "object",
             "required": [
@@ -1756,6 +1438,23 @@ const docTemplateauth = `{
                 "allowPersonCreateTenant": {
                     "description": "应用是否允许自助注册/创建租户",
                     "type": "boolean"
+                },
+                "appHomepageURL": {
+                    "type": "string"
+                },
+                "appLogoURL": {
+                    "type": "string"
+                },
+                "appName": {
+                    "description": "AppName / AppLogoURL / AppHomepageURL 供接入方自定义登录页渲染品牌（来自 client 所属 application）。",
+                    "type": "string"
+                },
+                "loginMethods": {
+                    "description": "LoginMethods 生效的登录方式（组合方式，固定顺序 username_password → email_password → phone_password；\n当前仅密码登录，后续验证码方式将以 email_otp / phone_otp 加入）：\n应用级允许集合 ∩ D 租户级允许集合（中央/共享 issuer 无租户层）。空数组表示当前不允许任何登录方式。",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/model.LoginMethod"
+                    }
                 }
             }
         },
@@ -1785,6 +1484,23 @@ const docTemplateauth = `{
                 }
             }
         },
+        "dtoperson.PersonSendEmailVerificationResp": {
+            "type": "object",
+            "properties": {
+                "delivered": {
+                    "type": "boolean"
+                },
+                "echoToken": {
+                    "type": "string"
+                },
+                "expiresAt": {
+                    "type": "integer"
+                },
+                "verifyLink": {
+                    "type": "string"
+                }
+            }
+        },
         "dtoperson.PersonUpdatePasswordReq": {
             "type": "object",
             "required": [
@@ -1797,6 +1513,14 @@ const docTemplateauth = `{
                 },
                 "oldPassword": {
                     "type": "string"
+                },
+                "operator": {
+                    "description": "Operator 由 controller 从鉴权结果填入（json:\"-\"，客户端不可伪造）。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/objidentity.Operator"
+                        }
+                    ]
                 }
             }
         },
@@ -1866,211 +1590,66 @@ const docTemplateauth = `{
                 }
             }
         },
-        "model.ConnectorAutoCreateUserFlag": {
+        "model.LoginMethod": {
             "type": "string",
             "enum": [
-                "enable",
-                "disable"
-            ],
-            "x-enum-varnames": [
-                "ConnectorAutoCreateUserFlagEnable",
-                "ConnectorAutoCreateUserFlagDisable"
-            ]
-        },
-        "model.ConnectorCapability": {
-            "type": "string",
-            "enum": [
-                "authorize",
-                "callback",
-                "claim_mapping",
-                "domain_policy",
-                "profile_sync"
+                "username_password",
+                "email_password",
+                "phone_password"
             ],
             "x-enum-comments": {
-                "ConnectorCapabilityAuthorize": "发起授权",
-                "ConnectorCapabilityCallback": "处理回调",
-                "ConnectorCapabilityClaimMapping": "声明映射",
-                "ConnectorCapabilityDomainPolicy": "域策略",
-                "ConnectorCapabilityProfileSync": "资料同步"
+                "LoginMethodEmailPassword": "邮箱 + 密码",
+                "LoginMethodPhonePassword": "手机号 + 密码",
+                "LoginMethodUsernamePassword": "用户名 + 密码"
             },
             "x-enum-descriptions": [
-                "发起授权",
-                "处理回调",
-                "声明映射",
-                "域策略",
-                "资料同步"
+                "用户名 + 密码",
+                "邮箱 + 密码",
+                "手机号 + 密码"
             ],
             "x-enum-varnames": [
-                "ConnectorCapabilityAuthorize",
-                "ConnectorCapabilityCallback",
-                "ConnectorCapabilityClaimMapping",
-                "ConnectorCapabilityDomainPolicy",
-                "ConnectorCapabilityProfileSync"
+                "LoginMethodUsernamePassword",
+                "LoginMethodEmailPassword",
+                "LoginMethodPhonePassword"
             ]
         },
-        "model.ConnectorClaimMapping": {
-            "type": "object",
-            "properties": {
-                "avatarUrl": {
-                    "type": "string"
-                },
-                "displayName": {
-                    "type": "string"
-                },
-                "email": {
-                    "type": "string"
-                },
-                "subject": {
-                    "type": "string"
-                },
-                "username": {
-                    "type": "string"
-                }
-            }
-        },
-        "model.ConnectorConfig": {
-            "type": "object",
-            "properties": {
-                "authUrl": {
-                    "type": "string"
-                },
-                "clientID": {
-                    "type": "string"
-                },
-                "clientSecret": {
-                    "type": "string"
-                },
-                "issuer": {
-                    "type": "string"
-                },
-                "protocol": {
-                    "$ref": "#/definitions/model.ConnectorProtocol"
-                },
-                "provider": {
-                    "$ref": "#/definitions/model.ConnectorProvider"
-                },
-                "redirectUri": {
-                    "type": "string"
-                },
-                "scopes": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "tenant": {
-                    "type": "string"
-                },
-                "tokenUrl": {
-                    "type": "string"
-                },
-                "userInfoUrl": {
-                    "type": "string"
-                }
-            }
-        },
-        "model.ConnectorDomainPolicy": {
-            "type": "object",
-            "properties": {
-                "allowedDomains": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "blockedDomains": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                }
-            }
-        },
-        "model.ConnectorProtocol": {
+        "model.OAuthClientKind": {
             "type": "string",
             "enum": [
-                "oidc",
-                "oauth2"
-            ],
-            "x-enum-comments": {
-                "ConnectorProtocolOAuth2": "OAuth2 协议",
-                "ConnectorProtocolOIDC": "OIDC 协议"
-            },
-            "x-enum-descriptions": [
-                "OIDC 协议",
-                "OAuth2 协议"
+                "registered",
+                "cimd"
             ],
             "x-enum-varnames": [
-                "ConnectorProtocolOIDC",
-                "ConnectorProtocolOAuth2"
+                "OAuthClientKindRegistered",
+                "OAuthClientKindCIMD"
             ]
         },
-        "model.ConnectorProvider": {
+        "model.OAuthGrantRevokedBy": {
             "type": "string",
             "enum": [
-                "google",
-                "github",
-                "microsoft",
-                "wechat"
-            ],
-            "x-enum-comments": {
-                "ConnectorProviderGithub": "GitHub",
-                "ConnectorProviderGoogle": "Google",
-                "ConnectorProviderMicrosoft": "Microsoft Entra ID",
-                "ConnectorProviderWechat": "微信"
-            },
-            "x-enum-descriptions": [
-                "Google",
-                "GitHub",
-                "Microsoft Entra ID",
-                "微信"
+                "user",
+                "tenant",
+                "platform",
+                "resource",
+                "member_removed"
             ],
             "x-enum-varnames": [
-                "ConnectorProviderGoogle",
-                "ConnectorProviderGithub",
-                "ConnectorProviderMicrosoft",
-                "ConnectorProviderWechat"
+                "OAuthGrantRevokedByUser",
+                "OAuthGrantRevokedByTenant",
+                "OAuthGrantRevokedByPlatform",
+                "OAuthGrantRevokedByResource",
+                "OAuthGrantRevokedByMemberRemoved"
             ]
         },
-        "model.ConnectorStatus": {
+        "model.OAuthGrantStatus": {
             "type": "string",
             "enum": [
-                "enable",
-                "disable"
-            ],
-            "x-enum-comments": {
-                "ConnectorStatusDisable": "停用：保留配置但不参与授权",
-                "ConnectorStatusEnable": "启用：可用，参与授权与回调"
-            },
-            "x-enum-descriptions": [
-                "启用：可用，参与授权与回调",
-                "停用：保留配置但不参与授权"
+                "active",
+                "revoked"
             ],
             "x-enum-varnames": [
-                "ConnectorStatusEnable",
-                "ConnectorStatusDisable"
-            ]
-        },
-        "model.ConnectorSyncProfileFlag": {
-            "type": "string",
-            "enum": [
-                "enable",
-                "disable"
-            ],
-            "x-enum-varnames": [
-                "ConnectorSyncProfileFlagEnable",
-                "ConnectorSyncProfileFlagDisable"
-            ]
-        },
-        "model.ConnectorTokenStorageFlag": {
-            "type": "string",
-            "enum": [
-                "enable",
-                "disable"
-            ],
-            "x-enum-varnames": [
-                "ConnectorTokenStorageFlagEnable",
-                "ConnectorTokenStorageFlagDisable"
+                "OAuthGrantStatusActive",
+                "OAuthGrantStatusRevoked"
             ]
         },
         "model.OwnerType": {
@@ -2165,6 +1744,9 @@ const docTemplateauth = `{
                     "type": "string"
                 }
             }
+        },
+        "objidentity.Operator": {
+            "type": "object"
         }
     }
 }`

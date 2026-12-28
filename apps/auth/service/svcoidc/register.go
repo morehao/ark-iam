@@ -217,9 +217,10 @@ func (svc *oidcAuthSvc) CreateTenant(ctx context.Context, req *dtooidc.CreateTen
 	}, nil
 }
 
-// LoginConfig 登录页前置查询应用策略（当前含是否允许自助注册/创建租户）。
+// LoginConfig 登录页前置查询应用策略（是否允许自助注册/创建租户、生效登录方式）。
 // 供登录页在渲染前决定是否展示"注册账号"入口；仅读 OIDC 协议态与应用策略，
-// 不改变任何状态。判定链与 RegisterPerson/CreateTenant 同源，保证 UI 判断与门禁一致。
+// 不改变任何状态。登录方式与 /oidc/login 同源（loginmethod.Resolve：应用级 ∩ D 租户级），
+// 自助注册/建租户判定链与 RegisterPerson/CreateTenant 同源，保证 UI 判断与门禁一致。
 func (svc *oidcAuthSvc) LoginConfig(ctx context.Context, authRequestID string) (*dtooidc.OIDCLoginConfigResp, error) {
 	authReq, err := svc.provider.Storage.AuthRequestByID(ctx, authRequestID)
 	if err != nil {
@@ -228,13 +229,22 @@ func (svc *oidcAuthSvc) LoginConfig(ctx context.Context, authRequestID string) (
 	if authReq.Done() {
 		return nil, code.GetError(code.OIDCSessionNotFound)
 	}
+	// 与 CompleteLogin 同款票据 issuer 绑定：防止跨 Host/issuer 查询策略拿到错误（或过宽）的
+	// loginMethods / 品牌 / 自助注册策略。
+	if !svc.authRequestIssuerBound(ctx, authReq) {
+		glog.Warnf(ctx, "[oidcAuthSvc.LoginConfig] auth request issuer mismatch, authRequestID:%s", authRequestID)
+		return nil, code.GetError(code.OIDCSessionNotFound)
+	}
 	clientID := clientIDFromAuthRequest(authReq)
 	resp := &dtooidc.OIDCLoginConfigResp{}
-	appEntity, appErr := application.GetByClientIDWithDB(svc.db, ctx, requestIssuer(ctx), clientID)
-	if appErr != nil {
-		// 品牌字段取不到只是少展示，不阻断登录前查询（向后兼容）；allowPersonCreateTenant 同样回落 false。
-		glog.Errorf(ctx, "[oidcAuthSvc.LoginConfig] resolve application by clientID fail, clientID:%s, err:%v", clientID, appErr)
-	} else if appEntity != nil {
+	loginPolicy, policyErr := svc.resolveLoginPolicy(ctx, clientID)
+	if policyErr != nil {
+		// 登录方式无法求值时必须 fail-closed（不能把未解析误当成"全部允许"下发登录页）。
+		glog.Errorf(ctx, "[oidcAuthSvc.LoginConfig] resolve login method policy fail, clientID:%s, err:%v", clientID, policyErr)
+		return nil, code.GetError(code.OIDCServerError)
+	}
+	resp.LoginMethods = loginPolicy.Allowed
+	if appEntity := loginPolicy.Application; appEntity != nil {
 		resp.AppName = appEntity.Name
 		resp.AppLogoURL = appEntity.LogoURL
 		resp.AppHomepageURL = appEntity.HomepageURL

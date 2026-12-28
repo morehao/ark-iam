@@ -26,9 +26,10 @@ import (
 // newOIDCLoginLogEnv 构造登录日志用例夹具：Redis（授权票据，testsetup 初始化）+
 // 内存库（user_login_log / audit_log）。
 //
-// 只迁这两张表：CompleteLogin 的成功路径在准入门禁默认关闭时不读任何业务表
-// （filterTenantsByClientApp / resolveAllowPersonCreateTenant 均在租户数 > 0 时短路），
-// 因此库里除登录日志与审计外不会有别的行，断言完全确定。
+// 迁移登录日志/审计，以及登录方式门禁（loginmethod.Resolve）在 CompleteLogin 开头
+// 必经的策略表（应用/客户端/D 租户）：这些表只建空表不播种任何行，策略求值按"未命中→
+// 默认全部允许"处理，日志与审计断言仍然完全确定；若不迁，SQLite 会报 no such table
+// （真实库的表总是存在，缺行只返回未命中），导致测试被误判为 OIDCServerError。
 func newOIDCLoginLogEnv(t *testing.T) (*OIDCProvider, *gin.Context) {
 	t.Helper()
 	testsetup.Initialize(testsetup.AppNameAuth)
@@ -43,7 +44,10 @@ func newOIDCLoginLogEnv(t *testing.T) (*OIDCProvider, *gin.Context) {
 	}
 	provider, err := SetupOIDCProvider()
 	require.NoError(t, err)
-	testutil.SetupSQLite(t, &model.UserLoginLogEntity{}, &model.AuditLogEntity{})
+	testutil.SetupSQLite(t,
+		&model.UserLoginLogEntity{}, &model.AuditLogEntity{},
+		&model.ApplicationEntity{}, &model.ApplicationClientEntity{}, &model.TenantEntity{},
+	)
 	return provider, testsetup.NewCtx()
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/morehao/ark-iam/pkg/audit"
 	"github.com/morehao/ark-iam/pkg/code"
 	"github.com/morehao/ark-iam/pkg/core/application"
+	"github.com/morehao/ark-iam/pkg/core/loginmethod"
 	"github.com/morehao/ark-iam/pkg/dao"
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/model"
@@ -422,11 +423,14 @@ func (svc *authSvc) resolvePersonLogin(ctx context.Context, operator objidentity
 	}
 
 	personCond := &dao.PersonCond{}
-	if strings.Contains(identifier, "@") {
+	// 标识格式 → 登录标识类型：与 /oidc/login 的登录方式门禁共用 loginmethod.ClassifyIdentifier，
+	// 保证「被门禁判定的类型」与「实际查库的字段」永不漂移。
+	switch loginmethod.ClassifyIdentifier(identifier) {
+	case model.LoginIdentifierEmail:
 		personCond.PrimaryEmail = identifier
-	} else if len(identifier) >= 11 && strings.HasPrefix(identifier, "1") {
+	case model.LoginIdentifierPhone:
 		personCond.PrimaryPhone = identifier
-	} else {
+	default:
 		personCond.Username = identifier
 	}
 

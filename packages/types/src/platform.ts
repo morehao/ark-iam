@@ -41,6 +41,16 @@ export type ConnectorStatus = 'enable' | 'disable'
 export type AppPersonCreateTenantPolicy = 'enable' | 'disable'
 export type AppJoinByInvitePolicy = 'enable' | 'disable'
 
+/**
+ * 登录方式（「标识类型 × 凭证方式」组合键，后端具名类型 model.LoginMethod）：
+ * - username_password：用户名 + 密码
+ * - email_password：邮箱 + 密码
+ * - phone_password：手机号 + 密码
+ * 顺序固定为 username_password → email_password → phone_password；当前仅实现密码组合，
+ * 后续验证码登录以 email_otp / phone_otp 独立扩展（当前后端不接受、前端不展示/不提交）。
+ */
+export type LoginMethod = 'username_password' | 'email_password' | 'phone_password'
+
 /** 客户端协议开关（后端具名类型）：requirePKCE / requireAuthTime，取值 enable/disable。 */
 export type ClientPKCEPolicy = 'enable' | 'disable'
 export type ClientAuthTimeClaimPolicy = 'enable' | 'disable'
@@ -79,6 +89,12 @@ export interface ApplicationItem {
   ownerTenantID?: string
   allowPersonCreateTenant?: AppPersonCreateTenantPolicy
   allowJoinByInvite?: AppJoinByInvitePolicy
+  /**
+   * 应用级允许的登录方式（后端 LoginMethodList，当前仅密码组合）。
+   * 与专属（D）租户的登录方式策略取交集后生效；空数组表示不允许任何登录方式。
+   * 旧后端可能不下发，缺省按全部允许处理。
+   */
+  loginMethods?: LoginMethod[]
   /** 应用角色模板：本应用对外的契约值清单，开通应用时物化到各租户（后端 model.ApplicationEntity.RoleTemplate）。 */
   roleTemplate?: ApplicationRoleTemplateItem[]
   createdAt?: number
@@ -96,6 +112,8 @@ export interface ApplicationCreateReq {
   ownerTenantID: string
   allowPersonCreateTenant?: AppPersonCreateTenantPolicy
   allowJoinByInvite?: AppJoinByInvitePolicy
+  /** 应用级登录方式（当前仅密码组合）：不传/缺省=全部允许；传值即指定集合（[] 表示全部关闭）。 */
+  loginMethods?: LoginMethod[]
   /** 应用角色模板：见 ApplicationItem.roleTemplate，留空表示无。 */
   roleTemplate?: ApplicationRoleTemplateItem[]
 }
@@ -112,6 +130,8 @@ export interface ApplicationUpdateReq {
   sort?: number
   allowPersonCreateTenant?: AppPersonCreateTenantPolicy
   allowJoinByInvite?: AppJoinByInvitePolicy
+  /** 应用级登录方式（当前仅密码组合）：不传=不修改；传 [] 表示全部关闭；传值即全量替换。 */
+  loginMethods?: LoginMethod[]
   /** 应用角色模板：不传表示不修改，传 [] 表示清空，传值即全量替换（移除项会在各租户撤下该角色及其授权）。 */
   roleTemplate?: ApplicationRoleTemplateItem[]
 }
@@ -274,6 +294,12 @@ export interface TenantItem {
   isolationMode?: TenantIsolationMode
   /** D 租户派生缓存 issuer（active 时 = active primary host 派生）；S/平台为空。只读回显。 */
   issuer?: string
+  /**
+   * 租户级允许的登录方式（后端 LoginMethodList，当前仅密码组合）：仅 dedicated（D）租户可写，
+   * shared 回显默认全量但不可配置。
+   * 与应用级登录方式取交集后生效；旧后端可能不下发，缺省按全部允许处理。
+   */
+  loginMethods?: LoginMethod[]
   createdAt?: number
   updatedAt?: number
 }
@@ -301,6 +327,8 @@ export interface TenantCreateReq {
   isolationMode?: TenantIsolationMode
   /** 仅 dedicated 新建时使用：同事务创建该 primary（draft 域名）。普通建租户忽略。 */
   primaryDomain?: string
+  /** 租户级登录方式（当前仅密码组合）：仅 dedicated 可写（shared 传非 nil 会被后端拒绝）；缺省=全部允许。 */
+  loginMethods?: LoginMethod[]
   admin: TenantAdminCreateReq
 }
 
@@ -334,6 +362,8 @@ export interface TenantUpdateReq {
   status?: TenantStatus
   tag?: string
   type?: TenantType
+  /** 租户级登录方式（当前仅密码组合）：仅 dedicated（D）租户可写，不传=不修改；shared 不得传该字段。 */
+  loginMethods?: LoginMethod[]
 }
 
 // ---------- 租户应用 ----------

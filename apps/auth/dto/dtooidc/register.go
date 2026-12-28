@@ -1,6 +1,9 @@
 package dtooidc
 
-import "github.com/morehao/ark-iam/pkg/object/objauth"
+import (
+	"github.com/morehao/ark-iam/pkg/model"
+	"github.com/morehao/ark-iam/pkg/object/objauth"
+)
 
 // RegisterPersonReq 注册 person 请求。OIDC 认证请求内完成 person 注册，
 // 应用是否允许由 authRequestID 反查的 client→app 的 AllowPersonCreateTenant 决定。
@@ -46,6 +49,10 @@ type OIDCLoginConfigReq struct {
 // 后续可继续追加策略位字段。
 type OIDCLoginConfigResp struct {
 	AllowPersonCreateTenant bool `json:"allowPersonCreateTenant"` // 应用是否允许自助注册/创建租户
+	// LoginMethods 生效的登录方式（组合方式，固定顺序 username_password → email_password → phone_password；
+	// 当前仅密码登录，后续验证码方式将以 email_otp / phone_otp 加入）：
+	// 应用级允许集合 ∩ D 租户级允许集合（中央/共享 issuer 无租户层）。空数组表示当前不允许任何登录方式。
+	LoginMethods model.LoginMethodList `json:"loginMethods"`
 	// AppName / AppLogoURL / AppHomepageURL 供接入方自定义登录页渲染品牌（来自 client 所属 application）。
 	AppName        string `json:"appName"`
 	AppLogoURL     string `json:"appLogoURL"`

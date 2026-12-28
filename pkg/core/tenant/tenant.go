@@ -119,6 +119,9 @@ type CreateWithRootDeptReq struct {
 	IsolationMode model.TenantIsolationMode // 隔离模式（可空，空值按 shared 处理）
 	Tag           string
 	CreatedBy     string
+	// LoginMethods 登录方式配置（组合方式 username_password/email_password/phone_password；当前仅密码登录）；
+	// nil 表示按默认「全部允许」写入。
+	LoginMethods model.LoginMethodList
 }
 
 // normalizeIsolationMode 空值按 shared（既有行为），其余原样（dedicated/shared）。
@@ -143,6 +146,11 @@ func CreateWithRootDept(ctx context.Context, tx *gorm.DB, req *CreateWithRootDep
 		Tag:           req.Tag,
 		CreatedBy:     req.CreatedBy,
 	}
+	loginMethods := req.LoginMethods
+	if loginMethods == nil {
+		loginMethods = model.AllLoginMethods()
+	}
+	tenantEntity.SetLoginMethods(loginMethods)
 	if err := dao.NewTenantDao().WithTx(tx).Insert(ctx, tenantEntity); err != nil {
 		return nil, nil, err
 	}

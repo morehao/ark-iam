@@ -45,11 +45,14 @@ const (
 	ApplicationRoleTemplateInvalidError = 100765
 	// ApplicationOwnerInvalidError 应用归属非法：owner_type 取值不在白名单、或 owner_type=tenant 时
 	// owner_tenant_id 为空、或该归属租户不存在。归属是写菜单权（§5）的唯一依据，非法一律拒绝。
-	ApplicationOwnerInvalidError   = 100766
-	ApplicationSecretCreateError   = 100736
-	ApplicationSecretGetListError  = 100737
-	ApplicationSecretDeleteError   = 100738
-	ApplicationSecretNotExistError = 100739
+	ApplicationOwnerInvalidError = 100766
+	// ApplicationLoginMethodsInvalidError 应用登录方式配置非法：只允许当前已实现的登录方式组合
+	// （username_password / email_password / phone_password）；未实现的验证码组合暂不接纳。
+	ApplicationLoginMethodsInvalidError = 100767
+	ApplicationSecretCreateError        = 100736
+	ApplicationSecretGetListError       = 100737
+	ApplicationSecretDeleteError        = 100738
+	ApplicationSecretNotExistError      = 100739
 )
 
 // 租户应用订阅（tenant_application）
@@ -168,6 +171,7 @@ var permissionErrorMsgMap = gerror.CodeMsgMap{
 	ApplicationBuiltInCodeImmutableError:                     "内置应用的编码由平台版本定义，不可修改",
 	ApplicationRoleTemplateInvalidError:                      "应用角色模板不合法（编码需小写字母开头且模板内唯一、名称非空且不超长、不得使用产品锚点编码）",
 	ApplicationOwnerInvalidError:                             "应用归属非法（ownerType 只能为 platform/tenant；ownerType=tenant 时须指定存在且非空的 ownerTenantID）",
+	ApplicationLoginMethodsInvalidError:                      "登录方式配置不合法（当前仅支持 username_password/email_password/phone_password）",
 	ApplicationSecretCreateError:                             "创建应用密钥失败",
 	ApplicationSecretGetListError:                            "查看应用密钥列表失败",
 	ApplicationSecretDeleteError:                             "删除应用密钥失败",

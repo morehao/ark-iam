@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/url"
 
+	"github.com/zitadel/oidc/v3/pkg/op"
+
 	"github.com/morehao/golib/glog"
 
 	"github.com/morehao/ark-iam/apps/auth/config"
@@ -88,6 +90,23 @@ func (svc *oidcAuthSvc) authRequestClientID(ctx context.Context, authRequestID, 
 		return "", "", false
 	}
 	return clientID, reqIssuer, true
+}
+
+// authRequestIssuerBound 校验授权票据固化的 issuer 与本次请求的可信 issuer 一致。
+//
+// AuthRequestByID 按 id 全局读取、不校验 issuer；若允许把 A Host/issuer 的票据提交到
+// B Host 的 /oidc/login 或 /oidc/login-config，策略会按 B issuer 求值（解析不到应用/租户 →
+// 回落全部允许），从而绕过登录方式门禁。生产环境所有票据由 OP 在 authorize 时固化非空
+// issuer（op.IssuerFromContext）；票据 issuer 为空仅见于历史/单 issuer 测试夹具，此时不施加
+// 绑定（兼容既有行为），非空时必须严格等于可信请求 issuer（oidcctx 优先，单 issuer 回落静态
+// issuer）。不匹配时调用方按无效票据返回 OIDCSessionNotFound。
+func (svc *oidcAuthSvc) authRequestIssuerBound(ctx context.Context, authReq op.AuthRequest) bool {
+	ar, ok := authReq.(*oidcop.AuthRequest)
+	if !ok || ar.Issuer == "" {
+		return true
+	}
+	reqIssuer := oidcpage.TrustedIssuer(ctx, svc.staticIssuer())
+	return reqIssuer != "" && ar.Issuer == reqIssuer
 }
 
 // staticIssuer 是单 issuer 部署（无 oidcctx）时请求 issuer 的回落来源：

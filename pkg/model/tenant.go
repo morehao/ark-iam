@@ -97,19 +97,83 @@ type TenantEntity struct {
 	// active primary 行，本列是同事务派生缓存，S/平台为空（用平台 issuer）。
 	// 唯一性由 partial unique 索引 iam_idx_tenant_issuer_dedicated_unique 兜底。
 	Issuer string `gorm:"column:issuer;type:varchar(256);not null;default:'';comment:派生缓存issuer(事实源为active primary域)"`
+	// AllowUsernamePasswordLogin / AllowEmailPasswordLogin / AllowPhonePasswordLogin
+	// D 租户级密码登录方式开关（标识类型 × password）。仅 dedicated（D）租户生效：请求 issuer 命中该租户
+	// issuer 时与申请应用级策略取交集；配置随租户保留，不随 primary 域名切换/别名变化。默认全部 enable；
+	// 空值/历史行按启用，显式 disable 或无法识别的非法存储值按关闭（fail-closed）。
+	// 后续验证码方式（email_otp / phone_otp）另加独立开关列（默认 disable）。
+	AllowUsernamePasswordLogin TenantUsernamePasswordLoginPolicy `gorm:"column:allow_username_password_login;type:varchar(16);not null;default:'enable';comment:D租户是否允许用户名+密码登录(enable/disable)" json:"allowUsernamePasswordLogin"`
+	AllowEmailPasswordLogin    TenantEmailPasswordLoginPolicy    `gorm:"column:allow_email_password_login;type:varchar(16);not null;default:'enable';comment:D租户是否允许邮箱+密码登录(enable/disable)" json:"allowEmailPasswordLogin"`
+	AllowPhonePasswordLogin    TenantPhonePasswordLoginPolicy    `gorm:"column:allow_phone_password_login;type:varchar(16);not null;default:'enable';comment:D租户是否允许手机号+密码登录(enable/disable)" json:"allowPhonePasswordLogin"`
 	// DomainEpoch 域名/issuer 变更版本号；host 缓存和签发门禁读它，域名写操作同事务 +1。
-	DomainEpoch int64      `gorm:"column:domain_epoch;type:bigint;not null;default:0;comment:域名/issuer变更版本号"`
+	DomainEpoch int64 `gorm:"column:domain_epoch;type:bigint;not null;default:0;comment:域名/issuer变更版本号"`
 	// MaxIssuedExp 是签发路径持久化的「已签 JWT exp 高水位」（Unix 秒，0=未记录）。
 	// 供 S11 切主域计算旧 issuer 只读验签窗口 Emax（Tend=Emax+30s）；见 v3 §5.9。
-	MaxIssuedExp int64 `gorm:"column:max_issued_exp;type:bigint;not null;default:0;comment:已签JWT exp高水位(unix秒,切主域算旧只读窗口用)"`
-	Name        string     `gorm:"column:name;type:varchar(128);not null;default:'';comment:租户名称"`
-	Type        TenantType `gorm:"column:type;type:varchar(32);not null;default:'customer';comment:租户类型: customer-客户租户, platform-平台租户"`
-	Tag         string     `gorm:"column:tag;type:varchar(64);not null;default:'';comment:标签"`
-	UpdatedBy   string     `gorm:"column:updated_by;type:varchar(36);not null;default:'';comment:更新人id"`
+	MaxIssuedExp int64      `gorm:"column:max_issued_exp;type:bigint;not null;default:0;comment:已签JWT exp高水位(unix秒,切主域算旧只读窗口用)"`
+	Name         string     `gorm:"column:name;type:varchar(128);not null;default:'';comment:租户名称"`
+	Type         TenantType `gorm:"column:type;type:varchar(32);not null;default:'customer';comment:租户类型: customer-客户租户, platform-平台租户"`
+	Tag          string     `gorm:"column:tag;type:varchar(64);not null;default:'';comment:标签"`
+	UpdatedBy    string     `gorm:"column:updated_by;type:varchar(36);not null;default:'';comment:更新人id"`
 }
 
 func (TenantEntity) TableName() string {
 	return TableNameTenant
+}
+
+// TenantUsernamePasswordLoginPolicy tenant.allow_username_password_login。
+type TenantUsernamePasswordLoginPolicy string
+
+// D 租户级「用户名 + 密码」登录开关取值（禁止硬编码）。
+const (
+	TenantUsernamePasswordLoginPolicyEnable  TenantUsernamePasswordLoginPolicy = "enable"
+	TenantUsernamePasswordLoginPolicyDisable TenantUsernamePasswordLoginPolicy = "disable"
+)
+
+// TenantEmailPasswordLoginPolicy tenant.allow_email_password_login。
+type TenantEmailPasswordLoginPolicy string
+
+// D 租户级「邮箱 + 密码」登录开关取值（禁止硬编码）。
+const (
+	TenantEmailPasswordLoginPolicyEnable  TenantEmailPasswordLoginPolicy = "enable"
+	TenantEmailPasswordLoginPolicyDisable TenantEmailPasswordLoginPolicy = "disable"
+)
+
+// TenantPhonePasswordLoginPolicy tenant.allow_phone_password_login。
+type TenantPhonePasswordLoginPolicy string
+
+// D 租户级「手机号 + 密码」登录开关取值（禁止硬编码）。
+const (
+	TenantPhonePasswordLoginPolicyEnable  TenantPhonePasswordLoginPolicy = "enable"
+	TenantPhonePasswordLoginPolicyDisable TenantPhonePasswordLoginPolicy = "disable"
+)
+
+// AllowedLoginMethods 返回本租户允许的登录方式（固定顺序）。
+// nil 视为不限制（全部允许）；零值/历史空值按启用处理，显式 disable 或非法存储值按关闭（fail-closed）。
+func (e *TenantEntity) AllowedLoginMethods() LoginMethodList {
+	if e == nil {
+		return AllLoginMethods()
+	}
+	return loginMethodFlags(
+		e.AllowUsernamePasswordLogin == "" || e.AllowUsernamePasswordLogin == TenantUsernamePasswordLoginPolicyEnable,
+		e.AllowEmailPasswordLogin == "" || e.AllowEmailPasswordLogin == TenantEmailPasswordLoginPolicyEnable,
+		e.AllowPhonePasswordLogin == "" || e.AllowPhonePasswordLogin == TenantPhonePasswordLoginPolicyEnable,
+	)
+}
+
+// SetLoginMethods 把规范化后的登录方式集合写入三个密码方式开关列（三者均显式落 enable/disable）。
+func (e *TenantEntity) SetLoginMethods(methods LoginMethodList) {
+	e.AllowUsernamePasswordLogin = TenantUsernamePasswordLoginPolicyDisable
+	if methods.Contains(LoginMethodUsernamePassword) {
+		e.AllowUsernamePasswordLogin = TenantUsernamePasswordLoginPolicyEnable
+	}
+	e.AllowEmailPasswordLogin = TenantEmailPasswordLoginPolicyDisable
+	if methods.Contains(LoginMethodEmailPassword) {
+		e.AllowEmailPasswordLogin = TenantEmailPasswordLoginPolicyEnable
+	}
+	e.AllowPhonePasswordLogin = TenantPhonePasswordLoginPolicyDisable
+	if methods.Contains(LoginMethodPhonePassword) {
+		e.AllowPhonePasswordLogin = TenantPhonePasswordLoginPolicyEnable
+	}
 }
 
 type TenantEntityList []TenantEntity

@@ -16,6 +16,9 @@ const (
 	TenantAdminResetPasswordError       = 100210
 	TenantPlatformSuspendForbiddenError = 100211 // 平台自运营租户不可挂起（被挂起会导致整栈控制台失联，且无恢复路径）
 	TenantBuiltInDeleteForbiddenError   = 100212 // 平台自运营租户（种子租户 t_platform）不可删除（删除即整栈控制台失联，且无恢复路径）
+	// TenantLoginMethodsInvalidError 租户登录方式配置非法/不适用：仅 dedicated（D）租户可配置，
+	// 且取值只允许当前已实现的登录方式组合（username_password / email_password / phone_password）。
+	TenantLoginMethodsInvalidError = 100213
 )
 
 const (
@@ -45,13 +48,13 @@ const (
 	DomainUpdateError       = 101205
 	DomainDetailError       = 101206
 	// 自定义域名/多 issuer 动作端点错误（见 docs/design/system-design.md §5.10）。
-	DomainFormatInvalidError    = 101207 // 域名格式非法
-	DomainTenantSuspendedError  = 101208 // 租户不存在/挂起
-	DomainReservedError         = 101209 // 域名保留/不可用
-	DomainVerifyError           = 101210 // 验证失败
+	DomainFormatInvalidError      = 101207 // 域名格式非法
+	DomainTenantSuspendedError    = 101208 // 租户不存在/挂起
+	DomainReservedError           = 101209 // 域名保留/不可用
+	DomainVerifyError             = 101210 // 验证失败
 	DomainIssuerTierMismatchError = 101211 // issuer/tier 不匹配
-	DomainStatusInvalidError    = 101212 // 状态/用途非法
-	DomainRoleInvalidError      = 101213 // 角色非法
+	DomainStatusInvalidError      = 101212 // 状态/用途非法
+	DomainRoleInvalidError        = 101213 // 角色非法
 	// C3 不可变历史归属（v3 §5.5）：曾发布 host/issuer 被他人占用 / 归属冻结。
 	DomainHostOwnedByOtherError = 101214 // 该 host/issuer 曾被其他租户发布，拒绝跨租户复用
 	DomainHostFrozenError       = 101215 // 该 host/issuer 归属冻结（历史不明/冲突），拒绝发布
@@ -69,6 +72,7 @@ var tenantErrorMsgMap = gerror.CodeMsgMap{
 	TenantSuspendSelfForbiddenError:     "不能挂起当前所在租户",
 	TenantPlatformSuspendForbiddenError: "平台自运营租户不可挂起",
 	TenantBuiltInDeleteForbiddenError:   "平台自运营租户由平台版本内置，不可删除",
+	TenantLoginMethodsInvalidError:      "登录方式配置不合法（仅专属域名租户可配置，且当前仅支持 username_password/email_password/phone_password）",
 	TenantPageListStatusInvalidError:    "租户状态筛选值不合法",
 	TenantAdminResetPasswordError:       "重置租户内置管理员密码失败",
 	DepartmentCreateError:               "创建部门失败",

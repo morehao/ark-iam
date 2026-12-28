@@ -189,9 +189,9 @@ Host → issuer/client/audience 的解析**v3 起常开（`oidc.enableHostBindin
 
 | 端点 | 方法 | 说明 |
 |---|---|---|
-| `/oidc/login` | POST | 登录页提交凭证（identifier + password + authRequestID）；按 IP 限流。响应 `OIDCLoginResp`：`continueURL`/`sessionID`/`tenantID`/`personID`/`requiresTenantSelection`/`requiresPasswordChange`/`tenants`/`allowPersonCreateTenant`，以及 **`recommendedTenantID`**（S10 邮箱域发现推荐：按**可信邮箱验证记录**在本请求已合法的成员集合内**标记推荐**租户，仅用于界面高亮，**不缩小候选集合、不授权、不改 issuer**；无可信记录/无匹配/多命中时为空） |
+| `/oidc/login` | POST | 登录页提交凭证（identifier + password + authRequestID）；按 IP 限流。**票据 issuer 绑定**：授权票据固化的 issuer 与本次请求可信 issuer 不一致时按无效票据返回 `OIDCSessionNotFound`（不进入密码校验/不发码）；**登录方式门禁**（密码校验前）：按 `pkg/core/loginmethod.ClassifyIdentifier` 判定 identifier 的**标识类型**（含 `@` = `email`；长度 ≥11 且以 `1` 开头 = `phone`；其余非空 = `username`；判型只返回 `identifierType`），再以 `model.LoginMethodFor(identifierType, password)` 组合为完整登录方式（**登录方式 = 标识类型 × 凭证方式**，本期仅密码组合 `username_password` / `email_password` / `phone_password`；`email_otp` / `phone_otp` 尚未实现），检查组合方式是否在生效集合（应用级 ∩ D 租户级，`loginmethod.Resolve`，CIMD URL 经绑定应用）内，未开放返回 **`110019`**（`AuthLoginMethodNotAllowedError`，文案「当前登录方式未开放，请更换登录方式或联系管理员」，HTTP 200 信封），不建会话、不发授权码，写登录失败审计（`detail` 含 `method:<组合方式>, reason:login method not allowed`，如 `method:username_password, reason:login method not allowed`）；策略求值系统错误返回 `OIDCServerError`。响应 `OIDCLoginResp`：`continueURL`/`sessionID`/`tenantID`/`personID`/`requiresTenantSelection`/`requiresPasswordChange`/`tenants`/`allowPersonCreateTenant`，以及 **`recommendedTenantID`**（S10 邮箱域发现推荐：按**可信邮箱验证记录**在本请求已合法的成员集合内**标记推荐**租户，仅用于界面高亮，**不缩小候选集合、不授权、不改 issuer**；无可信记录/无匹配/多命中时为空） |
 | `/oidc/login/selectTenant` | POST | 多租户用户选择租户（authRequestID + tenantID）；SSO 会话在此步建立 |
-| `/oidc/login-config` | POST | 登录页前置策略查询（authRequestID）：返回该应用是否允许自助注册 / 自助建租户；另返回 `appName` / `appLogoURL` / `appHomepageURL`（供自定义登录页渲染品牌） |
+| `/oidc/login-config` | POST | 登录页前置策略查询（authRequestID）：返回该应用是否允许自助注册 / 自助建租户（`allowPersonCreateTenant`）、**本请求生效的登录方式 `loginMethods`**（数组，元素为组合方式键，固定顺序 `username_password` → `email_password` → `phone_password`；当前仅密码组合，未来验证码为 `email_otp` / `phone_otp`；应用级 ∩ D 租户级，中央/共享 issuer 无租户层；**空数组 = 当前不允许任何登录方式**），另返回 `appName` / `appLogoURL` / `appHomepageURL`（供自定义登录页渲染品牌）。与 `/oidc/login` 同款票据 issuer 绑定（不匹配返回 `OIDCSessionNotFound`）；`loginMethods` 与 `/oidc/login` 共用 `loginmethod.Resolve`；策略求值失败 fail-closed，返回 `OIDCServerError`（不把未解析当全部允许下发） |
 | `/oidc/registerPerson` | POST | **自助注册自然人**（用户名/邮箱/手机号、密码、姓名）：person find-or-create，返回 `personID` |
 | `/oidc/createTenant` | POST | **自助开通租户**（租户名）：按 `application.allow_person_create_tenant`（枚举 `enable`/`disable`，NULL≡`disable`）门禁，事务创建租户 + 根部门 + 内置管理员，返回 `{tenantID, personID}` |
 | `/oidc/login/changePassword` | POST | **首次登录强制改密**（authRequestID + currentPassword + newPassword）：`/oidc/login` 对持临时密码的账号返回 `requiresPasswordChange=true` 且不完成授权，改密成功后需重新登录（会话已全局撤销） |
@@ -201,6 +201,8 @@ Host → issuer/client/audience 的解析**v3 起常开（`oidc.enableHostBindin
 | `/oidc/bc-logout/platform/recent`、`/oidc/bc-logout/tenant/recent` | GET | 最近接收记录（调试 / e2e 断言用） |
 
 > back-channel 接收端的挂载点是「平台域/租户域是否被装配」：装配 platform 域时挂 `/oidc/bc-logout/platform`、装配 tenant 域时挂 `/oidc/bc-logout/tenant`，只装配 auth 域时两条都不挂。
+
+> **登录方式（标识类型 × 凭证方式组合模型）**：登录方式是**组合方式** `model.LoginMethod`（形如 `<identifier>_<credential>`），不是单一标识类型：`username_password`（用户名 + 密码）、`email_password`（邮箱 + 密码）、`phone_password`（手机号 + 密码）。**本期只实现密码组合**；验证码组合 `email_otp`（邮箱 + 验证码）/ `phone_otp`（手机号 + 验证码）尚未实现，配置写入会被拒（当前仅 `username_password`/`email_password`/`phone_password` 合法），未来落地时新增独立开关列（默认 `disable`）与独立端点，不复用密码开关。识别流程：identifier 先经 `loginmethod.ClassifyIdentifier` 判出**标识类型**（`model.LoginIdentifierType`：`username`/`email`/`phone`，只返回类型），`/oidc/login` 再与凭证方式 `password` 经 `model.LoginMethodFor` 组合成完整登录方式。两层策略取**交集**：`iam_application.allow_username_password_login` / `allow_email_password_login` / `allow_phone_password_login`（按请求 issuer + `client_id` 解析应用；CIMD URL 客户端经绑定策略解析到绑定应用）与 `iam_tenant.allow_username_password_login` / `allow_email_password_login` / `allow_phone_password_login`（仅 `isolation_mode=dedicated` 的租户、按请求 issuer 命中）；两层都是限制层，任何一层都不能扩大另一层，交集为空则不允许任何登录方式。开关列均为 `varchar(16)` 的 `enable`/`disable` 具名枚举（应用侧 `App*PasswordLoginPolicy`、租户侧 `Tenant*PasswordLoginPolicy`），默认 `enable`；空值/历史行按启用，显式 `disable` 或非法存储值按关闭 fail-closed。门禁只作用于账密登录入口 `/oidc/login`（不追溯已建立会话的静默续登），`/oidc/registerPerson`、`/oidc/createTenant`、connector 回调不受此开关限制。登录页须按 `login-config.loginMethods` 展示允许的登录方式并据此推导标识类型；自定义登录页说明见 [application-integration-guide.md](application-integration-guide.md) §13.3。
 
 ### 3.3 令牌端点示例
 
@@ -438,10 +440,10 @@ gateway 装配进程内挂独立 `/mcp/v1` 前缀（不挂 `OIDCAuth` / `Require
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/v1/platform/tenants` | 创建租户（**必带 `admin`**，邮箱/手机至少一个，缺联系方式报 `100521`）。`isolationMode=dedicated` 时必须带 `primaryDomain`（缺失报 `101200`），同事务建 `provisioning` 租户 + primary（`draft`）+ console binding（`draft`），**请求里的 `status` 被忽略、恒为 `provisioning`**；`shared` 时 `status` 归一后落库（空值与非法值一律归一为 `active`）。同事务建根部门 + 内置管理员 user + 租户管理员角色授权；响应 `{tenantID, adminUserID, adminInitialPassword, delivered}` |
-| GET | `/v1/platform/tenants` | 租户分页。`name` 按租户名模糊搜索；`status` 按状态精确筛选，合法值 `provisioning`/`active`/`suspended`，留空不筛选、非法值报 `100209`；回传 `createdAt`/`updatedAt` |
-| GET | `/v1/platform/tenants/{tenantID}` | 租户详情（含 `code`、`type`、`status`、`isolationMode`、`issuer`——D 租户的派生缓存，S/平台为空串） |
-| PUT | `/v1/platform/tenants/{tenantID}` | 更新租户（`name`/`tag`/`dbUser`/`type`/`status`）。**D 租户守卫**：试图改 `isolationMode`（非空且与原值不同）报 `100202`；`status` 归一后与原值不同报 `101212`（D 的状态只由 primary activate / offboard 维护）。通用守卫：挂起当前操作者所在租户报 `100208`；挂起平台租户 `t_platform` 报 `100211` |
+| POST | `/v1/platform/tenants` | 创建租户（**必带 `admin`**，邮箱/手机至少一个，缺联系方式报 `100521`）。`isolationMode=dedicated` 时必须带 `primaryDomain`（缺失报 `101200`），同事务建 `provisioning` 租户 + primary（`draft`）+ console binding（`draft`），**请求里的 `status` 被忽略、恒为 `provisioning`**；`shared` 时 `status` 归一后落库（空值与非法值一律归一为 `active`）。**`loginMethods`**（登录方式配置，组合方式 `username_password`/`email_password`/`phone_password` 子集；当前仅密码组合）：仅 dedicated 租户可写；省略/`null` = 全部允许，`[]` = 全部关闭；shared 传非 `null` 报 `100213`；非法值（含未实现的 `email_otp`/`phone_otp`）报 `100213`（文案「登录方式配置不合法（仅专属域名租户可配置，且当前仅支持 username_password/email_password/phone_password）」）。同事务建根部门 + 内置管理员 user + 租户管理员角色授权；响应 `{tenantID, adminUserID, adminInitialPassword, delivered}` |
+| GET | `/v1/platform/tenants` | 租户分页。`name` 按租户名模糊搜索；`status` 按状态精确筛选，合法值 `provisioning`/`active`/`suspended`，留空不筛选、非法值报 `100209`；回传 `createdAt`/`updatedAt` 与每行的 `loginMethods`（shared 恒为全部允许） |
+| GET | `/v1/platform/tenants/{tenantID}` | 租户详情（含 `code`、`type`、`status`、`isolationMode`、`issuer`——D 租户的派生缓存，S/平台为空串、`loginMethods`） |
+| PUT | `/v1/platform/tenants/{tenantID}` | 更新租户（`name`/`tag`/`dbUser`/`type`/`status`，以及仅 D 可写的 `loginMethods`：省略/`null` 不修改，`[]` 全部关闭，shared 传非 `null` 或非法值报 `100213`）。**D 租户守卫**：试图改 `isolationMode`（非空且与原值不同）报 `100202`；`status` 归一后与原值不同报 `101212`（D 的状态只由 primary activate / offboard 维护；平台控制台编辑 D 租户时回传只读原 `status` 以通过守卫，使 `provisioning`/`suspended` 的 D 租户也能保存登录方式）。通用守卫：挂起当前操作者所在租户报 `100208`；挂起平台租户 `t_platform` 报 `100211` |
 | DELETE | `/v1/platform/tenants/{tenantID}` | 删除租户。平台租户（固定编码 `t_platform`）与 `isolationMode=dedicated` 的 D 租户**一律报 `100212`**——前者删掉即整栈控制台失联且无恢复路径，后者停用只能走 offboard |
 | POST | `/v1/platform/tenants/{tenantID}/offboard` | **D 租户唯一停用入口**（见下） |
 | POST | `/v1/platform/tenants/{tenantID}/builtin-admin/reset-password` | 重置租户内置管理员密码（仅 `source=builtin`，即建租户时由平台创建的管理员；响应 `{userID, initialPassword, delivered}` 并撤销其会话，失败报 `100210`） |
@@ -457,6 +459,7 @@ gateway 装配进程内挂独立 `/mcp/v1` 前缀（不挂 `OIDCAuth` / `Require
 - 编码 `code` 由服务端生成（`t_<12 位随机小写 hex>`，如 `t_3f7a9c1d2e4b`；平台租户固定 `t_platform`），创建/更新入参无需传，创建后不可修改，仅在出参回显；
 - `status` 三值：`provisioning`（D 建租中，尚无 active primary，不可签发）/ `active`（正常）/ `suspended`（offboard 后）。**仅 `active`** 允许该租户成员登录与令牌签发/轮换；转入 `suspended` 时立即撤销该租户成员的 refresh token 与 SSO 会话；
 - `isolationMode` 二值：`dedicated`（专属：自定义域 + 独立 D issuer）/ `shared`（共享：走中央 issuer）。创建时写入，控制台不可改（写报 `100202`）；
+- `loginMethods`：登录方式配置，元素为**组合方式** `username_password` / `email_password` / `phone_password`（合法值去重并按该固定顺序归一化；当前仅密码组合，未实现的 `email_otp` / `phone_otp` 与旧标识类型值 `username`/`email`/`phone` 均非法，报 `100213`，文案「登录方式配置不合法（仅专属域名租户可配置，且当前仅支持 username_password/email_password/phone_password）」）。**仅 `isolationMode=dedicated` 的 D 租户可写且参与求值**：请求 issuer 命中该租户 issuer 时，与申请应用级策略取**交集**（见 §3.2「登录方式」与 [system-design.md](system-design.md) §5.2）；DB 落在 `iam_tenant` 的 `allow_username_password_login` / `allow_email_password_login` / `allow_phone_password_login` 三列（`varchar(16)`、`enable`/`disable` 具名枚举 `Tenant*PasswordLoginPolicy`，默认 `enable`），**随租户保留、不随主域切换/别名变化**。创建省略/`null` = 全部允许，更新省略/`null` = 不修改，显式 `[]` = 全部关闭；shared 租户不可写（传非 `null` 报 `100213`），detail/list 回传恒为全部允许（shared 没有租户层，不参与登录方式求值）。未来验证码方式（`email_otp` / `phone_otp`）落地时另加独立开关列（默认 `disable`），不复用上述密码开关列；
 - D 租户的 `PUT` 对**空 `status`** 也会被判为变更：空值先归一为 `active`，因此对 `suspended` 的 D 租户提交空 `status` 同样报 `101212`。
 
 > **建租户的管理员约定**：`admin` 必填且邮箱/手机至少一个；管理员在同事务内创建为 `user.source=builtin`、`owner_type=owner`，绑定根部门与内置「租户管理员」角色（`source=builtin`、`admin_type=admin`；应用/菜单缺失整体回滚并报 `100200`）。`adminInitialPassword` 只在**新建自然人**时可能非空：投递通道启用且投递成功时该字段为空、由 `delivered=true` 表达；通道未启用/投递失败时回退为回显明文。命中已存在自然人时沿用其原密码、不回显凭据（可改用重置内置管理员密码接口兜底）。该管理员首次登录强制改密：`/oidc/login` 返回 `requiresPasswordChange=true`。详见 [system-design.md](system-design.md) §5.8。
@@ -493,9 +496,9 @@ gateway 装配进程内挂独立 `/mcp/v1` 前缀（不挂 `OIDCAuth` / `Require
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/v1/platform/applications` | 创建应用（`code` 为下划线连接：小写字母开头，仅含小写字母/数字/下划线，如 `my_app`；非法编码报 `100748`。可选 `roleTemplate`：**应用角色模板** `[{code,name}]`，即本应用对外的跨系统授权契约值（下游策略名取值），开通本应用的租户会自动获得这些角色；`code` 形状非法/模板内重复/名称为空或超长/占用产品锚点编码报 `100765`） |
-| GET | `/v1/platform/applications` | 应用分页 |
-| GET/PUT/DELETE | `/v1/platform/applications/{appID}` | 应用详情/更新/删除（内置应用 `source=builtin` 禁删报 `100746`；其编码只读报 `100749`——控制台菜单入口按它定位，改名即失去侧边栏。自建应用可改编码，非法值报 `100748`。`roleTemplate` 传 `null` 不修改、传 `[]` 清空、传值全量替换（全量语义见下）；形状非法报 `100765`） |
+| POST | `/v1/platform/applications` | 创建应用（`code` 为下划线连接：小写字母开头，仅含小写字母/数字/下划线，如 `my_app`；非法编码报 `100748`。**`loginMethods`** 登录方式配置，组合方式 `username_password`/`email_password`/`phone_password` 子集（当前仅密码组合；未实现的 `email_otp`/`phone_otp` 会被拒）：省略/`null` = 全部允许，`[]` = 全部关闭，非法值报 `100767`（文案「登录方式配置不合法（当前仅支持 username_password/email_password/phone_password）」）。可选 `roleTemplate`：**应用角色模板** `[{code,name}]`，即本应用对外的跨系统授权契约值（下游策略名取值），开通本应用的租户会自动获得这些角色；`code` 形状非法/模板内重复/名称为空或超长/占用产品锚点编码报 `100765`） |
+| GET | `/v1/platform/applications` | 应用分页（每行回传 `loginMethods`） |
+| GET/PUT/DELETE | `/v1/platform/applications/{appID}` | 应用详情/更新/删除（内置应用 `source=builtin` 禁删报 `100746`；其编码只读报 `100749`——控制台菜单入口按它定位，改名即失去侧边栏。自建应用可改编码，非法值报 `100748`。`loginMethods`（组合方式 `username_password`/`email_password`/`phone_password` 子集）：更新省略/`null` 不修改、`[]` 全部关闭、传值全量替换，非法值报 `100767`（文案「登录方式配置不合法（当前仅支持 username_password/email_password/phone_password）」）；详情与列表回传生效集合。`roleTemplate` 传 `null` 不修改、传 `[]` 清空、传值全量替换（全量语义见下）；形状非法报 `100765`） |
 | POST | `/v1/platform/application-clients` | 创建 OAuth 客户端（`code` 即 `client_id`，创建时必填；`issuer` 取请求上下文的 issuer、不信任 body） |
 | GET | `/v1/platform/application-clients` | 客户端分页 |
 | GET/PUT/DELETE | `/v1/platform/application-clients/{applicationClientID}` | 详情/更新/删除（内置客户端 `source=builtin`——含三个内置控制台 client——禁删报 `100820`，其编码只读报 `100823`（`client_id` 被控制台与网关按值引用）；其 `tokenEndpointAuthMethod` 与 `requirePKCE` 亦不可改，报 `100825`——内置控制台是浏览器公共客户端，必须保持 `none` + 强制 PKCE。`tokenEndpointAuthMethod` 非法值报 `100824`，**留空表示不修改**。`issuer` 在整个更新路径上都不写，事实上不可变） |
@@ -519,6 +522,8 @@ gateway 装配进程内挂独立 `/mcp/v1` 前缀（不挂 `OIDCAuth` / `Require
 > 直接调 API 的一方需自行确认。若某租户存在同码的**自建**角色，同步只告警跳过、不接管。
 > 约束：≤64 项、`code` 形状同角色编码（`^[a-z][a-z0-9_]*$`）且模板内唯一、`name` 非空且 ≤128 字符、
 > 不得使用产品锚点编码（`platform_admin`/`tenant_admin`），违反报 `100765`。
+
+> **登录方式配置（`loginMethods`，POST/PUT 可写；详情/列表回显）**：元素为**组合方式** `username_password` / `email_password` / `phone_password`（`<标识类型>_<凭证方式>`；当前仅密码组合，合法值去重并按该固定顺序归一化）；验证码组合 `email_otp` / `phone_otp` 尚未实现，当前配置写入会被拒；旧标识类型值 `username`/`email`/`phone` 也不再是合法方式值。DB 落在 `iam_application` 的 `allow_username_password_login` / `allow_email_password_login` / `allow_phone_password_login` 三列（`varchar(16)`、`enable`/`disable` 具名枚举 `AppUsernamePasswordLoginPolicy` / `AppEmailPasswordLoginPolicy` / `AppPhonePasswordLoginPolicy`，默认 `enable`；空值/历史行按启用，显式 `disable` 或非法存储值按关闭 fail-closed）。**创建**省略/`null` = 全部允许，显式 `[]` = 全部关闭；**更新**省略/`null` = 不修改，显式 `[]` = 全部关闭；非法值报 `100767`（文案「登录方式配置不合法（当前仅支持 username_password/email_password/phone_password）」）。生效集合 = 应用级允许方式 ∩ D 租户级允许方式（请求 issuer 命中 dedicated 租户时；中央/共享 issuer 无租户层），由 `/oidc/login` 门禁与 `/oidc/login-config` 的 `loginMethods` 同源求值（`pkg/core/loginmethod.Resolve`）；应用未解析到时该层不施加限制。未来验证码方式（`email_otp` / `phone_otp`）落地时在 `model` 增加对应 `LoginMethod` 常量/枚举，并另加独立开关列（默认 `disable`）与独立登录端点，不复用密码开关。语义详见 [system-design.md](system-design.md) §5.2。
 
 ### 5.7 域名
 

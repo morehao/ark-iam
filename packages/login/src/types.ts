@@ -87,9 +87,22 @@ export interface OIDCLoginConfigReq {
   authRequestID: string
 }
 
+/**
+ * 登录方式（「标识类型 × 凭证方式」组合键，后端具名类型 model.LoginMethod）：
+ * username_password-用户名 + 密码 / email_password-邮箱 + 密码 / phone_password-手机号 + 密码。
+ * 固定顺序 username_password → email_password → phone_password；当前仅实现密码组合，
+ * 后续验证码登录以 email_otp / phone_otp 独立扩展（当前后端不接受、前端不展示/不提交）。
+ */
+export type LoginMethod = 'username_password' | 'email_password' | 'phone_password'
+
 export interface OIDCLoginConfigResp {
   /** 计算结果（应用策略），后端 dtooidc 为 bool，非字典列 */
   allowPersonCreateTenant: boolean
+  /**
+   * 当前生效的登录方式（组合键；应用级与 D 租户级策略取交集；固定顺序，空数组表示不允许任何登录方式）。
+   * 旧后端可能不下发，缺失时按全部三项密码组合兼容。
+   */
+  loginMethods?: LoginMethod[]
   /** 应用品牌素材（供接入方自定义登录页渲染；旧后端可能不下发） */
   appName?: string
   appLogoURL?: string

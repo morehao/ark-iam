@@ -19,12 +19,15 @@ const (
 	// AuthExternalExchangeForbiddenError 调外部主体换取接口(external/exchange)的机器主体未获 external:exchange 授权
 	// （非目标租户 machine 服务账号 / 非 API Key 通道）。HTTP 403，om 侧按"登录失败"处理。
 	AuthExternalExchangeForbiddenError = 110018
-	InviteGetDetailError               = 110030
-	InviteInvalidError                 = 110031
-	InviteExpiredError                 = 110032
-	InviteCreateError                  = 110033
-	InviteRevokeError                  = 110034
-	InviteGetPageListError             = 110035
+	// AuthLoginMethodNotAllowedError 登录标识类型未在当前应用/D 租户允许的登录方式内
+	// （生效集合 = 应用级 ∩ D 租户级）。在密码校验前拒绝，不建会话、不发授权码。
+	AuthLoginMethodNotAllowedError = 110019
+	InviteGetDetailError           = 110030
+	InviteInvalidError             = 110031
+	InviteExpiredError             = 110032
+	InviteCreateError              = 110033
+	InviteRevokeError              = 110034
+	InviteGetPageListError         = 110035
 	// 可信邮箱验证（S10 前置 B1）：发起验证 / 回调确认。
 	EmailVerificationSendError      = 110040 // 发起验证失败（无邮箱/发信异常等）
 	EmailVerificationNoPrimaryEmail = 110041 // 当前账号未设置 primary_email，无法验证
@@ -70,6 +73,7 @@ var authErrorMsgMap = gerror.CodeMsgMap{
 	AuthLogoutAllDisabledError:         "D 租户不支持全局登出",
 	AuthExternalExchangeForbiddenError: "无权调用外部身份换取接口",
 	AuthAppAccessDeniedError:           "你未被授权使用该应用，请联系所在租户的管理员分配",
+	AuthLoginMethodNotAllowedError:     "当前登录方式未开放，请更换登录方式或联系管理员",
 	InviteGetDetailError:               "获取邀请信息失败",
 	InviteInvalidError:                 "邀请码无效",
 	InviteExpiredError:                 "邀请码已过期",
