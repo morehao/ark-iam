@@ -7,10 +7,10 @@ require (
 	github.com/elastic/go-elasticsearch/v9 v9.5.3
 	github.com/gin-gonic/gin v1.12.0
 	github.com/golang-jwt/jwt/v5 v5.3.1
-	github.com/morehao/ark-iam/apps/auth v0.1.1
-	github.com/morehao/ark-iam/apps/platformadmin v0.1.0
-	github.com/morehao/ark-iam/apps/tenantadmin v0.1.0
-	github.com/morehao/ark-iam/contract v0.1.0
+	github.com/morehao/ark-iam/apps/auth v0.1.7
+	github.com/morehao/ark-iam/apps/platformadmin v0.1.6
+	github.com/morehao/ark-iam/apps/tenantadmin v0.1.5
+	github.com/morehao/ark-iam/contract v0.2.0
 	github.com/morehao/golib v1.41.2
 	github.com/redis/go-redis/v9 v9.23.0
 	github.com/stretchr/testify v1.12.1

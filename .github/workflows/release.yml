@@ -58,6 +58,13 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
 
+      # Go 子模块 tag 门禁：变更过的 Go 子模块必须先从根 v* tag 之前推好 <dir>/vX.Y.Z，
+      # 否则在 npm 发布前失败（tag 不可改；补推子模块 tag 后可 workflow_dispatch 重跑同一版本）。
+      - name: Audit Go submodule tags
+        run: |
+          git fetch --force --no-recurse-submodules origin --tags
+          bash scripts/check-go-module-tags.sh --ref HEAD
+
       # pnpm 必须先于 setup-node 就位，setup-node 的 cache: pnpm 才能工作。
       - name: Setup pnpm
         uses: pnpm/action-setup@v4

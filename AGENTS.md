@@ -4,7 +4,7 @@
 
 ## 项目概述
 
-GoArk 是一个基于 Gin + GORM 的多应用后端项目，采用前后端分离架构。IAM 后端拆分为四个应用（`auth`/`platformadmin`/`tenantadmin`/`gateway`；原 `rpapi` 的只读目录 API 已并入内部 `pkg/appassembly` 的 `DomainDirectory` 域），共享公共层 `pkg`、对外 SDK `sdk`（仅 `rp`）、最底层契约 module `contract`，并以仓库根 `go.work` 作为 Go workspace 管理 7 个模块（contract、pkg、sdk、apps/auth、apps/gateway、apps/platformadmin、apps/tenantadmin）。内部包 `pkg/appassembly` 把 auth/platformadmin/tenantadmin 三域 + 目录域封装为可实例化、可按域裁剪的**内部装配层**（原 `sdk/server` 门面内部化而来，**不对外发布**，仅供 ark-iam 自身「多 app 装配」形态使用，`appassembly.New + Mount + MountConfig + RunMigrations`），`apps/gateway` 是它的「全量使用者」。
+GoArk 是一个基于 Gin + GORM 的多应用后端项目，采用前后端分离架构。IAM 后端拆分为四个应用（`auth`/`platformadmin`/`tenantadmin`/`gateway`；原 `rpapi` 的只读目录 API 已并入内部 `pkg/appassembly` 的 `DomainDirectory` 域），共享公共层 `pkg`、对外 SDK `sdk`（仅 `rp`）、最底层契约 module `contract`，并以仓库根 `go.work` 作为 Go workspace 管理 8 个模块（contract、pkg、sdk、apps/auth、apps/gateway、apps/platformadmin、apps/tenantadmin、apps/domainctl）。内部包 `pkg/appassembly` 把 auth/platformadmin/tenantadmin 三域 + 目录域封装为可实例化、可按域裁剪的**内部装配层**（原 `sdk/server` 门面内部化而来，**不对外发布**，仅供 ark-iam 自身「多 app 装配」形态使用，`appassembly.New + Mount + MountConfig + RunMigrations`），`apps/gateway` 是它的「全量使用者」。
 
 > **模块依赖方向（单向 DAG，无环）**：`contract`（仅 stdlib + jwt，无 ark-iam 依赖）← `pkg` ← `sdk`；`apps/*` → `contract`、`pkg`。`pkg` **不得**依赖 `sdk`（验签经 `contract.Verifier`/`contract.KeySource` 接口由 `pkg/appassembly` 注入）；`pkg/appassembly` 是唯一 import `apps/*`+`pkg` 的地方。守卫：`make sdk-check-deps`（依赖白名单）+ `make sdk-check-graph`（module 依赖方向）。
 
@@ -17,6 +17,7 @@ ark-iam/
 │   ├── platformadmin/     # 平台管理，:8082，Go module
 │   ├── tenantadmin/       # 租户自服务，:8083，Go module
 │   ├── gateway/           # 聚合应用（挂载 auth/platformadmin/tenantadmin + 目录域，单体部署），:8100，Go module
+│   ├── domainctl/         # 域名自动化后台编排进程，Go module
 │   ├── login-web/         # 登录门户前端（:4000）
 │   ├── platform-admin-web/# 平台管理台前端（:4001）
 │   └── tenant-admin-web/  # 租户管理台前端（:4002）
@@ -90,6 +91,20 @@ cd apps/auth && go test ./internal/router/... -v
 cd apps/platformadmin && go test ./internal/... -coverprofile=coverage.out
 go tool cover -html=coverage.out
 ```
+
+## Go 子模块 tag 发版规则
+
+Go 子模块按 module（`go.mod` 所在目录）打注记 tag，格式 `<module-dir>/vX.Y.Z`；**不是每个 package 一个 tag**。唯一清单是 [`scripts/release-go-modules.tsv`](scripts/release-go-modules.tsv)（`policy=tag` 需要子 tag；`policy=internal` 为可执行入口/后台进程/示例/E2E，不发布子 tag）。当前需要子 tag 的模块：`contract`、`pkg`、`sdk`、`apps/auth`、`apps/platformadmin`、`apps/tenantadmin`。
+
+每次发版（推根 `vX.Y.Z` tag 之前）必须执行：
+
+1. **发版前预检**：根目录执行 `make release-check-go-modules`（等价 `bash scripts/check-go-module-tags.sh --ref <ref>`）。脚本按清单逐个比较「最新 `<dir>/v*` tag → 目标 ref」：Module 目录内除 `go.sum` 外有改动即报 `PENDING` 并以非 0 退出；`go.work` 新增 module 未登记清单直接报错；`go.mod` 内部 `require` 落后于依赖模块最新 tag 时输出 `WARN`。
+2. **有改动必须打 tag**：`PENDING` 的 module 必须在本发布窗口打 `<dir>/vX.Y.Z` 注记 tag（`git tag -a --cleanup=verbatim ... -F <msg>`，正文首行 `release: <tag>`，后续为中文摘要 + 原始变更记录折叠块，与根 `v*` tag 同一套标准）；仅文档/测试/`go.sum` 变化或无对外 API 变化而决定不发时，必须在发版 PR/回执中显式写 `no-subtag: <module> <原因>`，不能静默漏掉。
+3. **依赖对齐与独立验证**：打 tag 前把本批 module 的 `go.mod` 内部 `require` 升到同批可用版本（`contract`、`apps/*`、`pkg`、`sdk` 互相依赖）；每个新 tag 前在 `GOWORK=off` 下验证 `go build ./...`（`contract`/`sdk` 跑 `go test ./...`，`sdk` 另跑 `bash sdk/scripts/check-deps.sh`），确认外部消费者可独立解析；参考 `sdk/v0.8.0` 配套 `contract/v0.2.0`。
+4. **tag 顺序与推送**：按依赖方向先 `contract` → 再 `apps/*`/`pkg` → 最后 `sdk`；**所有子模块 tag 必须先于根 `v*` tag 推送**。`.github/workflows/release.yml` 的 `Audit Go submodule tags` 步骤会在 npm 发布前重跑预检，缺子 tag 会阻断发布（补推子模块 tag 后 `workflow_dispatch` 重跑同一版本）。
+5. **回执**：发版回执/PR 说明必须列出本次打出的全部子模块 tag（与根 tag 一起）；未列出的子模块视为漏发。
+
+`apps/gateway`、`apps/domainctl`、`examples/*`、`e2e/*` 在清单中为 `internal`，不要为它们打发布 tag；若将来需要作为外部 module 发布，先在清单里改成 `policy=tag` 并确认 tag 前缀。
 
 ## Lint 和代码检查
 

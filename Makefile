@@ -35,7 +35,7 @@ PORT              = 8099
         docker-build docker-run check-image \
         list-apps deps tidy update-dep dev-all dev-free-ports dev-frontend stop-frontend e2e e2e-sso e2e-test help \
         test-sdk test-sdk-server sdk-check-deps sdk-check-graph print-builtin-menus ensure-api-resources sdk-server-build \
-        frontend-check-deps
+        frontend-check-deps release-check-go-modules
 
 # ============================================================
 # 通用入口：清理、依赖、构建并运行
@@ -125,6 +125,10 @@ sdk-check-deps:
 # module 依赖方向守卫：无 pkg → sdk / contract 反向依赖，pkg 可独立单建
 sdk-check-graph:
 	@bash sdk/scripts/check-module-graph.sh
+
+# Go 子模块 tag 预检（发版前必跑）：列出自各 module 最新 <dir>/v* tag 以来有改动、需要补 tag 的 module
+release-check-go-modules:
+	@bash scripts/check-go-module-tags.sh $(if $(REF),--ref $(REF),)
 
 # 前端依赖方向守卫：packages/{ui,api,auth,types} 不得依赖 @ark-iam/console（保持 DAG）
 frontend-check-deps:
@@ -424,6 +428,7 @@ help:
 	@echo "    make e2e                                运行全部 E2E 测试"
 	@echo "    make e2e-sso                            运行 OIDC SSO E2E 测试"
 	@echo "    make e2e-test TEST=\"关键词\"           按名称匹配运行 E2E 测试"
+	@echo "    make release-check-go-modules          发版前校验 Go 子模块 tag（未打 tag 的变更会非 0 退出；可选 REF=<ref>）"
 	@echo ""
 	@echo "  依赖管理"
 	@echo "    make deps                              同步 workspace 并更新全部模块依赖"
