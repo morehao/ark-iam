@@ -6,8 +6,9 @@
 #     就必须在发布窗口内打新的 <module>/vX.Y.Z 注记 tag，否则脚本非 0 退出。
 #   - policy=internal 的 module（可执行入口/后台进程/示例/E2E）不发布子 tag。
 #   - go.work 中出现的 module 必须在清单内登记，防止新增 module 被漏掉。
-#   - go.mod 内对 policy=tag module 的 require 落后于其最新 tag 时输出 WARN（不阻断）；
-#     发布批次内应把内部 require 升到同批 tag，并在 GOWORK=off 下验证。
+#   - go.mod 内对 policy=tag module 的 require 落后于其最新 tag、且依赖目录在该区间有
+#     go.mod/go.sum 之外的变更时输出 WARN（不阻断）；发布批次内应升级内部 require 并在
+#     GOWORK=off 下验证。
 #
 # 用法：bash scripts/check-go-module-tags.sh [--ref <ref>]
 # 退出码：0 全部已对齐 / 1 有需要补打的子模块 tag / 2 清单或参数错误
@@ -145,7 +146,16 @@ for dir in $TAG_MODULES; do
     [ -n "$dep_latest" ] || continue
     dep_latest_ver="${dep_latest#"$dep/"}"
     if [ "$req" != "$dep_latest_ver" ]; then
-      echo "WARN    ${dir}/go.mod requires ${dep} ${req}，最新 tag 为 ${dep_latest_ver}"
+      dep_req_tag="${dep}/${req}"
+      if ! git rev-parse --verify --quiet "${dep_req_tag}^{commit}" >/dev/null 2>&1; then
+        echo "WARN    ${dir}/go.mod requires ${dep} ${req}（该 tag 不存在），最新 tag 为 ${dep_latest_ver}"
+      else
+        # 仅 go.mod / go.sum 差异（checksum、tidy 补丁）不视为需要升级 require 的代码变更。
+        dep_changed="$(git diff --name-only "${dep_req_tag}" "${dep_latest}" -- "${dep}" | grep -v -E '(^|/)(go\.mod|go\.sum)$' || true)"
+        if [ -n "$dep_changed" ]; then
+          echo "WARN    ${dir}/go.mod requires ${dep} ${req}，最新 tag 为 ${dep_latest_ver}（依赖有代码变更）"
+        fi
+      fi
     fi
   done <<EOF
 $(git show "${REF}:$dir/go.mod" 2>/dev/null | awk '
