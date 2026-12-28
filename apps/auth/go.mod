@@ -3,9 +3,13 @@ module github.com/morehao/ark-iam/apps/auth
 go 1.27.0
 
 require (
+	authelia.com/provider/jose v0.2.1
+	authelia.com/provider/oauth2 v0.4.8
 	github.com/alicebob/miniredis/v2 v2.40.0
 	github.com/gin-gonic/gin v1.12.0
 	github.com/go-jose/go-jose/v4 v4.1.9
+	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/morehao/ark-iam/apps/tenantadmin v0.1.5
 	github.com/morehao/ark-iam/contract v0.2.0
 	github.com/morehao/ark-iam/pkg v0.5.0
 	github.com/morehao/ark-iam/sdk v0.8.0
@@ -15,13 +19,12 @@ require (
 	github.com/swaggo/swag v1.16.6
 	github.com/zitadel/oidc/v3 v3.56.0
 	golang.org/x/text v0.45.0
+	gorm.io/driver/postgres v1.6.3
 	gorm.io/driver/sqlite v1.6.0
 	gorm.io/gorm v1.31.2
 )
 
 require (
-	authelia.com/provider/jose v0.2.1 // indirect
-	authelia.com/provider/oauth2 v0.4.8 // indirect
 	github.com/BurntSushi/toml v1.6.0 // indirect
 	github.com/KyleBanks/depth v1.2.1 // indirect
 	github.com/bmatcuk/doublestar/v4 v4.10.7 // indirect
@@ -58,7 +61,6 @@ require (
 	github.com/go-redis/redis_rate/v10 v10.0.1 // indirect
 	github.com/goccy/go-json v0.12.0 // indirect
 	github.com/goccy/go-yaml v1.19.2 // indirect
-	github.com/golang-jwt/jwt/v5 v5.3.1 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/gorilla/securecookie v1.1.2 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0 // indirect
@@ -79,7 +81,6 @@ require (
 	github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd // indirect
 	github.com/modern-go/reflect2 v1.0.2 // indirect
 	github.com/morehao/ark-iam/apps/platformadmin v0.1.6 // indirect
-	github.com/morehao/ark-iam/apps/tenantadmin v0.1.5 // indirect
 	github.com/muhlemmer/gu v0.3.1 // indirect
 	github.com/muhlemmer/httpforwarded v0.1.0 // indirect
 	github.com/pelletier/go-toml/v2 v2.4.3 // indirect
@@ -87,7 +88,6 @@ require (
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/quic-go/quic-go v0.66.0 // indirect
 	github.com/rs/cors v1.11.1 // indirect
-	github.com/sirupsen/logrus v1.10.2 // indirect
 	github.com/spf13/cast v1.10.0 // indirect
 	github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/common v1.3.219 // indirect
 	github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/sms v1.3.172 // indirect
@@ -95,7 +95,6 @@ require (
 	github.com/ugorji/go/codec v1.3.2 // indirect
 	github.com/wneessen/go-mail v0.8.2 // indirect
 	github.com/yuin/gopher-lua v1.1.2 // indirect
-	github.com/zitadel/logging v0.7.0 // indirect
 	github.com/zitadel/schema v1.3.2 // indirect
 	go.mongodb.org/mongo-driver/v2 v2.10.1 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
@@ -126,6 +125,5 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
-	gorm.io/driver/postgres v1.6.3 // indirect
 	resty.dev/v3 v3.0.0-rc.4 // indirect
 )
