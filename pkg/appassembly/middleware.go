@@ -7,6 +7,7 @@ import (
 	pkgconfig "github.com/morehao/ark-iam/pkg/config"
 	"github.com/morehao/ark-iam/pkg/dbclient"
 	"github.com/morehao/ark-iam/pkg/middleware"
+	"github.com/morehao/ark-iam/pkg/model"
 	"github.com/morehao/ark-iam/pkg/oidcctx"
 	"github.com/morehao/ark-iam/pkg/oidckit"
 	"github.com/morehao/ark-iam/pkg/sso"
@@ -42,7 +43,12 @@ func (a *App) authMiddlewareForGroup(conf *pkgconfig.Config, audience string) []
 	opts = append(opts, middleware.WithRequestIssuerAudience(func(c *gin.Context) (string, []string, bool) {
 		if rr, ok := resolveFromContext(c); ok && rr != nil && rr.Issuer != "" {
 			aud := audience
-			if rr.Audience != "" {
+			// 只有 D 域（kind=tenant）binding 的 audience 是该域专属 client（tenant_console），必须采用。
+			// 平台类 binding 的 audience 仍用本组固化的 audience：:4001/:4002 的 binding 各自 client
+			// 与组 audience 一致，而 dev 代理 changeOrigin 会把 Host 改写成 issuer 域（:8100）→ 该
+			// binding 的 audience 恒 platform_admin_web，租户组若照搬会把 tenant_admin_web 令牌判成
+			// bad audience（租户控制台登录后 /v1/tenant/* 401 死循环）。
+			if rr.Kind == model.ConsoleBindingKindTenant && rr.Audience != "" {
 				aud = rr.Audience
 			}
 			return rr.Issuer, []string{aud}, true

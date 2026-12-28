@@ -1,4 +1,6 @@
 import { spawn, execSync, type ChildProcess } from 'child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { request } from '@playwright/test';
 import { CONFIG } from './config';
 import * as http from 'http';
 import * as net from 'net';
@@ -225,6 +227,9 @@ async function globalSetup() {
   await ensureInitialized();
   await verifyInitialized();
 
+  // e2e 夹具：把「登录安全」的 IP 登录限流调大（不改产品默认，走产品自己的运行期设置 API）。
+  await tuneLoginRateLimitForE2E();
+
   console.log('[globalSetup] complete\n');
 
   process.env.E2E_SERVICE_CHILDREN = JSON.stringify(children.map((c) => c.pid));
@@ -233,7 +238,7 @@ async function globalSetup() {
   process.env.E2E_STARTED_PORTS = JSON.stringify(needStart.map((s) => s.port));
 }
 
-/** 极简 JSON 请求（不引 playwright 的 request，globalSetup 运行在测试框架之外）。 */
+/** 极简 JSON 请求（供 install 引导/状态探测用；tuneLoginRateLimitForE2E 另用 playwright 的 request —— 它要跟 302 与 cookie jar）。 */
 function jsonRequest(
   method: string,
   url: string,
@@ -341,6 +346,79 @@ async function verifyInitialized(): Promise<void> {
     await new Promise((r) => setTimeout(r, 500));
   }
   throw new Error('[globalSetup] 引导后 /install/status 仍报未初始化');
+}
+
+/**
+ * e2e 夹具：把「登录安全」的 IP 登录限流调大（**不改产品默认值**）。
+ *
+ * 产品默认 ratePerMinute=30 / burst=10（逐 IP，pkg/loginsetting）。e2e 全量 46 个用例顺次
+ * 登录、同一 IP 127.0.0.1 → 会偶发撞限流（「登录请求过于频繁」）。这里走产品本来就支持的
+ * 运行期配置（平台设置 API `security.login` 分组）在测试前临时调大，跑完不恢复（e2e 库复用）。
+ */
+async function tuneLoginRateLimitForE2E(): Promise<void> {
+  const api = await request.newContext({ timeout: 30000 });
+  try {
+    // 1) 走 OIDC 授权码流拿平台管理员 token（内置 platform_admin_web + PKCE）。
+    const verifier = randomBytes(32).toString('base64url');
+    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    const redirectUri = 'http://localhost:4001/auth/callback';
+    const authorizeUrl =
+      `${CONFIG.issuer}/authorize?` +
+      new URLSearchParams({
+        client_id: 'platform_admin_web',
+        redirect_uri: redirectUri,
+        response_type: 'code',
+        scope: 'openid profile',
+        state: 'e2e-setup',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+      }).toString();
+    const authResp = await api.get(authorizeUrl); // 自动跟 302 落 login-web 登录页 URL
+    const authRequestID = new URL(authResp.url()).searchParams.get('authRequestID') || '';
+    if (!authRequestID) throw new Error(`未能从 authorize 重定向拿到 authRequestID: ${authResp.url()}`);
+
+    const loginResp = await api.post(`${CONFIG.issuer}/login`, {
+      data: { authRequestID, identifier: CONFIG.identifier, password: CONFIG.password },
+    });
+    const loginBody: any = await loginResp.json();
+    if (loginBody?.code !== 0 || !loginBody?.data?.continueURL) {
+      throw new Error(`管理员登录失败（code=${loginBody?.code} msg=${loginBody?.msg}）`);
+    }
+    const cb = await api.get(loginBody.data.continueURL); // 跟到 redirect_uri?...&code=...
+    const code = new URL(cb.url()).searchParams.get('code') || '';
+    if (!code) throw new Error(`登录回调未带 code: ${cb.url()}`);
+
+    const tokenResp = await api.post(`${CONFIG.issuer}/oauth/token`, {
+      form: {
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: redirectUri,
+        client_id: 'platform_admin_web',
+        code_verifier: verifier,
+      },
+    });
+    const tokens: any = await tokenResp.json();
+    const accessToken = tokens?.access_token || '';
+    if (!accessToken) throw new Error(`换 token 失败: ${JSON.stringify(tokens).slice(0, 200)}`);
+
+    // 2) 读 security.login 分组 → 把 ratePerMinute / burst 调大。
+    const headers = { Authorization: `Bearer ${accessToken}` };
+    const listResp = await api.get(`${CONFIG.installBaseURL}/v1/platform/settings?group=security.login&page=1&pageSize=100`, { headers });
+    const listBody: any = await listResp.json();
+    const items: Array<{ id: string; key: string; value: string }> = listBody?.data?.list || [];
+    if (items.length === 0) throw new Error(`未读到 security.login 设置项: ${JSON.stringify(listBody).slice(0, 200)}`);
+    const nextValues: Record<string, string> = { ratePerMinute: '600', burst: '200' };
+    for (const it of items) {
+      const next = nextValues[it.key];
+      if (!next) continue;
+      const putResp = await api.put(`${CONFIG.installBaseURL}/v1/platform/settings/${it.id}`, { headers, data: { value: next } });
+      const putBody: any = await putResp.json();
+      if (putBody?.code !== 0) throw new Error(`更新设置 ${it.key} 失败: ${JSON.stringify(putBody)}`);
+    }
+    console.log('  ✅ e2e 登录限流已调大（security.login.ratePerMinute=600 / burst=200）');
+  } finally {
+    await api.dispose();
+  }
 }
 
 export default globalSetup;

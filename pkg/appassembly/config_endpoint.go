@@ -36,13 +36,23 @@ func (a *App) MountConfig(engine *gin.Engine, basePath string) error {
 		if issuer == "" {
 			issuer = requestBaseURL(c) + joinPath(basePath, "/oidc")
 		}
+		// client_id 取「请求来源（Origin/Referer）明确命中的内置控制台」优先，未命中才回退平台台。
+		// 不能一律以 Host binding 的 client_id 为准：dev 的 vite proxy / 生产反代 changeOrigin 会把
+		// Host 改写成 issuer 域（:8100），它的 binding client_id 恒是 platform_admin_web —— 租户控制台
+		// （:4002）由此拿到平台 client，授权时 redirect_uri 不在其白名单 → 租户控制台登录直接失败。
+		srcClientID, srcMatched := consoleSourceClientID(c, a.cfg.Raw)
+		clientID := srcClientID
+		if !srcMatched {
+			clientID = model.SeedBuiltinClientPlatformAdminWeb
+		}
 		// 命中 Host binding 时以 binding 的 issuer/clientId 为准（多 issuer；DG-MW-1 一请求一解析）。
-		clientID := resolveConsoleClientID(c, a.cfg.Raw)
+		// D 域（kind=tenant）binding 的 client 是该域唯一 client，始终采用；平台类 binding 只在
+		// 来源未命中控制台时兜底（见上：来源命中时以来源为准）。
 		if rr, ok := resolveFromContext(c); ok && rr != nil {
 			if rr.Issuer != "" {
 				issuer = rr.Issuer
 			}
-			if rr.ClientID != "" {
+			if rr.ClientID != "" && (rr.Kind == model.ConsoleBindingKindTenant || !srcMatched) {
 				clientID = rr.ClientID
 			}
 		}
@@ -92,6 +102,23 @@ func (a *App) MountConfig(engine *gin.Engine, basePath string) error {
 	return nil
 }
 
+// consoleSourceClientID 按请求来源（Origin/Referer）判定命中了哪个内置控制台：
+// 命中返回 (client_id, true)；未命中返回 ("", false)。
+func consoleSourceClientID(c *gin.Context, conf *pkconfig.Config) (string, bool) {
+	if conf != nil {
+		src := requestSourceOrigin(c)
+		if src != "" {
+			if consoleOriginMatches(src, conf.OIDC.Consoles.TenantAdminWeb.RedirectURIs) {
+				return model.SeedBuiltinClientTenantAdminWeb, true
+			}
+			if consoleOriginMatches(src, conf.OIDC.Consoles.PlatformAdminWeb.RedirectURIs) {
+				return model.SeedBuiltinClientPlatformAdminWeb, true
+			}
+		}
+	}
+	return "", false
+}
+
 // resolveConsoleClientID 按请求来源判定该返回哪个内置控制台的 OIDC client_id。
 //
 // 单进程聚合（gateway）下 /config.json 是唯一端点，但平台控制台（:4001，client=platform_admin_web）
@@ -102,16 +129,8 @@ func (a *App) MountConfig(engine *gin.Engine, basePath string) error {
 // 回调白名单的 host 比对，命中租户控制台 → tenant_admin_web，命中平台控制台 → platform_admin_web；
 // 都不命中（内嵌单控制台同源、外部业务应用跨源读取）回退 platform_admin_web（与历史一致）。
 func resolveConsoleClientID(c *gin.Context, conf *pkconfig.Config) string {
-	if conf != nil {
-		src := requestSourceOrigin(c)
-		if src != "" {
-			if consoleOriginMatches(src, conf.OIDC.Consoles.TenantAdminWeb.RedirectURIs) {
-				return model.SeedBuiltinClientTenantAdminWeb
-			}
-			if consoleOriginMatches(src, conf.OIDC.Consoles.PlatformAdminWeb.RedirectURIs) {
-				return model.SeedBuiltinClientPlatformAdminWeb
-			}
-		}
+	if id, ok := consoleSourceClientID(c, conf); ok {
+		return id
 	}
 	return model.SeedBuiltinClientPlatformAdminWeb
 }
