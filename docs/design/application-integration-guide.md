@@ -542,7 +542,7 @@ func OIDCAuth(verifier *rp.Verifier) gin.HandlerFunc {
 | `tenant_id` | 映射唯一时 ✅ | ✅（服务账号所属租户） | 租户作用域 |
 | `sid` | 有中心会话时 ✅ | — | 会话标识 |
 | `token_profile` | — | `resource_client_credentials` | 服务账号机器令牌 profile（`grant_type=client_credentials` 签发；header `typ=at+jwt`）；新契约**不写 `token_usage`** |
-| `scope` | ✅ | ✅ | 空格分隔；机器令牌只含授权子集（空合法，只证明身份） |
+| `scope` | ✅ 已授权 scope（空格分隔） | ✅ 空格分隔；机器令牌只含授权子集（空合法，只证明身份） | 人令牌与机器令牌都据此做资源侧本地 scope 判定 |
 | `groups` | — | ✅（仅 app-bound 资源） | 该 `aud` 对应应用的角色 code 去重集合（字典序） |
 | `client_id` | `application_client.code` | `sa_<iam_user.id>` | 机器令牌的 OAuth client 标识 |
 
@@ -1111,6 +1111,7 @@ const AuthProvider = createAuthProvider({
 | `issuer` | `string` | OP 地址（如 `https://iam.example.com/oidc`）。未传时 `/config.json.issuer` → `VITE_OIDC_ISSUER` → `'/oidc'` |
 | `redirectPath` | `string` | 授权回调路径（拼在 `window.location.origin` 后）。未传时 `/config.json.callbackPath` → `'/auth/callback'` |
 | `postLogoutRedirectPath` | `string` | 登出后回跳路径。未传时 `'/login'` |
+| `scope` | `string` | OIDC `scope`（空格分隔）。未传时 `/config.json.scope` → `VITE_OIDC_SCOPE` → `'openid profile email offline_access'`；需要业务自定义权限时显式追加，并在客户端的 `defaultScopes` 中允许 |
 | `getExtraQueryParams` | `() => Record<string, string\|number\|boolean>` | 追加自定义授权请求参数 |
 | `useRuntimeConfig` | `boolean` | 是否启动先拉 `/config.json`，**默认 `true`**。无 IAM 托管 / 无该端点时置 `false` |
 | `runtimeConfigBase` | `string` | `config.json` 拉取基址，默认 `import.meta.env.BASE_URL` |
@@ -1123,6 +1124,7 @@ const AuthProvider = createAuthProvider({
 | clientId | `opts.clientID` | `clientId` | `VITE_OIDC_CLIENT_ID` | `''` |
 | redirectPath | `opts.redirectPath` | `callbackPath` | — | `'/auth/callback'` |
 | postLogoutRedirectPath | `opts.postLogoutRedirectPath` | — | — | `'/login'` |
+| scope | `opts.scope` | `scope` | `VITE_OIDC_SCOPE` | `'openid profile email offline_access'` |
 
 > **`/config.json` 运行时配置**：当 `useRuntimeConfig` 为 `true`（默认），`AuthProvider` 挂载时会先 `fetch` 一次 `{base}config.json`，**拉取完成前先渲染 `null`**（避免用未就绪配置发起错误授权），完成后再按上表优先级构造 OIDC 配置。该端点由后端 `App.MountConfig` 注册（见 §11.2），结构为：
 

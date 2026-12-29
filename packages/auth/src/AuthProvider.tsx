@@ -6,8 +6,8 @@ import {
   defaultIssuer,
   defaultRedirectPath,
   defaultPostLogoutRedirectPath,
-  defaultScope,
   fetchRuntimeConfig,
+  resolveScope,
   type RuntimeConfig,
 } from './config'
 import { oidcExtraQueryParams } from './tenant'
@@ -25,6 +25,11 @@ export interface CreateAuthProviderOptions {
   issuer?: string
   redirectPath?: string
   postLogoutRedirectPath?: string
+  /**
+   * OIDC scope（空格分隔）。未传时依次回退 `/config.json.scope` → `VITE_OIDC_SCOPE`
+   * → `defaultScope`。需要业务自定义权限（如 `rag.read`）时显式追加。
+   */
+  scope?: string
   getExtraQueryParams?: () => Record<string, string | number | boolean>
   /**
    * 是否在启动时拉取 `{base}/config.json` 作为运行时配置来源（默认 true）。
@@ -44,7 +49,8 @@ function buildConfig(opts: CreateAuthProviderOptions, runtime: RuntimeConfig | n
     opts.clientID || runtime?.clientId || ENV.VITE_OIDC_CLIENT_ID || ''
   const redirectPath = opts.redirectPath || runtime?.callbackPath || defaultRedirectPath
   const postLogoutRedirectPath = opts.postLogoutRedirectPath || defaultPostLogoutRedirectPath
-  return { issuer, clientId, redirectPath, postLogoutRedirectPath }
+  const scope = resolveScope(opts.scope, runtime?.scope, ENV.VITE_OIDC_SCOPE)
+  return { issuer, clientId, redirectPath, postLogoutRedirectPath, scope }
 }
 
 export function createAuthProvider(opts: CreateAuthProviderOptions = {}) {
@@ -72,7 +78,7 @@ export function createAuthProvider(opts: CreateAuthProviderOptions = {}) {
     // 故等待 config.json 拉取完成（成功或失败都落定）再接 AuthProvider，避免一次错误的授权跳转。
     if (runtime === undefined) return null
 
-    const { issuer, clientId, redirectPath, postLogoutRedirectPath } = buildConfig(opts, runtime)
+    const { issuer, clientId, redirectPath, postLogoutRedirectPath, scope } = buildConfig(opts, runtime)
 
     const oidcConfig = {
       authority: issuer,
@@ -83,7 +89,7 @@ export function createAuthProvider(opts: CreateAuthProviderOptions = {}) {
       // 踢回登录页。oidc-client-ts 的 iframe 响应带 request_type=si:s，与交互式回调不冲突。
       silent_redirect_uri: window.location.origin + redirectPath,
       post_logout_redirect_uri: window.location.origin + postLogoutRedirectPath,
-      scope: defaultScope,
+      scope,
       automaticSilentRenew: true,
       // monitorSession 需要 OP 在 discovery 暴露 check_session_iframe（OIDC Session
       // Management）。当前 OP（zitadel）未启用该端点，oidc-client-ts 会自动降级为不监控。

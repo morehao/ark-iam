@@ -168,6 +168,41 @@ func TestGetPrivateClaimsFromRequestSelectsTenantFromAuthRequest(t *testing.T) {
 	}
 }
 
+func TestGetPrivateClaimsFromRequestIncludesGrantedScope(t *testing.T) {
+	ctx := context.Background()
+
+	users := []model.UserEntity{
+		{BaseEntity: gormdao.BaseEntity{StringID: gormdao.StringID{ID: "30"}}, TenantID: "7", PersonID: "88"},
+	}
+	storage, _ := newTenantClaimTestStore(t, users)
+
+	authReq := &AuthRequest{
+		Subject: BuildSubject("88"), ClientID: "client-1", TenantID: "7",
+		Scopes: []string{model.ScopeOpenID, model.ScopeProfile, "rag.read", "rag.write", "rag.answer"},
+	}
+	claims, err := storage.GetPrivateClaimsFromRequest(ctx, authReq, nil)
+	if err != nil {
+		t.Fatalf("GetPrivateClaimsFromRequest failed: %v", err)
+	}
+	if got, ok := claims["scope"].(string); !ok || got != "openid profile rag.read rag.write rag.answer" {
+		t.Fatalf("expected granted scope claim, got %v (%T)", claims["scope"], claims["scope"])
+	}
+
+	refreshReq := &refreshTokenRequest{
+		subject:  BuildSubject("88"),
+		clientID: "client-1",
+		tenantID: "7",
+		scopes:   []string{model.ScopeOpenID, "rag.read"},
+	}
+	claims, err = storage.GetPrivateClaimsFromRequest(ctx, refreshReq, nil)
+	if err != nil {
+		t.Fatalf("GetPrivateClaimsFromRequest(refresh) failed: %v", err)
+	}
+	if got, ok := claims["scope"].(string); !ok || got != "openid rag.read" {
+		t.Fatalf("expected refresh scope claim, got %v (%T)", claims["scope"], claims["scope"])
+	}
+}
+
 func TestGetPrivateClaimsFromRequestOmitsTenantWhenAmbiguous(t *testing.T) {
 	ctx := context.Background()
 

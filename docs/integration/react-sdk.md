@@ -46,8 +46,10 @@ export default function Root() {
 }
 ```
 
-`createAuthProvider` 参数：`clientID / issuer / redirectPath / postLogoutRedirectPath /
-getExtraQueryParams / useRuntimeConfig / runtimeConfigBase`。
+`createAuthProvider` 参数：`clientID / issuer / redirectPath / postLogoutRedirectPath / scope /
+getExtraQueryParams / useRuntimeConfig / runtimeConfigBase`。`scope` 未传时按
+`props > /config.json.scope > VITE_OIDC_SCOPE > 默认值（openid profile email offline_access）` 解析；
+接入方需要业务自定义权限（如 `rag.read`）时显式追加，并在 IAM 客户端的 `defaultScopes` 中允许这些 scope。
 
 **配置优先级：props > `/config.json` > `VITE_*` > 相对默认值。**
 运行期默认先拉 `{base}/config.json` 覆盖默认值——这样同一份构建产物可部署到不同环境
@@ -60,9 +62,9 @@ getExtraQueryParams / useRuntimeConfig / runtimeConfigBase`。
 ```json
 {
   "issuer": "https://iam.example.com",
-  "clientID": "my_app_web",
-  "redirectPath": "/auth/callback",
-  "postLogoutRedirectPath": "/"
+  "clientId": "my_app_web",
+  "scope": "openid profile email offline_access rag.read",
+  "callbackPath": "/auth/callback"
 }
 ```
 

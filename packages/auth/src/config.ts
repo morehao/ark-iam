@@ -24,6 +24,18 @@ export const defaultPostLogoutRedirectPath = '/login'
 export const defaultScope = 'openid profile email offline_access'
 
 /**
+ * resolveScope 按「显式 scope > 运行时 config.json > VITE_OIDC_SCOPE > defaultScope」
+ * 解析最终 scope，并规范化为空格分隔。接入方需要非标准权限时必须显式追加。
+ */
+export function resolveScope(...candidates: Array<string | undefined>): string {
+  for (const candidate of candidates) {
+    const normalized = candidate?.trim().split(/\s+/).filter(Boolean).join(' ')
+    if (normalized) return normalized
+  }
+  return defaultScope
+}
+
+/**
  * RuntimeConfig 是后端 /config.json 下发的运行时配置（见 backend/iam/app_frontend.go）。
  * 字段全部可选：缺失时逐字段回退到 VITE_* / 相对默认值。
  */
@@ -33,6 +45,8 @@ export interface RuntimeConfig {
   oidcBase?: string
   callbackPath?: string
   clientId?: string
+  /** OIDC scope（空格分隔）；缺省回落到 VITE_OIDC_SCOPE / defaultScope。 */
+  scope?: string
   /** 已挂载的业务域白名单（G4）：后端按实际挂载的域下发，供前端裁剪菜单/路由入口。 */
   enabledDomains?: string[]
   /**
