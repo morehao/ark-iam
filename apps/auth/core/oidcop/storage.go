@@ -217,7 +217,7 @@ func (s *OIDCStorage) GetPrivateClaimsFromRequest(ctx context.Context, request o
 	if authReq, ok := request.(*AuthRequest); ok {
 		if claims, err := s.personPrivateClaims(ctx, personClaimsRequest{
 			tenantID: authReq.GetTenantID(), subject: authReq.GetSubject(), sessionID: authReq.SessionID,
-			clientID: authReq.GetClientID(), skipAppAccess: authReq.SystemIssued,
+			clientID: authReq.GetClientID(), scopes: authReq.GetScopes(), skipAppAccess: authReq.SystemIssued,
 		}, oidc.ErrAccessDenied()); claims != nil || err != nil {
 			return claims, err
 		}
@@ -228,7 +228,7 @@ func (s *OIDCStorage) GetPrivateClaimsFromRequest(ctx context.Context, request o
 	if rr, ok := request.(*refreshTokenRequest); ok {
 		if claims, err := s.personPrivateClaims(ctx, personClaimsRequest{
 			tenantID: rr.GetTenantID(), subject: rr.GetSubject(), sessionID: rr.GetSessionID(),
-			clientID: rr.GetClientID(),
+			clientID: rr.GetClientID(), scopes: rr.GetScopes(),
 		}, oidc.ErrInvalidGrant()); claims != nil || err != nil {
 			return claims, err
 		}
@@ -243,6 +243,8 @@ type personClaimsRequest struct {
 	subject   string
 	sessionID string
 	clientID  string
+	// scopes 是本次令牌签发的已授权 scope 集合，写入 access token 的标准 scope 声明。
+	scopes []string
 	// skipAppAccess 为系统级静默签发（external/exchange）时置真，豁免应用准入门禁。
 	skipAppAccess bool
 }
@@ -250,11 +252,12 @@ type personClaimsRequest struct {
 // personPrivateClaims 依据 (租户, 自然人, 客户端) 定位 `"user"` 行并产出人令牌私有声明。
 //
 // 返回 (nil, nil) 表示"该请求没有可用的租户/自然人上下文"，由调用方决定回退路径。
-// 四项声明一次性给出，避免"同一个语义在三处各写一遍"：
+// 五项声明一次性给出，避免"同一个语义在三处各写一遍"：
 //   - tenant_id：目标租户（协议流程解析得出，非调用方当前租户，故显式声明作用域）；
 //   - user_id：**user.id**，下游审计操作者的唯一口径；
 //   - person_id：自然人 ID，便于下游在无库访问时识别主体；
-//   - sid：会话标识，供 RP 匹配会话粒度的 back-channel 登出（M4）。
+//   - sid：会话标识，供 RP 匹配会话粒度的 back-channel 登出（M4）；
+//   - scope：本次授权的标准 OAuth scope 声明（空格分隔），供资源服务器本地授权判定。
 //
 // denyErr 是租户被挂起或应用准入被拒时的协议错误（授权码流 access_denied、刷新流 invalid_grant）。
 func (s *OIDCStorage) personPrivateClaims(ctx context.Context, req personClaimsRequest, denyErr *oidc.Error) (map[string]any, error) {
@@ -291,6 +294,7 @@ func (s *OIDCStorage) personPrivateClaims(ctx context.Context, req personClaimsR
 		UserID:        users[0].ID,
 		PersonIDClaim: users[0].PersonID,
 		SessionID:     req.sessionID,
+		Scope:         strings.Join(req.scopes, " "),
 	}.OIDCPrivateClaims()
 	return claims, nil
 }
