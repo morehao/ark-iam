@@ -29,7 +29,7 @@ base/
     gateway.yaml          ark-iam gateway Deployment + Service
     gateway-d.yaml        ark-iam D 网关 Deployment + Service
   data/
-    postgres.yaml         PostgreSQL 16-alpine + PVC 5Gi + headless Service
+    postgres.yaml         PostgreSQL 18-alpine + PVC 5Gi + headless Service
     redis.yaml            Redis 7-alpine（AOF + noeviction）+ PVC 1Gi + headless Service
   kustomization.yaml
 ```
@@ -72,7 +72,7 @@ kubectl -n ark-iam create configmap ark-iam-site \
 
 ## 部署
 
-先确认节点上已有 `ark-iam-gateway:3930840`、`postgres:16-alpine`、`redis:7-alpine` 三个镜像
+先确认节点上已有 `ark-iam-gateway:3930840`、`postgres:18-alpine`、`redis:7-alpine` 三个镜像
 （迁入时从原 Docker 镜像 `docker save` → k3s containerd import；长期应推 registry 后改 image tag）：
 
 ```bash
@@ -129,3 +129,18 @@ COMMIT;
 1. 还原 `legacy-web-nginx` ConfigMap 里两条 upstream 回 `*.legacy.svc.cluster.local:80`，重启 `legacy-web`。
 2. `kubectl delete -k deploy/k3s/base`（含本应用的 PVC；不含共享 namespace；确认已完成备份，或只在未切流阶段使用）。
 3. 启回旧 Docker Compose stack（gateway / gateway-d / redis / postgres），其数据卷未动。
+
+## 2026-12-29 PostgreSQL 16 → 18 升级（dump/restore + 新 PVC）
+
+PG 大版本不兼容数据目录，不能只改 image。采用「`pg_dump -Fc` → 新建 PG18 实例 → `pg_restore`」，
+**新 PVC**（`ark-iam-postgres-data-18`）承载 18 的数据，旧 PVC `ark-iam-postgres-data` 原样保留作回滚。
+PG 18 镜像默认 `PGDATA=/var/lib/postgresql/18/docker`、`VOLUME=/var/lib/postgresql`；
+清单里显式 `PGDATA=/var/lib/postgresql/data/pgdata` + `mountPath: /var/lib/postgresql/data`，18 镜像仍认。
+
+1. 备份：`pg_dump -U iam -d iam -Fc` + `sts`/`pvc` yaml + 全表行数基线 → `/var/backups/pg18-upgrade-<ts>/`。
+2. 停写：`kubectl -n ark-iam scale deploy gateway gateway-d --replicas=0`。
+3. 删旧 STS（保 PVC）：`kubectl -n middleware delete sts ark-iam-postgres`（PVC retention=Retain）。
+4. 本清单 image 改 `postgres:18-alpine`、PVC 改 `ark-iam-postgres-data-18` → `kubectl apply -k`。
+5. `pg_restore -U iam -d iam --no-owner` 灌入 `iam.dump`；比对表数 40 / 索引 150 / 行数基线。
+6. `kubectl -n ark-iam scale deploy gateway gateway-d --replicas=1`，探针与业务回归。
+7. 回滚：`kubectl apply` 回旧 STS（16 + 旧 PVC）即可；dump 与旧 PVC 都在。
